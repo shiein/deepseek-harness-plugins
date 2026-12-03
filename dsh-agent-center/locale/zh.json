@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agent 中心",
+    "description": "在同一入口管理 Agent 资产、查看 Token 用量和浏览历史对话。"
+  },
+  "entry": { "label": "Agent 中心" }
+}

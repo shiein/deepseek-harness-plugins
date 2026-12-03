@@ -31,22 +31,3 @@ export async function writeTextAtomic(path, content) {
     return false;
   }
 }
-
-/** @param {string} path @returns {Promise<string|null>} */
-export async function readTextSafe(path) {
-  try {
-    return await fs.readFile(path, 'utf8');
-  } catch {
-    return null;
-  }
-}
-
-/** @param {string} path @param {string} content @returns {Promise<boolean>} */
-export async function appendTextSafe(path, content) {
-  try {
-    await fs.appendFile(path, content, 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
-}

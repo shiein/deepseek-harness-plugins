@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Agent Center",
+    "description": "Manage Agent assets, review token usage and browse conversation history from one panel."
+  },
+  "entry": { "label": "Agent Center" }
+}

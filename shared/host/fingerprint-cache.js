@@ -7,8 +7,8 @@
  */
 
 import fs from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { mkdirSafe } from './fs-extra.js';
+import { join } from 'node:path';
+import { writeTextAtomic } from './fs-extra.js';
 
 const CACHE_FORMAT = 1;
 const MAX_FILES_PER_PROVIDER = 50000;
@@ -191,14 +191,8 @@ export class FingerprintCache {
     for (const [id, provider] of this.providers) {
       payload.providers[id] = { cacheVersion: provider.cacheVersion, files: Object.fromEntries(provider.files) };
     }
-    try {
-      await mkdirSafe(dirname(this.filePath));
-      const temporary = `${this.filePath}.${process.pid}.tmp`;
-      await fs.writeFile(temporary, JSON.stringify(payload), 'utf8');
-      await fs.rename(temporary, this.filePath);
-    } catch {
-      // A read-only data directory must not fail a scan.
-    }
+    // A read-only data directory must not fail a scan.
+    await writeTextAtomic(this.filePath, JSON.stringify(payload));
   }
 
   /** @param {string} providerId */

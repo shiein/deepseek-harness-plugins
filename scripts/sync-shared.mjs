@@ -12,9 +12,10 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const SCANNERS = ['dsh-agent-history', 'dsh-agent-usage'];
+const AGENT_ASSETS = 'dsh-agent-center/features/assets';
+const SCANNERS = ['dsh-agent-center/features/history', 'dsh-agent-center/features/usage'];
 const TARGETS = {
-  'loopback.js': ['dsh-agent-assets', 'dsh-business-flow', 'dsh-data-masking', ...SCANNERS],
+  'loopback.js': [AGENT_ASSETS, 'dsh-business-flow', 'dsh-data-masking', ...SCANNERS],
   'concurrency.js': SCANNERS,
   'context.js': SCANNERS,
   'fingerprint-cache.js': SCANNERS,
@@ -49,7 +50,7 @@ for (const [name, plugins] of Object.entries(TARGETS)) {
 // Client pieces: inlined into each client.js between `// <shared-client:NAME>` markers, indented to
 // sit inside the module factory.
 const CLIENT_TARGETS = {
-  'ui-kit.js': ['dsh-business-flow', 'dsh-agent-assets', 'dsh-agent-history', 'dsh-agent-usage', 'dsh-data-masking'],
+  'ui-kit.js': ['dsh-business-flow', AGENT_ASSETS, ...SCANNERS, 'dsh-data-masking'],
 };
 for (const [name, plugins] of Object.entries(CLIENT_TARGETS)) {
   const id = name.replace(/\.js$/, '');
