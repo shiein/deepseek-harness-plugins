@@ -174,6 +174,14 @@ export function windowsTerminalArgs(cwd, script) {
   return ['-d', literal(cwd), 'cmd.exe', '/k', literal(script)];
 }
 
+export async function resumeDirectory(plan) {
+  const cwd = plan.cwd || homedir();
+  if (plan.cwd && !(await fs.stat(cwd).then((info) => info.isDirectory(), () => false))) {
+    throw Object.assign(new Error(`project folder is missing or unreachable: ${cwd}`), { code: 'cwdMissing' });
+  }
+  return cwd;
+}
+
 /** Drop generated resume scripts older than a day so the launch folder does not grow forever. @param {string} dir */
 async function pruneOldScripts(dir) {
   try {
@@ -235,17 +243,11 @@ export async function launchInTerminal(plan, options) {
   const launchDir = join(dataDir, 'launch');
   await mkdirSafe(launchDir);
   const display = plan.display || [plan.command, ...(plan.args || [])].join(' ');
-  // The session belongs to its folder: if that folder was deleted, moved or is offline, refuse
-  // rather than resume the agent somewhere else. No recorded folder means the home folder.
-  if (plan.cwd && !(await fs.stat(plan.cwd).then((info) => info.isDirectory(), () => false))) {
-    return { ok: false, display, code: 'cwdMissing', error: `project folder is missing or unreachable: ${plan.cwd}` };
-  }
-
   const resolved = resolveExecutable(plan.command, config);
 
   try {
+    const cwd = await resumeDirectory(plan);
     if (platform() === 'win32') {
-      const cwd = plan.cwd || homedir();
       // `start cmd.exe` opens the legacy console host, which agent CLIs such as Devin warn about.
       const windowsTerminal = config.terminalApp === 'conhost' ? null : findWindowsTerminal();
       if (windowsTerminal !== null) {
@@ -282,7 +284,7 @@ export async function launchInTerminal(plan, options) {
     const child = spawn('open', args, { detached: true, stdio: ['ignore', 'ignore', 'pipe'] });
     return { ...(await launcherResult(child, 'open')), display, terminal: terminalApp || 'Terminal' };
   } catch (error) {
-    return { ok: false, display, error: error instanceof Error ? error.message : String(error) };
+    return { ok: false, display, code: error?.code === 'cwdMissing' ? error.code : undefined, error: error instanceof Error ? error.message : String(error) };
   }
 }
 

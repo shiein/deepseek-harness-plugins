@@ -1,13 +1,28 @@
 // Serialized by build.mjs into a single DSH ModuleLoader factory.
-export function createClient(require, factories) {
+export function createClient(require, factories, createTerminalPanel, loadXterm, terminalCss) {
   const React = require('react');
   const h = React.createElement;
   const panelId = 'agent-center';
   const features = ['assets', 'usage', 'history'];
   const labels = {
-    zh: { title: 'Agent 中心', assets: '资产', usage: 'Token 用量', history: '历史对话' },
-    en: { title: 'Agent Center', assets: 'Assets', usage: 'Token Usage', history: 'History' },
+    zh: {
+      title: 'Agent 中心', assets: '资产', usage: 'Token 用量', history: '历史对话',
+      idle: '未运行', running: '运行中', closed: '已关闭', unknown: '状态未知',
+      close: '关闭终端', exitCode: '退出码', disconnected: '终端连接中断', truncated: '部分终端输出已超出保留上限',
+    },
+    en: {
+      title: 'Agent Center', assets: 'Assets', usage: 'Token Usage', history: 'History',
+      idle: 'Inactive', running: 'Running', closed: 'Closed', unknown: 'Status unknown',
+      close: 'Close terminal', exitCode: 'Exit code', disconnected: 'Terminal disconnected', truncated: 'Some terminal output exceeded the retention limit',
+    },
   };
+  const statusPaths = {
+    idle: 'M5 4v8M11 4v8',
+    running: 'M5 3.5 12 8l-7 4.5z',
+    closed: 'M4.5 4.5l7 7m0-7-7 7',
+    unknown: 'M4 8h8',
+  };
+  const TerminalPanel = createTerminalPanel(React, loadXterm);
 
   function Icon({ size = 22 } = {}) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
@@ -23,12 +38,43 @@ export function createClient(require, factories) {
     function AgentCenterPage({ useSessions } = {}) {
       const [, refreshLocale] = React.useReducer((revision) => revision + 1, 0);
       const [active, setActive] = React.useState(features[0]);
+      const [terminals, setTerminals] = React.useState([]);
       const tablist = React.useRef(null);
+      const sequence = React.useRef(0);
       React.useEffect(() => panels.assets.props.subscribeLocale(refreshLocale), []);
+      React.useEffect(() => {
+        tablist.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      }, [active]);
       const copy = getLabels();
+      const updateStatus = React.useCallback((id, status) => {
+        setTerminals((tabs) => {
+          const tab = tabs.find((entry) => entry.id === id);
+          return tab && tab.status !== status ? tabs.map((entry) => entry === tab ? { ...tab, status } : entry) : tabs;
+        });
+      }, []);
+
+      function openTerminal(sessionId, title) {
+        const existing = terminals.find((tab) => tab.sessionId === sessionId && tab.status !== 'closed' && tab.status !== 'idle');
+        if (existing) {
+          setActive(existing.id);
+          return;
+        }
+        const id = `terminal-${++sequence.current}`;
+        setTerminals((tabs) => [{ id, sessionId, title, status: 'starting' }, ...tabs]);
+        setActive(id);
+      }
+
+      function closeTerminal(id) {
+        setTerminals((tabs) => tabs.filter((tab) => tab.id !== id));
+        if (active === id) {
+          setActive('history');
+          tablist.current.querySelector('#agent-center-tab-history')?.focus();
+        }
+      }
 
       function onTabKey(event, index) {
-        const last = features.length - 1;
+        const tabs = tablist.current.querySelectorAll('[role="tab"]');
+        const last = tabs.length - 1;
         const next = {
           ArrowLeft: index === 0 ? last : index - 1,
           ArrowRight: index === last ? 0 : index + 1,
@@ -37,25 +83,55 @@ export function createClient(require, factories) {
         }[event.key];
         if (next === undefined) return;
         event.preventDefault();
-        tablist.current.children[next].focus();
+        tabs[next].focus();
+      }
+
+      function tabProps(id, index) {
+        return {
+          type: 'button',
+          role: 'tab',
+          id: `${panelId}-tab-${id}`,
+          'aria-controls': `${panelId}-panel-${id}`,
+          'aria-selected': active === id,
+          tabIndex: active === id ? 0 : -1,
+          onClick: () => setActive(id),
+          onKeyDown: (event) => {
+            if (index >= features.length && event.key === 'Delete') {
+              event.preventDefault();
+              closeTerminal(id);
+            } else {
+              onTabKey(event, index);
+            }
+          },
+        };
       }
 
       return h('div', { className: 'dac-root' },
-        h('style', null, css),
+        h('style', null, css + (terminals.length ? `.dac-terminal-view { ${terminalCss} }` : '')),
         h('div', { className: 'dac-top' },
           h('div', { className: 'dac-title' }, copy.title),
           h('div', { className: 'dac-tabs', role: 'tablist', 'aria-label': copy.title, ref: tablist },
-            features.map((id, index) => h('button', {
-              key: id,
-              type: 'button',
-              role: 'tab',
-              id: `${panelId}-tab-${id}`,
-              'aria-controls': `${panelId}-panel-${id}`,
-              'aria-selected': active === id,
-              tabIndex: active === id ? 0 : -1,
-              onClick: () => setActive(id),
-              onKeyDown: (event) => onTabKey(event, index),
-            }, copy[id])),
+            features.map((id, index) => h('button', { key: id, ...tabProps(id, index) }, copy[id])),
+            terminals.map((tab, index) => {
+              const status = tab.status === 'starting' ? 'idle' : tab.status;
+              return h('div', { className: 'dac-terminal-tab', key: tab.id, role: 'presentation' },
+                h('button', {
+                  ...tabProps(tab.id, features.length + index),
+                  className: 'dac-terminal-title',
+                  title: `${tab.title} · ${copy[status]}`,
+                  'aria-label': `${tab.title} · ${copy[status]}`,
+                },
+                h('svg', {
+                  className: `dac-terminal-status is-${status}`, 'aria-hidden': true, viewBox: '0 0 16 16',
+                }, h('path', { d: statusPaths[status], stroke: 'currentColor', strokeWidth: 1.65, fill: status === 'running' ? 'currentColor' : 'none', strokeLinecap: 'round', strokeLinejoin: 'round' })),
+                h('span', null, tab.title)),
+                h('button', {
+                  type: 'button', className: 'dac-terminal-close', tabIndex: -1,
+                  title: copy.close, 'aria-label': `${copy.close} · ${tab.title}`,
+                  onClick: () => closeTerminal(tab.id),
+                }, '×'),
+              );
+            }),
           ),
         ),
         features.map((id) => {
@@ -67,8 +143,17 @@ export function createClient(require, factories) {
             id: `${panelId}-panel-${id}`,
             'aria-labelledby': `${panelId}-tab-${id}`,
             hidden: active !== id,
-          }, active === id ? h(Page, { ...props, useSessions }) : null);
+          }, active === id || (id === 'history' && active.startsWith('terminal-'))
+            ? h(Page, { ...props, useSessions, ...(id === 'history' ? { openTerminal } : {}) }) : null);
         }),
+        terminals.map((tab) => h('section', {
+          key: tab.id,
+          className: 'dac-panel',
+          role: 'tabpanel',
+          id: `${panelId}-panel-${tab.id}`,
+          'aria-labelledby': `${panelId}-tab-${tab.id}`,
+          hidden: active !== tab.id,
+        }, h(TerminalPanel, { tab, visible: active === tab.id, onStatus: updateStatus, copy }))),
       );
     }
 
@@ -92,7 +177,7 @@ export function createClient(require, factories) {
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
 }
 .dac-title { flex: none; font-size: 12px; font-weight: 650; white-space: nowrap; }
-.dac-tabs { display: flex; align-self: stretch; gap: 4px; min-width: 0; overflow-x: auto; }
+.dac-tabs { display: flex; flex: 1 1 auto; align-self: stretch; gap: 4px; min-width: 0; overflow-x: auto; }
 .dac-tabs button {
   appearance: none; flex: none; padding: 0 10px; border: 0; border-radius: 0;
   background: transparent; color: var(--dsw-alias-label-secondary);
@@ -104,6 +189,18 @@ export function createClient(require, factories) {
 .dac-tabs button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dac-tabs button:focus-visible { outline: 2px solid currentColor; outline-offset: -3px; }
 .dac-panel { flex: 1 1 auto; min-height: 0; min-width: 0; }
+.dac-terminal-tab { display: flex; flex: none; max-width: 210px; }
+.dac-terminal-tab:first-of-type { margin-inline-start: auto; }
+.dac-tabs .dac-terminal-title { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; min-width: 0; }
+.dac-terminal-title span { overflow: hidden; text-overflow: ellipsis; }
+.dac-tabs .dac-terminal-close { padding: 0 6px; font-size: 15px; }
+.dac-terminal-status { width: 14px; height: 14px; flex: none; color: #c38b26; }
+.dac-terminal-status.is-running { color: #29965f; }
+.dac-terminal-status.is-closed { color: var(--dsw-alias-label-secondary); }
+.dac-terminal-status.is-unknown { color: var(--dsw-alias-label-tertiary, #818895); }
+.dac-terminal { display: flex; flex-direction: column; height: 100%; background: #17191c; color: #e7eaf0; }
+.dac-terminal-view { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 8px 10px 4px; overflow: hidden; }
+.dac-terminal-notice { flex: none; padding: 6px 10px; border-top: 1px solid #383d44; font-size: 12px; overflow-wrap: anywhere; }
 `;
 
   return { inject: ['slots', 'locale'], apply };

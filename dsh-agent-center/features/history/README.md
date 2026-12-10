@@ -35,10 +35,10 @@ There is no timer or file watcher while the panel is closed.
   single chronological stream, each row labelled with the agent and the session it came from.
 - **Readable transcripts** — a session card expands into the real conversation (user prompts,
   assistant replies, tool calls folded behind a toggle), with the source file shown.
-- **Continue the conversation** — one click resumes the conversation in its own agent:
-  Claude Code, Codex, OpenCode, Pi, Grok Build and Devin open in a native terminal window in the
-  session's original project folder; DeepSeek Harness sessions reopen inside this GUI. Agents
-  without a local resume command still show the conversation and a copyable command.
+- **Continue the conversation** — choose the system terminal or an embedded Agent Center tab for
+  Claude Code, Codex, OpenCode, Pi, Grok Build and other supported CLIs. Both use the session's original
+  project folder. Embedded tabs use the project name and show the process state, retaining the screen
+  after exit until the tab is closed. DeepSeek Harness sessions reopen in the DSH conversation view.
 - **Honest coverage** — agents that keep history server-side or encrypted are listed with their
   exact path and a reason instead of being hidden. No conversation is ever invented.
 - **Cheap refresh** — a per-file `size+mtime` fingerprint cache means a refresh after the first one
@@ -93,7 +93,8 @@ project list  →  project timeline (sessions / merged messages)
 GET /api/dsh-agent-history/session | /timeline  → lazy transcript reads
       │  "继续对话"
       ▼
-POST /api/dsh-agent-history/launch → native terminal with the agent's resume command
+POST /api/dsh-agent-history/launch → system or embedded terminal with the agent's resume command
+POST /api/dsh-agent-history/terminal → embedded terminal screen, input, resize and close
 ```
 
 The first scan reads the transcripts once (tens of seconds on a busy machine); every later refresh

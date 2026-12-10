@@ -41,7 +41,7 @@ export const meta = {
   homepage: 'https://...',      // optional
   cacheVersion: 1,              // bump when the parser output changes; invalidates cached rows
   resume: { kind: 'cli', command: 'claude', args: ['--resume', '{id}'] },
-  // resume.kind: 'cli' | 'dsh' | 'none'. 'cli' spawns a native terminal in the project folder;
+  // resume.kind: 'cli' | 'dsh' | 'none'. 'cli' uses the selected terminal in the project folder;
   // '{id}' is replaced with the session's nativeId, '{cwd}' with its project path.
   // 'dsh' means "a DeepSeek Harness session, resumed in this GUI by the Client half".
 };

@@ -105,6 +105,9 @@ export function createPanel(React, ctx) {
       'action.openFolderHint': '打开一个项目（文件夹），查看它的 Agent 历史',
       'action.retry': '重试',
       'action.continue': '继续对话',
+      'launch.choose': '选择继续对话的终端',
+      'launch.system': '系统终端',
+      'launch.embedded': '内置终端',
       'action.continueDsh': '在 DSH 中继续',
       'action.expand': '展开对话',
       'action.collapse': '收起',
@@ -259,6 +262,9 @@ export function createPanel(React, ctx) {
       'action.openFolderHint': 'Open a project folder and read its agent history',
       'action.retry': 'Retry',
       'action.continue': 'Continue',
+      'launch.choose': 'Choose a terminal to continue',
+      'launch.system': 'System terminal',
+      'launch.embedded': 'Embedded terminal',
       'action.continueDsh': 'Open in DSH',
       'action.expand': 'Show conversation',
       'action.collapse': 'Collapse',
@@ -573,7 +579,7 @@ export function createPanel(React, ctx) {
       }
       if (!response.ok || !payload || payload.ok !== true) {
         const message = payload && typeof payload.error === 'string' ? payload.error : `HTTP ${response.status}`;
-        throw new Error(message);
+        throw Object.assign(new Error(message), { code: payload?.code, plan: payload?.plan });
       }
       return payload;
     }
@@ -1354,6 +1360,25 @@ export function createPanel(React, ctx) {
           ),
         ),
       );
+    }
+
+    function TerminalChoice({ t, onChoose, onCancel }) {
+      const dialog = useRef(null);
+      useEffect(() => {
+        const element = dialog.current;
+        element.showModal();
+        return () => element.close();
+      }, []);
+      return h('dialog', {
+        ref: dialog, className: 'ah-dialog ah-terminal-choice', 'aria-label': t('launch.choose'),
+        onCancel,
+      },
+      h('div', { className: 'ah-dialog-title' }, t('launch.choose')),
+      h('div', { className: 'ah-dialog-foot' },
+        h(Button, { variant: 'default', label: t('action.cancel'), onClick: onCancel }),
+        h(Button, { variant: 'default', label: t('launch.system'), onClick: () => onChoose('system') }),
+        h(Button, { variant: 'primary', icon: h(IconTerminal), label: t('launch.embedded'), onClick: () => onChoose('embedded') }),
+      ));
     }
 
     /**
@@ -2199,7 +2224,7 @@ export function createPanel(React, ctx) {
     const AUTO_REFRESH_GAP_MS = 15_000;
 
     function AgentHistoryPage(props) {
-      const { t, subscribeLocale, actions } = props;
+      const { t, subscribeLocale, actions, openTerminal } = props;
       useLocaleTick(subscribeLocale);
       const locale = t.currentLocale ? t.currentLocale() : 'zh';
       const { snapshot, scannedAt, phase, error, scanning, scanStartedAt, generation, scan, load } = useSnapshot();
@@ -2225,6 +2250,7 @@ export function createPanel(React, ctx) {
       const [switcherOpen, setSwitcherOpen] = useState(false);
       const [confirm, setConfirm] = useState(null);
       const [confirmBusy, setConfirmBusy] = useState(false);
+      const [terminalChoice, setTerminalChoice] = useState(null);
       const toastTimer = useRef(null);
       const timelineSeq = useRef(0);
 
@@ -2531,7 +2557,7 @@ export function createPanel(React, ctx) {
       );
 
       const continueSession = useCallback(
-        async (session) => {
+        (session) => {
           const agent = agentMap.get(session.agentId);
           if (!agent || !agent.resume || agent.resume.kind === 'none') {
             showToast(t('launch.unsupported'), 'error');
@@ -2542,17 +2568,27 @@ export function createPanel(React, ctx) {
             showToast(ok ? t('launch.opened') : t('launch.dshMissing'), ok ? 'ok' : 'error');
             return;
           }
-          try {
-            const payload = await requestJson(API.launch, { method: 'POST', body: { sessionId: session.id } });
-            if (payload.ok) showToast(t('launch.launched', { terminal: payload.terminal || 'Terminal' }), 'ok');
-            else if (payload.code === 'cwdMissing') showToast(t('launch.cwdMissing', { path: payload.plan?.cwd || '' }), 'error');
-            else showToast(t('launch.failed', { error: payload.error || '' }), 'error');
-          } catch (launchError) {
-            showToast(t('launch.failed', { error: launchError instanceof Error ? launchError.message : String(launchError) }), 'error');
-          }
+          setTerminalChoice(session);
         },
         [agentMap, actions, showToast, t],
       );
+
+      async function chooseTerminal(kind) {
+        const session = terminalChoice;
+        setTerminalChoice(null);
+        if (kind === 'embedded') {
+          openTerminal(session.id, nameOfPath(session.projectPath) || t('project.unknown'));
+          return;
+        }
+        try {
+          const payload = await requestJson(API.launch, { method: 'POST', body: { sessionId: session.id } });
+          showToast(t('launch.launched', { terminal: payload.terminal || 'Terminal' }), 'ok');
+        } catch (error) {
+          showToast(error.code === 'cwdMissing'
+            ? t('launch.cwdMissing', { path: error.plan?.cwd || '' })
+            : t('launch.failed', { error: error.message }), 'error');
+        }
+      }
 
       /** Open one folder: record it in the history, then show it. Opened folders include subfolders. */
       const openProject = useCallback(
@@ -2857,6 +2893,7 @@ export function createPanel(React, ctx) {
               onCancel: () => { if (!confirmBusy) setConfirm(null); },
             })
           : null,
+        terminalChoice ? h(TerminalChoice, { t, onChoose: chooseTerminal, onCancel: () => setTerminalChoice(null) }) : null,
         toast ? h('div', { className: `ah-toast is-${toast.kind}` }, toast.text) : null,
       );
     }
@@ -3248,6 +3285,10 @@ html[data-platform=darwin] .ah-header { min-height: max(var(--dshp-header-h), va
 .ah-dialog-title { font-size: 16px; font-weight: 650; }
 .ah-dialog-body { font-size: 13px; line-height: 1.6; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .ah-dialog-foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
+.ah-terminal-choice { color: inherit; max-width: calc(100% - 32px); }
+.ah-terminal-choice:not([open]) { display: none; }
+.ah-terminal-choice::backdrop { background: rgba(0, 0, 0, .36); }
+.ah-terminal-choice .ah-dialog-foot { flex-wrap: wrap; }
 .ah-icon-btn { width: 30px; height: 30px; border: 0; border-radius: 8px; background: transparent; cursor: pointer; font-size: 18px; color: var(--dsw-alias-label-secondary); }
 .ah-icon-btn:hover { background: var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2)); color: var(--dsw-alias-label-primary); }
 .ah-view-body::-webkit-scrollbar, .ah-picker-list::-webkit-scrollbar { width: 8px; }

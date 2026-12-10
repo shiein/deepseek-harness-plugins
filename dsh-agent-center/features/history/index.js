@@ -8,7 +8,8 @@
  *   POST /api/dsh-agent-history/scan       -> run one scan and return the new snapshot
  *   GET  /api/dsh-agent-history/session    -> one session's messages (lazy transcript read)
  *   GET  /api/dsh-agent-history/timeline   -> one project's merged multi-agent message timeline
- *   POST /api/dsh-agent-history/launch     -> resume one session (native terminal / DSH GUI)
+ *   POST /api/dsh-agent-history/launch     -> resume one session (system terminal / embedded terminal / DSH GUI)
+ *   POST /api/dsh-agent-history/terminal   -> control one owned embedded terminal
  *   GET  /api/dsh-agent-history/search     -> sessions matching ?q= (metadata of all, text of recent ones)
  *   GET  /api/dsh-agent-history/projects   -> folders the user opened (most recent first)
  *   POST /api/dsh-agent-history/projects/open | /projects/remove -> record / forget one folder
@@ -28,6 +29,7 @@ import { loadSnapshot } from './host/scanner.js';
 import { TranscriptReaderPool } from './host/transcript-reader-pool.js';
 import { TranscriptReader, buildTimeline } from './host/transcript.js';
 import { buildLaunchPlan, copyableCommand, launchInTerminal } from './host/launch.js';
+import { EmbeddedTerminals, terminalSize } from './host/embedded-terminal.js';
 import { projectKey, snapshotSignature } from './host/model.js';
 import { OpenedProjects } from './host/opened-projects.js';
 
@@ -40,6 +42,7 @@ const ROUTES = {
   session: '/api/dsh-agent-history/session',
   timeline: '/api/dsh-agent-history/timeline',
   launch: '/api/dsh-agent-history/launch',
+  terminal: '/api/dsh-agent-history/terminal',
   health: '/api/dsh-agent-history/health',
   projects: '/api/dsh-agent-history/projects',
   projectsOpen: '/api/dsh-agent-history/projects/open',
@@ -63,6 +66,11 @@ const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
 };
+
+function isTerminalRequest(request) {
+  return isLoopbackRequest(request, { checkReferer: true })
+    && /^application\/json\s*(;|$)/i.test(request.headers['content-type'] || '');
+}
 
 /**
  * @param {import('node:http').ServerResponse} res
@@ -139,6 +147,7 @@ export function apply(ctx, config = {}) {
 
   const logger = typeof ctx.logger?.info === 'function' ? ctx.logger : null;
   const opened = new OpenedProjects(dataDir);
+  const terminals = new EmbeddedTerminals(logger);
 
   /** Shared guard + error envelope for the small JSON routes. */
   const jsonRoute = (path, method, run) => ({
@@ -393,6 +402,13 @@ export function apply(ctx, config = {}) {
         if (request.method !== 'POST') return writeJson(response, 405, { ok: false, error: `method not allowed: ${request.method}` });
         const body = await readJsonBody(request);
         if (!body || typeof body.sessionId !== 'string') return writeJson(response, 400, { ok: false, error: 'sessionId required' });
+        const embedded = body.terminal === 'embedded';
+        if (!embedded && body.terminal !== undefined && body.terminal !== 'system') {
+          return writeJson(response, 400, { ok: false, error: 'Unknown terminal choice' });
+        }
+        if (embedded && !isTerminalRequest(request)) {
+          return writeJson(response, 403, { ok: false, error: 'forbidden: same-origin JSON required' });
+        }
         const current = await getSnapshot();
         const session = current?.sessions.find((entry) => entry.id === body.sessionId);
         if (!session) return writeJson(response, 404, { ok: false, error: 'unknown session' });
@@ -407,11 +423,37 @@ export function apply(ctx, config = {}) {
         if (body.dryRun === true) {
           return writeJson(response, 200, { ok: true, plan, dryRun: true, copy });
         }
+        if (embedded) {
+          try {
+            const size = terminalSize(body);
+            const id = await terminals.start(ctx.get?.('subprocess'), plan, size);
+            return writeJson(response, 200, { ok: true, id });
+          } catch (error) {
+            return writeJson(response, 200, { ok: false, error: String(error?.message ?? error), code: error?.code === 'cwdMissing' ? error.code : undefined, plan });
+          }
+        }
         const result = await launchInTerminal(plan, { dataDir, config });
         if (!result.ok) {
           logger?.warn?.(`[agent-history] launch failed for ${session.id}: ${result.error || ''}`);
         }
         writeJson(response, 200, { ok: result.ok, plan, terminal: result.terminal, error: result.error, code: result.code, copy });
+      },
+    },
+    {
+      kind: 'exact',
+      path: ROUTES.terminal,
+      handler: async (request, response) => {
+        if (!isTerminalRequest(request)) return writeJson(response, 403, { ok: false, error: 'forbidden: same-origin JSON required' });
+        if (request.method !== 'POST') return writeJson(response, 405, { ok: false, error: 'method not allowed' });
+        const body = await readJsonBody(request);
+        if (typeof body?.id !== 'string' || body.id.length !== 36) return writeJson(response, 400, { ok: false, error: 'terminal id required' });
+        try {
+          const result = await terminals.request(body);
+          if (!result) return writeJson(response, 404, { ok: false, error: 'Terminal is no longer available' });
+          writeJson(response, 200, { ok: true, ...result });
+        } catch (error) {
+          writeJson(response, 400, { ok: false, error: String(error?.message ?? error) });
+        }
       },
     },
     jsonRoute(ROUTES.search, 'GET', async (_body, request) => search(requestUrl(request).searchParams.get('q') || '')),
@@ -450,6 +492,7 @@ export function apply(ctx, config = {}) {
     void activeWorker?.terminate();
     activeWorker = null;
     readerPool.dispose();
+    return terminals.dispose();
   }, 'agent-history: scan worker');
 
   ctx.effect(() => {

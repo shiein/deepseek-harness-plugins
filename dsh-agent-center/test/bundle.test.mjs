@@ -130,15 +130,21 @@ test('the browser artifact registers one sidebar entry and opens each real featu
   let definition;
   runInNewContext(source, { window: { __ModuleLoader__: { load(value) { assert.equal(definition, undefined); definition = value; } } } });
   assert.equal(definition.id, manifest.name);
-  let active;
+  const hooks = [];
+  let hookIndex = 0;
   const React = {
     Component: class {},
     createContext: () => ({}),
     createElement: (type, props, ...children) => ({ type, props, children }),
     useEffect() {},
     useReducer: () => [0, () => {}],
-    useRef: () => ({ current: null }),
-    useState(initial) { return [active ?? initial, (next) => { active = next; }]; },
+    useCallback: (fn) => fn,
+    useRef(initial) { return hooks[hookIndex++] ??= { current: initial }; },
+    useState(initial) {
+      const index = hookIndex++;
+      hooks[index] ??= initial;
+      return [hooks[index], (next) => { hooks[index] = typeof next === 'function' ? next(hooks[index]) : next; }];
+    },
   };
   const registrations = new Map();
   const effects = [];
@@ -161,21 +167,25 @@ test('the browser artifact registers one sidebar entry and opens each real featu
   assert.equal(sidebar.id, 'agent-center');
   assert.equal(sidebar.label(), 'Agent 中心');
   const main = registrations.get('main');
+  const render = (props) => {
+    hookIndex = 0;
+    return main.component(props);
+  };
   assert.equal(main.config.key, sidebar.id);
   const useSessions = () => null;
-  assert.equal(main.component({ useSessions }).children[2][0].children[0].props.useSessions, useSessions);
+  assert.equal(render({ useSessions }).children[2][0].children[0].props.useSessions, useSessions);
 
   for (const [index, label, pageTitle] of [
     [0, '资产', /资产/], [1, 'Token 用量', /用量/], [2, '历史对话', /历史/],
   ]) {
-    const [,, initialPanels] = main.component().children;
+    const [,, initialPanels] = render().children;
     assert.equal(initialPanels.filter((panel) => !panel.props.hidden).length, 1);
-    const tabbar = main.component().children[1].children[1];
+    const tabbar = render().children[1].children[1];
     const tab = tabbar.children[0][index];
     assert.equal(tab.children[0], label);
     tab.props.onClick();
 
-    const panels = main.component().children[2];
+    const panels = render().children[2];
     const panel = panels[index];
     assert.equal(panel.props.id, tab.props['aria-controls']);
     assert.equal(panel.props.hidden, false);
@@ -184,7 +194,19 @@ test('the browser artifact registers one sidebar entry and opens each real featu
   }
   locale.active = 'en';
   assert.equal(sidebar.label(), 'Agent Center');
-  assert.equal(main.component().children[1].children[1].children[0][2].children[0], 'History');
+  assert.equal(render().children[1].children[1].children[0][2].children[0], 'History');
+  const openTerminal = render().children[2][2].children[0].props.openTerminal;
+  openTerminal('a:1', 'First project');
+  render().children[2][2].children[0].props.openTerminal('a:2', 'Second project');
+  const page = render();
+  const terminalTabs = page.children[1].children[1].children[1].map((entry) => entry.children[0].props);
+  assert.deepEqual(Array.from(terminalTabs, (tab) => tab.title), ['Second project · Inactive', 'First project · Inactive']);
+  assert.deepEqual(Array.from(terminalTabs, (tab) => tab['aria-selected']), [true, false]);
+  const terminalPanels = page.children[3];
+  terminalPanels[0].children[0].props.onStatus('terminal-2', 'running');
+  assert.equal(render().children[1].children[1].children[1][0].children[0].props.title, 'Second project · Running');
+  terminalPanels[0].children[0].props.onStatus('terminal-2', 'closed');
+  assert.equal(render().children[1].children[1].children[1][0].children[0].props.title, 'Second project · Closed');
   for (const dispose of effects) dispose();
   assert.equal(registrations.size, 0);
 });
