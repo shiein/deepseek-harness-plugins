@@ -172,11 +172,12 @@ export function apply(ctx, config = {}) {
   const reader = new TranscriptReader({
     read: (session) => readerPool.read(session),
     version: async (session) => {
+      const sourceVersion = `${session.sourcePath}:${session.ref?.summariesFingerprint || ''}`;
       try {
         const info = await stat(session.sourcePath);
-        return `${info.size}:${info.mtimeMs}`;
+        return `${sourceVersion}:${info.size}:${info.mtimeMs}`;
       } catch {
-        return ''; // sourcePath is display text for some agents; the snapshot's updatedAt still applies
+        return sourceVersion; // sourcePath is display text for some agents; the snapshot's updatedAt still applies
       }
     },
   });

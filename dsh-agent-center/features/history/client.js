@@ -155,6 +155,8 @@ export function createPanel(React, ctx) {
       'session.unknownAgent': '未知 Agent',
       'session.toolsHidden': '{count} 条工具调用已折叠',
       'session.emptyTranscript': '无法读取这个会话的对话内容',
+      'session.indexFragment': '索引片段',
+      'session.indexTranscript': '内容来自 Antigravity 的本地搜索索引，可能不完整，也没有原始消息时间。',
       'session.source': '来源文件',
       'session.truncated': '内容较长，仅显示最近 {count} 条',
       'timeline.loaded': '已显示 {shown} / {total} 条',
@@ -312,6 +314,8 @@ export function createPanel(React, ctx) {
       'session.unknownAgent': 'Unknown agent',
       'session.toolsHidden': '{count} tool calls folded',
       'session.emptyTranscript': 'The transcript of this session could not be read',
+      'session.indexFragment': 'Indexed fragment',
+      'session.indexTranscript': 'Content comes from the local Antigravity search index. It may be incomplete and has no original message timestamps.',
       'session.source': 'Source file',
       'session.truncated': 'Long session: showing the latest {count} messages',
       'timeline.loaded': '{shown} / {total} messages shown',
@@ -961,6 +965,7 @@ export function createPanel(React, ctx) {
         `- ${t('export.time')}: ${fullTime(session.startedAt || session.updatedAt)} – ${fullTime(session.updatedAt)}`,
         `- ${t('export.source')}: ${session.sourcePath}`,
       ];
+      if (readable.some((message) => message.source === 'search-index')) lines.push(`- ${t('session.indexTranscript')}`);
       if (tools > 0) lines.push(`- ${t('export.tools', { count: tools })}`);
       for (const message of readable) {
         lines.push('', `## ${message.role === 'user' ? t('role.user') : t('role.assistant')}${message.ts ? ` · ${fullTime(message.ts)}` : ''}`, '', message.text);
@@ -1016,6 +1021,9 @@ export function createPanel(React, ctx) {
       return h(
         'div',
         { className: 'ah-transcript' },
+        messages.some((message) => message.source === 'search-index')
+          ? h('div', { className: 'ah-transcript-note' }, t('session.indexTranscript'))
+          : null,
         capped.length < visible.length
           ? h('div', { className: 'ah-transcript-note' }, t('session.truncated', { count: capped.length }))
           : null,
@@ -1036,6 +1044,10 @@ export function createPanel(React, ctx) {
 
     function sessionStatus(session) {
       return session.updatedAt || session.startedAt || 0;
+    }
+
+    function sessionTranscriptVersion(session) {
+      return `${session.updatedAt}:${session.sourcePath}:${session.ref?.summariesFingerprint || ''}`;
     }
 
     /**
@@ -1299,7 +1311,7 @@ export function createPanel(React, ctx) {
           h(
             'div',
             { key: event.key, className: `ah-tl ah-tl-${event.role}` },
-            h('div', { className: 'ah-tl-time' }, clockOf(event.ts)),
+            h('div', { className: 'ah-tl-time' }, event.source === 'search-index' ? '—' : clockOf(event.ts)),
             h('span', { className: 'ah-tl-rail', style: { background: agent?.color || 'var(--dsw-alias-label-tertiary)' } }),
             h(
               'div',
@@ -1310,6 +1322,7 @@ export function createPanel(React, ctx) {
                 h('button', { type: 'button', className: 'ah-tl-agent', onClick: () => onFocusSession(event.sessionId), title: event.sessionTitle, style: { color: agent?.color } }, agent?.name || event.agentId),
                 h('span', { className: 'ah-tl-session', title: event.sessionTitle }, event.sessionTitle),
                 h('span', { className: `ah-tl-role is-${event.role}` }, event.role === 'user' ? t('role.user') : t('role.assistant')),
+                event.source === 'search-index' ? h('span', { className: 'ah-chip is-quiet is-tiny' }, t('session.indexFragment')) : null,
               ),
               h('div', { className: 'ah-tl-text' }, event.text),
             ),
@@ -2396,7 +2409,7 @@ export function createPanel(React, ctx) {
           setLoadingIds((current) => new Set(current).add(session.id));
           try {
             const payload = await requestJson(`${API.session}?id=${encodeURIComponent(session.id)}`);
-            const entry = { messages: payload.messages || [], supported: payload.supported, updatedAt: session.updatedAt };
+            const entry = { messages: payload.messages || [], supported: payload.supported, version: sessionTranscriptVersion(payload.session || session) };
             setTranscripts((current) => new Map(current).set(session.id, entry));
           } catch (transcriptError) {
             showToast(transcriptError instanceof Error ? transcriptError.message : String(transcriptError), 'error');
@@ -2421,7 +2434,7 @@ export function createPanel(React, ctx) {
           const next = new Map();
           for (const [id, entry] of current) {
             const session = sessionsById.get(id);
-            if (session && session.updatedAt === entry.updatedAt) next.set(id, entry);
+            if (session && sessionTranscriptVersion(session) === entry.version) next.set(id, entry);
             else changed = true;
           }
           return changed ? next : current;
@@ -2432,7 +2445,9 @@ export function createPanel(React, ctx) {
       // dropped a stale copy.
       const expandedSession = expandedId === '' ? null : sessionsById.get(expandedId) || null;
       useEffect(() => {
-        if (expandedSession && !transcripts.has(expandedSession.id)) fetchTranscript(expandedSession);
+        if (expandedSession && transcripts.get(expandedSession.id)?.version !== sessionTranscriptVersion(expandedSession)) {
+          fetchTranscript(expandedSession);
+        }
       }, [expandedSession, transcripts, fetchTranscript]);
 
       const toggleSession = useCallback((sessionId) => {
@@ -2451,7 +2466,7 @@ export function createPanel(React, ctx) {
       const sessionsSignature = useMemo(() => {
         let hash = 5381;
         for (const session of currentSessions) {
-          const part = `${session.id}:${session.updatedAt}:${session.messages};`;
+          const part = `${session.id}:${sessionTranscriptVersion(session)}:${session.messages};`;
           for (let index = 0; index < part.length; index += 1) hash = ((hash * 33) ^ part.charCodeAt(index)) >>> 0;
         }
         return `${currentSessions.length}.${hash.toString(36)}`;

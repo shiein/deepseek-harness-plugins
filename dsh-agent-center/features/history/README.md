@@ -61,7 +61,7 @@ There is no timer or file watcher while the panel is closed.
 | Pi | `~/.pi/agent/sessions/**` | ✅ full transcript, `pi --session <id>` |
 | Grok Build | `~/.grok/sessions/**` (`GROK_HOME`) | ✅ full transcript, `grok --resume <id>` |
 | Devin | `~/.local/share/devin/cli/sessions.db` | ✅ full transcript, `devin --resume <id>` |
-| Antigravity | `~/.gemini/antigravity/conversations/*.db` + `brain/<id>/.system_generated/logs/transcript.jsonl` | ✅ full transcript, no local resume command |
+| Antigravity | `~/.gemini/antigravity/conversations/*.db`, brain transcripts and `conversation_summaries.db` | Generated transcripts and indexed fragments, no local resume command |
 | Zed | `~/Library/Application Support/Zed/threads/threads.db` | ✅ thread transcript where the payload is local |
 | Cursor | `state.vscdb` composer data | ◐ parser ready, usually no readable history (not installed here) |
 | Gemini CLI | `~/.gemini/tmp/**/chats/*.json` (`GEMINI_CLI_HOME`) | ✅ parser, fixture-verified (not installed here), `gemini --resume <id>` |
@@ -173,9 +173,10 @@ optionally `readMessages(ctx, session)`; the registry discovers it automatically
 - **Cursor / Trae / Windsurf / Devin Desktop** intentionally report no history when the app keeps
   conversations only server-side or encrypts its local store. Devin is readable through its CLI
   database.
-- **Antigravity / Zed** history is best-effort by nature of their private formats: Antigravity
-  reads the generated transcript log first and falls back to protobuf metadata; Zed reads thread
-  payloads that are stored locally.
+- **Antigravity** reads generated transcripts when available. Top-level conversations retained
+  only in the conversation index also appear in history. Their searchable text is shown as
+  indexed fragments without original message timestamps. Some index rows retain only metadata.
+- **Zed** reads thread payloads that are stored locally.
 - **Devin** scan counts are the cheap index-only aggregate over its multi-GB database (they include
   duplicated compaction/tool nodes); opening a session returns the exact deduplicated main chain.
 - **Merged timeline scope** — the merged message view covers the most recent 120 sessions of a

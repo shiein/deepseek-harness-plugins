@@ -88,6 +88,7 @@
  * @property {string} text
  * @property {string} [kind]   'tool-call' | 'tool-result' | '' for plain text.
  * @property {string} [name]   Tool name / model name.
+ * @property {'search-index'} [source]   Indexed fragment with no original message timestamp.
  */
 
 export {};

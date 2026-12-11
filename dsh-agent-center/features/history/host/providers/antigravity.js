@@ -21,9 +21,8 @@
  *   - USER_INPUT            content wraps the prompt in <USER_REQUEST>…</USER_REQUEST>
  *   - PLANNER_RESPONSE      assistant text (content) + thinking + tool_calls
  *   - GENERIC/RUN_COMMAND/VIEW_FILE/CODE_ACTION/… tool results
- * This is the same private format the agent-usage plugin parses from `steps.metadata` /
- * `gen_metadata` Protobuf blobs; the Protobuf field maps below are used only as the fallback for
- * conversations whose brain transcript is missing (older roots), so a session is never invented.
+ * The summaries database also retains top-level conversations whose per-conversation store has
+ * been removed. Its full-text index can still provide user and assistant fragments for those rows.
  *
  * Resume: not supported by the local CLI store.
  */
@@ -37,13 +36,15 @@ export const meta = {
   name: 'Antigravity',
   color: '#4285f4',
   homepage: 'https://antigravity.google',
-  cacheVersion: 1,
+  cacheVersion: 3,
   resume: { kind: 'none' },
 };
 
 const APP_SUBDIRS = ['antigravity', 'antigravity-cli', 'antigravity-ide', 'antigravity-backup', 'antigravity-acp'];
 const MAX_CONVERSATIONS = 5000;
 const MAX_MESSAGES = 4000;
+// SQLite trims spaces by default. Count the same whitespace-only chunks that JS trim() skips.
+const INDEX_WHITESPACE = ' \t\n\v\f\r\u00A0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF';
 
 /** @param {unknown} value @returns {number} */
 function toTs(value) {
@@ -384,29 +385,37 @@ async function parseConversation(ctx, conversation, hasSummaries) {
  * Read the conversation summaries index (title/workspace/last-modified), cached by fingerprint.
  * @param {import('../types.js').ScanContext} ctx
  * @param {string} summariesPath
- * @returns {Promise<Map<string, any>>}
+ * @returns {Promise<{rows: Map<string, any>, fingerprint: string}|null>}
  */
 async function readSummaries(ctx, summariesPath) {
   const { utils, cache } = ctx;
   const map = new Map();
   const fingerprint = await sqliteFingerprint(utils, summariesPath);
-  if (fingerprint === '') return map;
+  if (fingerprint === '') return null;
   let rows = cache.get(summariesPath, fingerprint);
   if (!rows) {
     rows = [];
-    let readable = true;
     /** @type {import('node:sqlite').DatabaseSync|null} */
     let db = null;
     try {
       db = await utils.openSqliteDatabase(summariesPath, { readOnly: true });
-      rows = utils.querySqlite(
-        db,
-        `SELECT conversation_id, title, preview, step_count, last_modified_time,
-                workspace_uris, last_user_input_time
-           FROM conversation_summaries`,
-      );
+      const columns = tableColumns(db, 'conversation_summaries');
+      const lineage = ['parent_conversation_id', 'nesting_depth'].filter((column) => columns.has(column));
+      const fields = ['conversation_id', 'title', 'preview', 'step_count', 'last_modified_time',
+        'workspace_uris', 'last_user_input_time', ...lineage];
+      rows = db.prepare(`SELECT ${fields.join(', ')} FROM conversation_summaries ORDER BY last_modified_time DESC, conversation_id`).all();
+      if (lineage.length > 0 && hasSearchIndex(db)) {
+        const counts = db.prepare(`
+          SELECT c0 AS conversation_id,
+                 COUNT(CASE WHEN typeof(c13) = 'text' AND LENGTH(TRIM(c13, ?)) > 0 THEN 1 END) AS indexedUserChunks,
+                 COUNT(CASE WHEN typeof(c14) = 'text' AND LENGTH(TRIM(c14, ?)) > 0 THEN 1 END) AS indexedAssistantChunks
+            FROM conversations_fts_content GROUP BY c0
+        `).all(INDEX_WHITESPACE, INDEX_WHITESPACE);
+        const countsById = new Map(counts.map((row) => [row.conversation_id, row]));
+        rows = rows.map((row) => ({ ...row, ...countsById.get(row.conversation_id) }));
+      }
+      cache.set(summariesPath, fingerprint, rows);
     } catch (error) {
-      readable = false;
       ctx.warn(`Antigravity: cannot read ${summariesPath}: ${error?.message || error}`);
     } finally {
       if (db) {
@@ -417,14 +426,12 @@ async function readSummaries(ctx, summariesPath) {
         }
       }
     }
-    // Only a successful read is cached: a transient lock must be retried on the next scan.
-    if (readable) cache.set(summariesPath, fingerprint, rows);
   }
   for (const row of rows) {
     const id = row && typeof row.conversation_id === 'string' ? row.conversation_id : '';
     if (id !== '') map.set(id, row);
   }
-  return map;
+  return { rows: map, fingerprint };
 }
 
 /**
@@ -452,6 +459,65 @@ function enrich(base, summary) {
     row.title = titleFromPrompt(row.preview, 90) || '未命名会话';
   }
   return row;
+}
+
+function isMainConversation(summary) {
+  // Some older indices have no relationship information. Retain their per-file discovery path.
+  const hasParent = Object.hasOwn(summary, 'parent_conversation_id');
+  const hasDepth = Object.hasOwn(summary, 'nesting_depth');
+  const rootDepth = summary.nesting_depth == null || Number(summary.nesting_depth) === 0;
+  return (hasParent || hasDepth) && !summary.parent_conversation_id && rootDepth;
+}
+
+function tableColumns(db, table) {
+  return new Set(db.prepare('SELECT name FROM pragma_table_info(?)').all(table).map((row) => row.name));
+}
+
+function hasSearchIndex(db) {
+  const columns = tableColumns(db, 'conversations_fts_content');
+  if (columns.size === 0) return false;
+  if (!['c0', 'c1', 'c13', 'c14'].every((column) => columns.has(column))) {
+    throw new Error('Unsupported Antigravity full-text index schema');
+  }
+  return true;
+}
+
+function brainTranscript(appRoot, id) {
+  return join(appRoot, 'brain', id, '.system_generated', 'logs', 'transcript.jsonl');
+}
+
+async function recoverFromSummary(ctx, store, summary) {
+  const id = summary.conversation_id;
+  const { appRoot, summariesPath, fingerprint } = store;
+  // Database IDs are data. Only known safe path segments can locate a brain transcript.
+  const transcript = /^[\w-]+$/.test(id) ? brainTranscript(appRoot, id) : '';
+  const info = transcript ? await ctx.utils.statSafe(transcript) : null;
+  let userMessages = Number(summary.indexedUserChunks) || 0;
+  let messages = userMessages + (Number(summary.indexedAssistantChunks) || 0);
+  let priority = messages > 0 ? 1 : 0;
+  const base = {
+    nativeId: id, startedAt: 0, updatedAt: 0, preview: '', lastPreview: '',
+    sourcePath: summariesPath, ref: { summaries: summariesPath, id, summariesFingerprint: fingerprint },
+  };
+  if (info?.isFile) {
+    try {
+      const parsed = await parseTranscript(transcript, ctx.signal);
+      if (parsed.messages > 0) {
+        messages = parsed.messages;
+        userMessages = parsed.userMessages;
+        base.startedAt = parsed.startedAt;
+        base.updatedAt = parsed.updatedAt;
+        base.preview = cleanPrompt(parsed.firstPrompt).slice(0, 220);
+        base.lastPreview = cleanPrompt(parsed.lastPreview).slice(0, 220);
+        base.sourcePath = transcript;
+        base.ref.transcript = transcript;
+        priority = 2;
+      }
+    } catch (error) {
+      ctx.warn(`Antigravity: cannot read transcript for ${id}: ${error?.message || error}`);
+    }
+  }
+  return { priority, session: { ...enrich(base, summary), messages, userMessages } };
 }
 
 /**
@@ -491,15 +557,24 @@ export async function scan(ctx) {
   /** @type {any[]} */
   const sessions = [];
   const seen = new Set();
+  const summaryStores = [];
   let foundRoot = false;
 
   for (const root of conversationRoots(ctx)) {
     const probe = await utils.statSafe(root);
-    if (probe === null || !probe.isDirectory) continue;
-    foundRoot = true;
     const appRoot = utils.dirnameOf(root);
     const summariesPath = join(appRoot, 'conversation_summaries.db');
-    const summaries = await readSummaries(ctx, summariesPath);
+    const store = await readSummaries(ctx, summariesPath);
+    if (store) {
+      summaryStores.push({ ...store, appRoot, summariesPath });
+      sources.push({
+        label: 'Antigravity conversation index', path: summariesPath, exists: true,
+        files: store.rows.size, bytes: 0, note: 'Top-level conversations and available full-text fragments',
+      });
+    }
+    if (!probe?.isDirectory) continue;
+    foundRoot = true;
+    const summaries = store?.rows ?? new Map();
 
     const entries = await utils.readdirSafe(root);
     const databases = [];
@@ -509,7 +584,6 @@ export async function scan(ctx) {
       if (databases.length >= MAX_CONVERSATIONS) break;
       const id = entry.name.slice(0, -3);
       if (id === '' || seen.has(id)) continue;
-      seen.add(id);
       const databasePath = join(root, entry.name);
       const databaseStat = await utils.statSafe(databasePath);
       if (!databaseStat || !databaseStat.isFile) continue;
@@ -520,7 +594,7 @@ export async function scan(ctx) {
     let parsedCount = 0;
     for (const conversation of databases) {
       if (ctx.signal?.aborted) break;
-      const transcriptPath = join(appRoot, 'brain', conversation.id, '.system_generated', 'logs', 'transcript.jsonl');
+      const transcriptPath = brainTranscript(appRoot, conversation.id);
       const transcriptStat = await utils.statSafe(transcriptPath);
       const databaseFingerprint = await sqliteFingerprint(utils, conversation.databasePath);
       const transcriptFingerprint = transcriptStat ? `${transcriptStat.size}:${Math.round(transcriptStat.mtimeMs)}` : '-';
@@ -539,7 +613,7 @@ export async function scan(ctx) {
               databaseStat: conversation.databaseStat,
               transcriptStat,
             },
-            summaries.size > 0,
+            summaries.has(conversation.id),
           );
         } catch (error) {
           readable = false;
@@ -560,6 +634,7 @@ export async function scan(ctx) {
           if (metadata && metadata.projectPath !== '') session.projectPath = metadata.projectPath;
         }
         sessions.push(session);
+        seen.add(conversation.id);
       }
     }
 
@@ -573,7 +648,24 @@ export async function scan(ctx) {
     });
   }
 
-  if (!foundRoot) {
+  // Resolve per-conversation stores first, even when they occur after an index in another root.
+  // Between index-only copies, prefer an intact brain log or actual indexed text over metadata.
+  const recovered = new Map();
+  for (const store of summaryStores) {
+    let considered = 0;
+    for (const summary of store.rows.values()) {
+      if (ctx.signal?.aborted || considered >= MAX_CONVERSATIONS) break;
+      const id = summary.conversation_id;
+      if (seen.has(id) || !isMainConversation(summary)) continue;
+      considered += 1;
+      const candidate = await recoverFromSummary(ctx, store, summary);
+      const previous = recovered.get(id);
+      if (!previous || candidate.priority > previous.priority) recovered.set(id, candidate);
+    }
+  }
+  for (const { session } of recovered.values()) sessions.push(session);
+
+  if (!foundRoot && summaryStores.length === 0) {
     sources.push({
       label: 'Antigravity conversations',
       path: conversationRoots(ctx)[0] || '',
@@ -679,27 +771,26 @@ function contentText(content) {
  */
 async function readMessagesFromIndex(ctx, summariesPath, conversationId) {
   if (typeof summariesPath !== 'string' || summariesPath === '' || typeof conversationId !== 'string') return [];
+  if (!(await ctx.utils.statSafe(summariesPath))?.isFile) return [];
   /** @type {any[]} */
   const messages = [];
   /** @type {import('node:sqlite').DatabaseSync|null} */
   let db = null;
   try {
     db = await ctx.utils.openSqliteDatabase(summariesPath, { readOnly: true });
+    if (!hasSearchIndex(db)) return [];
     // Empty external-content FTS row ids: the shadow content table keeps the indexed columns.
-    const rows = ctx.utils.querySqlite(
-      db,
-      'SELECT c1 AS chunk_index, c13 AS user_body, c14 AS agent_body FROM conversations_fts_content WHERE c0 = ? ORDER BY c1',
-      [conversationId],
-    );
+    const rows = db.prepare(`SELECT c13 AS user_body, c14 AS agent_body FROM conversations_fts_content
+       WHERE c0 = ? AND ((typeof(c13) = 'text' AND LENGTH(TRIM(c13, ?)) > 0)
+                        OR (typeof(c14) = 'text' AND LENGTH(TRIM(c14, ?)) > 0))
+       ORDER BY c1 LIMIT ?`).all(conversationId, INDEX_WHITESPACE, INDEX_WHITESPACE, MAX_MESSAGES);
     for (const row of rows) {
       if (messages.length >= MAX_MESSAGES) break;
       const userBody = typeof row.user_body === 'string' ? row.user_body.trim() : '';
       const agentBody = typeof row.agent_body === 'string' ? row.agent_body.trim() : '';
-      if (userBody !== '') messages.push({ role: 'user', ts: 0, text: userBody });
-      if (agentBody !== '') messages.push({ role: 'assistant', ts: 0, text: agentBody });
+      if (userBody !== '') messages.push({ role: 'user', ts: 0, text: userBody, source: 'search-index' });
+      if (agentBody !== '' && messages.length < MAX_MESSAGES) messages.push({ role: 'assistant', ts: 0, text: agentBody, source: 'search-index' });
     }
-  } catch {
-    return [];
   } finally {
     if (db) {
       try {

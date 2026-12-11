@@ -193,6 +193,7 @@ export function finalizeMessages(messages) {
       text: body.length > 20000 ? `${body.slice(0, 20000)}\n…（已截断）` : body,
       kind: raw.kind === 'tool-call' || raw.kind === 'tool-result' ? raw.kind : undefined,
       name: clip(raw.name, 60) || undefined,
+      ...(raw.source === 'search-index' ? { source: raw.source } : {}),
     });
   }
   return out;

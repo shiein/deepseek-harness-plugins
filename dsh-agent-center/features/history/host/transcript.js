@@ -265,6 +265,7 @@ export function buildTimeline(inputs, options = {}) {
         role: message.role,
         text: previewText(message.text, 280),
         length: message.text.length,
+        ...(message.source ? { source: message.source } : {}),
       });
     }
   }
