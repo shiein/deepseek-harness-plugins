@@ -65,7 +65,7 @@ test('no candidates and no affected owned preview produce a none action', () => 
   assert.deepEqual(result, [{ kind: 'none', reason: 'No turn changes affect a previewable target' }])
 })
 
-test('smart recommends at most three candidates and never emits auto-open', () => {
+test('smart recommends at most three candidates without confirmed agent writes', () => {
   const candidates = ['a', 'b', 'c', 'd'].map((path, index) =>
     candidate('site', index === 0 ? 'strong' : 'medium', '/' + path))
   const result = decideTrigger('smart', impact({ candidates }), [])
@@ -90,4 +90,15 @@ test('always adds an auto-open intent only for exactly one strong candidate', ()
 
 test('the default mode is smart', () => {
   assert.equal(DEFAULT_TRIGGER_MODE satisfies TriggerMode, 'smart')
+})
+
+test('smart automatic preview requires a unique confirmed edit and complete impact', () => {
+  const edit = { ...candidate('site', 'strong'), origin: 'agent-confirmed' as const }
+  const data = impact({ candidates: [edit] })
+  const actions = (value: ImpactResult) => decideTrigger('smart', value, []).map(a => a.kind)
+  assert.deepEqual(actions(data), ['recommend', 'auto-open'])
+  assert.deepEqual(actions({ ...data, degraded: ['partial'] }), ['recommend'])
+  assert.deepEqual(actions({ ...data, omitted: 1 }), ['recommend'])
+  assert.deepEqual(actions({ ...data, candidates: [edit, candidate('site', 'strong', '/b')] }), ['recommend'])
+  assert.deepEqual(actions({ ...data, candidates: [{ ...edit, origin: 'workspace-observed' }] }), ['recommend'])
 })

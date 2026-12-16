@@ -3,6 +3,7 @@
  * 不执行项目代码；需要执行才能确认的能力保留 unknown。缺包只报告，不自动安装。
  */
 
+import { offlineProfile } from './offline.ts'
 import { sceneFor } from '../../shared/roles.ts'
 import type { Diagnostic, NetworkCoverage, PreviewPlan, Requirement, Strategy, StrategyRequest, Viewport } from '../../shared/contracts.ts'
 import { DiagnosticCode } from '../../shared/errors.ts'
@@ -154,6 +155,10 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
     })) return missing(DiagnosticCode.requirementUnsatisfied, 'Business data control is incomplete for the required browser/server channels', plan)
   }
   // 自动生成的 setup 与配置执行项同审：其摘要并入执行指纹（§0.3 第 10 条）。
+  if (input.catalog && plan.strategy === 'isolated') {
+    plan.offline = await offlineProfile(appRoot, config.project, plan)
+    plan.knownDifferences.push('Offline simulation: local examples and inferred bindings may differ from real data')
+  }
   const generated = plan.generatedSetup?.hash
   const items = await collectExecutionItems(appRoot, config.project)
   if (requiresExecutionApproval(config.project, generated, runsProjectBuildConfig(plan.strategy, items))) {

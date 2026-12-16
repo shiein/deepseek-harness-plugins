@@ -425,7 +425,8 @@ export async function startWorkerHost<Out extends { type: string }>(
         const outcome = new Promise<{ stale: boolean; applied: boolean }>((resolve, reject) => {
           scenarioWaiter = { resolve, reject }
         })
-        void api.send({ type: 'scenario-update', name: update.name, scenario: update.scenario }).catch(error => {
+        void api.send({ type: 'scenario-update', name: update.name, scenario: update.scenario,
+          ...(update.variant ? { variant: update.variant } : {}) }).catch(error => {
           const waiter = scenarioWaiter
           scenarioWaiter = undefined
           waiter?.reject(error)

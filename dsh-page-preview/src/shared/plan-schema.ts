@@ -1,4 +1,5 @@
 /** IPC 执行计划的严格数据校验（方案 §6.2、§6.5）；不加载项目模块或读取环境。 */
+import { offlineSchema, variantSchema } from './offline.ts'
 import { z } from 'zod'
 import type { PreviewPlan } from './contracts.ts'
 import type { HostToRunner } from './ipc.ts'
@@ -15,6 +16,7 @@ const refresh = capability.extend({ mode: z.enum(['hmr', 'reload', 'rebuild', 'm
 const diagnostic = z.strictObject({ code: text, phase: z.enum(['resolve', 'detect', 'plan', 'start', 'ready', 'update', 'scenario', 'capture', 'stop', 'config', 'ledger']), message: z.string(), hint: z.string().exactOptional(), previewId: z.string().exactOptional(), location: z.strictObject({ file: z.string().exactOptional(), line: z.int().positive().exactOptional(), request: z.string().exactOptional() }).exactOptional() })
 export const previewPlanSchema = z.strictObject({
   projectId: text, targetId: text, selector: targetSelectorSchema, scope: z.enum(['page', 'component', 'shell']), strategy: z.enum(['static', 'isolated', 'project', 'attach']),
+  offline: offlineSchema.exactOptional(),
   scenarioRoute: z.boolean().exactOptional(),
   route: route.exactOptional(), layout: z.boolean().exactOptional(),
   adapter: z.strictObject({ id: text, version: text }), toolchain: map, requirements: z.array(z.enum(['isolated-target', 'mock-only'])), scenario: text.exactOptional(), viewport: z.strictObject({ width: z.int().positive(), height: z.int().positive() }).exactOptional(),
@@ -28,11 +30,12 @@ export const previewPlanSchema = z.strictObject({
 const ids = { requestId: text, previewId: text, ownerSessionId: text }
 const schema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), ...ids, plan: previewPlanSchema, workspaceRoot: text,
-    configFile: text.exactOptional(),
+    configFile: text.exactOptional(), preserveActive: z.literal(true).exactOptional(),
     approval: z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).exactOptional() }),
   z.strictObject({ type: z.literal('status'), requestId: text, ownerSessionId: text, previewId: text.exactOptional() }),
   z.strictObject({ type: z.literal('stop'), ...ids }),
-  z.strictObject({ type: z.literal('refresh'), ...ids, scenario: text.exactOptional() }),
+  z.strictObject({ type: z.literal('refresh'), ...ids, variant: variantSchema.exactOptional(),
+    temporary: z.string().max(32768).exactOptional(), scenario: text.exactOptional() }),
   z.strictObject({ type: z.literal('inputs-changed'), previewId: text, ownerSessionId: text, paths: z.array(text) }),
   z.strictObject({ type: z.literal('shutdown'), requestId: text }),
 ])

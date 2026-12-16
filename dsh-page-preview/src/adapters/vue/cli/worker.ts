@@ -1,4 +1,6 @@
 /** Vue CLI 每预览执行器（方案 §6.9、§9.2）；仅显式子进程入口执行项目配置/cli-service。 */
+import type { FixtureCache } from '../../../scenario/fixture-sources.ts'
+import { offlineScene } from '../../../scenario/offline.ts'
 import { sceneFor } from '../../../shared/roles.ts'
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -143,11 +145,16 @@ export async function runCliWorker(): Promise<void> {
       // bootstrap 回传 build；编译失败清空 expect，旧版本不能再冒充 current。
       // R5-1e：检出项目 MSW 才放行 SW 注册，与计划覆盖一致；bootstrap 默认屏蔽 API。
       const projectMsw = (await detectProjectMocks(root)).some(source => source.kind === 'msw')
+      let profile = input.plan.offline
+      const projectMocks = projectMsw
+      const fixtureCache: FixtureCache = new Map()
+      const initial = await offlineScene(root, profile, scene, projectMocks, fixtureCache)
       const layer = createResponseLayer({ previewId: input.previewId, nonce, allowedHosts: ['127.0.0.1'], csp: {}, frameAncestors: [], bootstrapScript: sources.bootstrap, secrets: envValues, buildVersion: () => servedBuild,
         ...(projectMsw ? { serviceWorker: 'allow' as const } : {}),
         ...(input.plan.viewport === undefined ? {}
           : { frame: { pagePath: CLI_PAGE_PATH, ...input.plan.viewport } }),
-        roleMode: !!input.project.roles,
+        roleMode: !!input.project.roles || !!profile,
+        offline: () => profile, offlinePage: CLI_PAGE_PATH,
         buildState: () => ({ build: servedBuild, seq: refreshSeq }),
         subscribeBuild,
         ...(input.plan.readiness.assertions?.length ? { assertions: input.plan.readiness.assertions, targetDeadlineMs: input.plan.readiness.targetDeadlineMs } : {}),
@@ -350,7 +357,8 @@ export async function runCliWorker(): Promise<void> {
             // remote 请求的同源判定都以它为准（与 Vite 路径一致）。
             swappable = createSwappableScenario({
               previewOrigin: value, appRoot: root,
-              ...(project.roles ? { documentSeq: () => refreshSeq } : {}),
+              interactive: profile?.variant.sample === 'interactive',
+              ...(project.roles || profile ? { documentSeq: () => refreshSeq } : {}),
               ...(project.runtime.dependencyRoots === undefined
                 ? {} : { dependencyRoots: project.runtime.dependencyRoots }),
               handlers,
@@ -363,8 +371,8 @@ export async function runCliWorker(): Promise<void> {
                   || diagnostic.code === DiagnosticCode.unsupportedCapability
                   ? diagnostic.code
                   : DiagnosticCode.runtimeError),
-              ...(scene === undefined || plan.scenario === undefined
-                ? {} : { initial: { name: plan.scenario, scenario: scene } }),
+              ...(initial === undefined ? {}
+                : { initial: { name: plan.scenario ?? '@offline', scenario: initial } }),
             })
             accepting = true
           } catch (error) { void fail(error); return }
@@ -383,6 +391,8 @@ export async function runCliWorker(): Promise<void> {
       onScenarioUpdate = raw => void (async () => {
         if (!accepting || swappable === undefined) throw new Error('Unexpected scenario update')
         const update = parseCliScenarioUpdate(raw)
+        const nextProfile = profile && update.variant ? { ...profile, variant: update.variant } : profile
+        const nextScene = await offlineScene(root, nextProfile, update.scenario, projectMocks, fixtureCache)
         const next = sources.rerenderEntry(update.scenario)
         // 入口逐字节相同（场景差异只在 fixture/数据面）时 webpack 不会产出新构建，跳过重写；
         // 入口变了时，「已生效」只认由写后 invalid 触发并成功落盘的编译（产物印章更新）——
@@ -408,7 +418,8 @@ export async function runCliWorker(): Promise<void> {
           return
         }
         // 换绑放最后：入口重写/编译失败不动服务中场景，旧 Mock/Store 仍一致服务。
-        swappable.replace(update.name, update.scenario)
+        swappable.replace(update.name, nextScene ?? update.scenario, nextProfile?.variant.sample === 'interactive')
+        profile = nextProfile
         refreshSeq += 1
         notifyBuild()
         await send({ type: 'scenario-ack', stale: expectBuild === undefined })

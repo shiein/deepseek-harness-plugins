@@ -1,5 +1,7 @@
 /** §10 目录按需取回。保存的仅为本会话候选键，不保存参数、身份或 Mock 值。 */
 import { createElement as h, useState } from 'react'
+import { accessChoices, samples } from '../shared/offline.ts'
+import type { Variant } from '../shared/offline.ts'
 import { localRoute } from '../shared/route.ts'
 import { roleScene, splitScene } from '../shared/roles.ts'
 import type { Catalog, CatalogPage, PanelPreview } from './protocol.ts'
@@ -46,6 +48,46 @@ export function RoleTabs({ preview, refresh, t, run, pending }: Actions & {
       preview.availableScenarios?.filter(name => !choices.includes(name))
         .map(name => h('option', { key: name, value: name }, name + ' · ' + t('complete'))))),
     h('div', { style: { opacity: .78 } }, t('simulation')))
+}
+
+export function OfflineControls({ preview, refresh, openInBrowser, t, run, pending }: Actions & {
+  preview: PanelPreview; refresh: PanelController['refresh']; openInBrowser: PanelController['openInBrowser']
+}) {
+  const profile = preview.offline
+  if (!profile) return null
+  const choices = accessChoices(profile)
+  const { variant } = profile
+  const change = (delta: Partial<Variant>, clear = false) => run('refresh:' + preview.previewId, async () => {
+    const reply = await refresh({ previewId: preview.previewId, variant: { ...variant, ...delta },
+      ...(clear ? { clearTemporary: true } : {}) })
+    if (!reply.ok) return reply.error.message
+    if (reply.value.status !== 'ok') {
+      return reply.value.diagnostics.map(item => item.message).join(' · ') || t('switchFailed')
+    }
+    return undefined
+  })
+  return h('div', { style: { width: '100%' } },
+    choices.length ? h('div', { style: row, role: 'group', 'aria-label': t('role') },
+      h('strong', null, t('role')),
+      choices.map(access => h('button', { key: access, style: access === variant.access ? active : button,
+        disabled: pending || access === variant.access, 'aria-pressed': access === variant.access,
+        onClick: () => change({ access }) }, access.startsWith('role:') ? access.slice(5) : t(access)))) : null,
+    h('div', { style: row },
+      h('label', { style: row }, 'Mock',
+        h('select', { style: control, value: variant.sample, disabled: pending,
+          onChange: (e: Change) => {
+            const sample = samples.find(value => value === e.target.value)
+            if (sample) change({ sample })
+          } }, samples.map(key => h('option', { key, value: key }, t('sample_' + key))))),
+      h('button', { style: button, disabled: pending, onClick: () => change({ sample: 'normal' }, true) },
+        t('resetMock')),
+      profile.overlay ? h('button', { style: variant.reveal ? active : button, disabled: pending,
+        'aria-pressed': variant.reveal, onClick: () => change({ reveal: !variant.reveal }) }, t('overlay')) : null,
+      preview.url ? h('button', { style: button,
+        onClick: () => openInBrowser(new URL('/__dsh_preview/display', preview.url).href) }, t('display')) : null),
+    h('div', { style: { opacity: .78 } }, t('offlineNote'),
+      variant.sample === 'interactive' ? t('interactiveNote') : null,
+      profile.login && !preview.roles?.length ? t('loginNote') : null))
 }
 
 export function PageCatalog({ controller, t, run, pending }: Actions & { controller: PanelController }) {

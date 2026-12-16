@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
+import { inferProfile } from '../../src/core/plan/offline.ts'
 import { reactViteAdapter } from '../../src/adapters/react/vite/index.ts'
 import { createReactViteFixture, fixtureFiles as files } from '../helpers/react-vite-fixture.ts'
 import { findListeningPids } from '../../src/runner/port-ownership.ts'
@@ -260,3 +261,44 @@ export default function Target() {
   assert.deepEqual(await running.stop(), { residual: [] })
   running = undefined
 })
+
+test('offline React permission props and role changes render in a real browser',
+  { skip: reactIntegrationSkip || !chromeAvailable(), timeout: 60000 }, async t => {
+    if (!modules) throw new Error('Explicit React toolchain modules are required')
+    const f = await createReactViteFixture(modules)
+    t.after(() => f.cleanup())
+    const source = `export default function Target({permissions, roles, currentUser}) {
+      return <main>{currentUser.name}
+        {permissions.includes('order.edit') && <button>Edit</button>}
+        {roles.includes('auditor') && <span>Audit</span>}</main>
+    }`
+    await f.put('src/Target.jsx', source)
+    const profile = inferProfile(source, 'Target.jsx', false)
+    const next = await reactViteAdapter.plan(f.context, { projectId: 'react-app', targetId: 'actual',
+      scope: 'component', selector: { kind: 'file', path: 'src/Target.jsx' } })
+    assert.equal(next.kind, 'plan')
+    f.input.plan = { ...next.plan, offline: profile }
+    const handle = await reactViteAdapter.start(f.input)
+    const chrome = await launchChrome(t)
+    try {
+      await chrome.navigate(handle.url)
+      const check = async (expected: string) => {
+        let actual
+        for (let i = 0; i < 100; i++) {
+          actual = await chrome.evaluate('document.body.innerText.replace(/\\s+/g,"")')
+          if (actual === expected) return
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        assert.equal(actual, expected, chrome.events().join(' ; ').slice(-1000))
+      }
+      await check('PreviewEditAudit')
+      assert.ok(handle.switchScenario)
+      const result = await handle.switchScenario({ name: '@offline', scenario: {}, fingerprint: 'synthetic',
+        variant: { ...profile.variant, access: 'role:auditor' } })
+      assert.equal(result.kind, 'updated')
+      await check('PreviewAudit')
+    } finally {
+      await chrome.close()
+      await handle.stop()
+    }
+  })

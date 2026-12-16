@@ -226,13 +226,17 @@ flowchart TD
 
 ### 4.2 工具契约
 
+离线隔离预览的 PreviewSummary.offline 返回 access、sample、reveal、choices、login、overlay。refresh 仅修改显式指定的模拟选项。temporary 是最长 32768 字符的 JSON 字符串，支持 props 和最多 32 个本地 GET 的 path/body。传 "{}" 清除。完整调用见 docs/guide.md。
+
+page_preview_open 新增可选 offline 布尔参数。设为 true 时与自动打开、面板和 /page-review 一样仅接受 static 或 isolated，保留已有 requirements 并追加 mock-only。省略时兼容原工具策略。
+
 2026-12-15 起，open、refresh 的 `scenario` 可传 `@role:<角色>:<数据场景>`，最后一段可空。status 返回实际采用的组合名、路由与场景指纹。草稿及 write_scenario 使用原始数据场景名，`applyTo` 在同一项目和会话内保留目标角色。
 
 | 工具 | 输入 | 输出要求 |
 | --- | --- | --- |
 | `page_preview_open` | `projectId?`、`target?`、`scope?`、`strategy?`、`scenario?`、`waitFor?`、`viewport?`、`requirements?`、`writeSetupTo?` | 执行计划、状态、能力、诊断；已确认服务归属和可达时可提供地址，同时注明目标是否就绪。未配置 setup 时自动使用从入口生成的 setup（计划 `generatedSetup`，§0.3 第 10 条）；仅当入口无法重放时 `setupDraft` 给出草稿路径、分类注册项与可粘贴的 `configSnippet`；`writeSetupTo` 经官方审批弹窗由用户确认后把草稿写入项目内相对路径（只创建新文件，已存在一律不覆盖）并回传 `installedTo`；有 Client 跟随调用者会话时（侧边栏会自动在 Browser 页签加载新预览），可达后自动打开，最多再等 5 秒收集文档及隔离页面挂载反馈（不另等页面文本）。`preview_shown_in_sidebar` 区分文档已加载、挂载已观察、挂载待确认和挂载失败。`waitFor: 'mount'` 回报当前挂载状态，已配置断言继续执行；`waitFor: 'assertions'`（工具缺省）保持原有断言等待窗口。结果附 `timing`（本次 Host 开销）和已知场景名；快照的 `startupTiming` 记录 Runner 启动里程碑，`verification` 表示项目断言当前进度。省略 `target` 时先返回本轮影响分析的候选（R3-4，写完文件后不带 target 调用即"预览刚改的地方"）；没有本轮候选才退回结构发现，分析降级时附 `impact_incomplete`；两种情况都只返回候选（`needs_selection`），不自动选择，即使候选只有一个。`pageText` 只投影可证明为挂载后采集的观测：早于挂载信号（isolated）或文档加载证据（static）的观测不当作页面文本输出，改由 `page_text_pending` 诊断如实标注"尚未采集到"，hint 指向 `page_preview_status`；不增加等待（2026-11-03 决策 P-A） |
 | `page_preview_status` | `previewId?`、`detail?` | 当前状态、就绪证据、产物新旧、实际能力及最近诊断；只读，不启动或修复服务。省略 `previewId` 时列出调用者在当前工作区拥有的预览摘要，用于上下文压缩后找回 ID。摘要含未命中业务请求计数（`unmatchedCount`/`unmatchedDropped`）；`detail: true` 且指定 `previewId` 时附 `unmatched` 汇总与 `fixtureDraft` 草稿（§7.2；草稿含 `envelopeHint` 包装建议（R6-1）与 `contexts`/`contextLimited` 调用点上下文（R6-2））。省略 `previewId` 时附本轮影响分析的 `suggestions`（R3-4：最多 3 条，`suggestionsOmitted` 记被截断数；未完成过分析的会话该字段缺失） |
-| `page_preview_refresh` | `previewId`、`scenario?` | 重新加载调用者自己预览的文档（手动兜底；编译成功后经 `/__dsh_preview/build` 同源长轮询自动刷新，通常无需调用）。省略 `scenario` 时重读当前场景数据（fixture/场景数据编辑生效，§7.4）；给出时切换为另一个已配置场景。`handlers`/`setup`/`command`/`env` 变化或 handler 绑定不同一律 `config_changed_needs_approval`，未知场景 `config_invalid`，均要求重新 `open`。返回刷新后的预览摘要与最近诊断；编译失败如实 `stale`，不提升 freshness |
+| `page_preview_refresh` | `previewId`、`scenario?`、`access?`、`sample?`、`reveal?`、`temporary?` | 重新加载调用者自己预览的文档（手动兜底；编译成功后经 `/__dsh_preview/build` 同源长轮询自动刷新，通常无需调用）。省略 `scenario` 时重读当前场景数据（fixture/场景数据编辑生效，§7.4）；给出时切换为另一个已配置场景。`handlers`/`setup`/`command`/`env` 变化或 handler 绑定不同一律 `config_changed_needs_approval`，未知场景 `config_invalid`，均要求重新 `open`。返回刷新后的预览摘要与最近诊断；编译失败如实 `stale`，不提升 freshness |
 | `page_preview_capture` | `previewId`、`fullPage?` | 本地截图及采集范围；没有截图能力时返回 `unsupported_capability` |
 | `page_preview_stop` | `previewId`，或显式 `all: true`，或 `recover: true` | 已停止/已脱离及清理结果；`all` 仅作用于当前工作区、当前 DSH 会话拥有的预览；`recover` 执行崩溃恢复对账，报告回收/残留/归档清单 |
 | `page_preview_write_scenario` | `projectId`、`scenario`、`definition`、可选 `mode`、`applyTo` | 把 Agent 填好的场景定义（如填完数据的 `fixtureDraft.configSnippet` 条目）写回工作区根 `page-preview.config.json`（R5-1a）：先经 `scenarioConfigSchema` 校验与占位标记深查，仍在草稿状态的拒绝；同名场景绝不覆盖；项目由 local/explicit 配置时如实拒绝（写 repo 文件会静默遮蔽）；通过后经官方审批弹窗确认，已存在文件写前在插件 dataDir 备份（`config-backups/<工作区哈希>/*.bak-<ts>`，每工作区保留最近 10 份，可回滚；dataDir 未配置时如实拒绝、不往项目目录写备份，R5-F4），新文件按最小项目条目创建。`mode:'merge'`（R6-3）改为对既有场景只追加 `(method, origin, path, query)` 新键的 http fixture——场景级字段只可新增、等值幂等，任何冲突整体拒绝并列出冲突键，不落半写；`applyTo` 在写入成功后走既有 refresh+scenario 路径就地切换，应用失败如实报不改写结果。返回 `file`/`backup`/`projectId`/`scenario`/`mode`（created/merged/appended）与可选 `applied` |
@@ -414,6 +418,8 @@ iframe 中加载的 `127.0.0.1:<port>` 与 DSH Client 是否同站，取决于 C
 优先复用项目已经验证可用的预览方式，其次选择满足需求的最小运行方式。`auto` 只在满足要求和已有授权的计划中选择；隔离失败后可提出原项目运行方案，但不得悄悄扩大进程、网络或数据访问范围。
 
 ### 6.2 执行计划与预检
+
+离线 isolated 计划的 offline 保存目标静态读取得到的权限、角色、指令、props、登录依赖、弹窗和 GET 线索及 variant。受 setup 或 roles 管理时不注入模拟身份。静态模式不承诺组件状态控制。
 
 目录打开沿用保存的 requirements 并补齐 `mock-only`，仅允许 static 或 isolated。组合角色仅允许 isolated。文件目标无固定路由时 `PreviewPlan.scenarioRoute=true`，切换时从新场景重算导航（含移除路由）。显式请求路由、目标绑定路由优先。
 
@@ -679,6 +685,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ### 7.2 Mock 来源与缺失处理
 
+离线模拟只处理可识别的本地请求。显式配置优先，临时 JSON 不覆盖配置 GET。未绑定项目 handler 或 Mock 插件时，严格匹配 Mock JSON、OpenAPI 显式示例或常见用户路径。仅 sample=schema 使用结构取样，未命中仍失败。文件枚举每次重做，当前 worker 按文件标识、大小和纳秒时间戳复用解析结果。
+
 2026-11-01 static 初始同源 HTTP fixtures/bodyFile 已接公开 SDK/Root/编译原 HTML/IAB。static/Vue 共用只读 fixture 校验和文件哈希；静态路径拒绝未绑定 props/identity 等数据及 Node handlers，不放宽 requirements。真实文件优先、业务 Mock 先于 SPA 导航回退，未命中 404，静态写响应提示无存储修改。HTTP 有 fixtures 时该已验静态 browser-http 为 mock，其他通道保持原覆盖；scenarioReset 仍 unsupported。typecheck/build 和 312 项回归通过，正常 stop 与延迟收尾对账证据分别记录在 `docs/static-initial-scenarios.md`。
 
 2026-11-01 后续公开 Vue 场景已接项目 Node handlers：Host 只读文件边界/内容指纹，Vite 配置与插件 hook 完成后、handler import 前由 worker 专用 IPC 请求 Root 当前执行批准/计划复核。缺批准、字节变化或取消不导入；fixture 优先，项目 handler/ScenarioStore 实现写读删除，未知请求 404、异常/非法响应 500，原始项目值不进公开诊断。编译完整入口和 IAB Chrome 156 的原组件交互/三层 ready、308 项回归及资源清理通过；network 全部 none、mock-only 与完整 reset 门槛不变，见 `docs/vue-node-handlers.md`。
@@ -720,6 +728,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 当用户要求完全不访问真实业务服务时，必须具备与当前执行路径匹配的控制与验证；缺失时停在 `needs_configuration`。普通已有服务接入若只能观察，也只能标记为观察能力，不能宣称已隔离；访问范围需在已有授权内。
 
 ### 7.4 场景切换
+
+离线 variant 含 access、sample、reveal。数据选项为 normal、empty、many、long、loading、error、interactive、schema。可交互模式只在内存维护唯一 id 的本地数组。重新加载时清空写入，跨身份或场景丢弃旧临时 JSON。显式配置角色的 resetRole 和 applyScenario 约束不变。
 
 当前实现会重建 Mock Store，销毁仍由旧场景持有的 HTTP、SSE 响应和 fixture WebSocket，忽略其迟到诊断。角色模式下 bootstrap 给可标记的 fetch/XHR 附文档序号，旧序号到达 Mock 层时返回 409。切换过程中增删 roles 配置段需要重新打开。未标记请求、项目模块自有状态与任意异步副作用无法靠该序号隔离。
 
@@ -845,6 +855,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 
 ### 9.1 触发策略
 
+2026-12-16 更新，取代下方 R3-5 历史限制。正常结束的轮次先等待写入证据，再分析影响。smart 支持唯一 strong 且 agent-confirmed 的目标自动打开，always 放宽来源。候选截断或分析降级时只推荐。自动启动要求有跟随者，使用当前 Session 与审批上下文，Runner start 的 preserveActive 在工作区串行锁内阻止抢占。下一轮或会话释放会取消未完成的自动请求。
+
 提供 `off`、`smart`、`always`。`always` 仍只针对已识别受影响目标，且不能绕过权限和预检。模式经插件配置 `trigger` 选定（cordis.patch.yml 的 page-preview 条目；默认 `smart`，非法值按配置错误报告，不静默回退）。
 
 - 用户手动指定：立即解析计划，缺少信息时返回具体诊断。
@@ -855,6 +867,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 2026-11-03 R3-5 实现定稿（未经真实 DSH 事件流实测）：`turn/end` 后 `decideTrigger(mode, impact, owned)` 纯决策——`off` 不动作；`smart` 下已有预览按其项目应用根前缀判定受影响则经单向 `inputs-changed` 通知 Runner（执行项/构建配置变化可能不产生页面候选但仍在应用内），无受影响预览且有候选时 `recommend`（候选经 status `suggestions` 与面板展示，不自动启动进程）；`always` 在 smart 基础上对恰有一个 `strong` 候选的情形给出 `auto-open` 意图，但本轮没有执行审批上下文，执行层如实返回 `unsupported` 诊断（D2）。Runner 侧 `inputs-changed` 分级：声明的执行输入（setup/场景 handlers 文件、`.env*`、配置文件）无法就地生效 → 记 `stale` 加 `config_changed_needs_approval`/`preview_needs_restart` 诊断，不重载；当前场景的 `bodyFile` → 就地场景重载（bodyFile 惰性读取，坏文件只影响对应请求，不毁预览）；其余应用内路径交适配器 `inputsChanged` 裁量——`refresh`（vue-cli：webpack 未 watch 的文件随文档重载读取）、`ignored`（vue-vite：Vite watch 与 HMR 边界覆盖）或 `restart-required`（vite.config.*/vue.config.* 构建配置）。`updating` 中到达的通知排队至更新落定后再判；无裁量通道的适配器（static/existing-server/project-command）如实记 `stale`，不假定已覆盖。
 
 ### 9.2 状态与所有权
+
+离线更新仍绑定 ownerSessionId，在复核执行指纹后才提交。worker 确认应用后更新 snapshot.variant、清除旧挂载和断言证据。temporary 仅存 Runner 内存，不在计划和状态快照中返回原始配置，停止或失败时释放。
 
 成功切场景后回 reachable，清空旧页面文本、挂载和断言证据。状态消息以 scenarioFingerprint 和可选 scenarioRoute 同步新场景，Host 仅在计划允许随场景导航时更新路由。新文档自带 seq，旧序号的普通报告被拒绝。编译未生效保留原场景及其路由、指纹。
 
@@ -934,6 +948,8 @@ stopping → failed                                     （曾失败的会话清
 默认只采集当前画面；不具备该能力时返回 `unsupported_capability`。后续若提供重放验证，应由明确的操作入口触发，并记录重放步骤和独立结果。首版不自动做截图差分；未来比较前后图时必须保持视口、场景和必要的确定性数据一致。
 
 ## 10. Client 展示与诊断
+
+离线控件通过 refresh 传 variant 和可选 clearTemporary。/__dsh_preview/display 仅在隔离离线模式提供 390、768、1440 像素视口。手动固定时只生成无交互的布局文字副本，不复制脚本、表单输入、媒体和链接，不持久化。
 
 面板按需通过 `pagePreview/catalog` 读取当前会话的页面候选，可按应用、标题、路由和路径搜索。置顶和最近记录只保留在当前面板。角色与数据分别选择，面板只接收名称。静态识别的 Vue 父布局可选，动态路由需要填实参。
 
@@ -1144,8 +1160,11 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 ### 15.3 必须能复现的判定用例
 
+离线回归见 tests/unit/offline.test.ts、toolchain-scenario.test.mjs 和 react-vite-runtime.test.ts。覆盖正常轮次触发、权限差异、未命中、临时数据、角色切换重置、弹窗和尺寸对比。真实 DSH 客户端仍需单独验收。
+
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| 已确认写入、普通工作区改动、歧义或已有预览 | smart 只自动打开唯一明确的 Agent 写入目标，自动请求在工作区锁内禁止接管 |
 | 展开目录并按动态路由选页 | 保留注册目标、标题、路由与文件信息，拒绝未填的参数，不降低保存的 requirements |
 | 编辑角色和只读角色跨两个数据场景切换 | 角色和数据独立保留，重算路由，断言重新取证，草稿用数据名，写回保留角色 |
 | 缺少重置钩子、角色冲突、旧文档回报或编译失败 | 重置失败不导入页面，冲突拒绝，旧回报 409，编译失败保持原指纹和路由 |

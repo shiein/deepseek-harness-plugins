@@ -17,6 +17,14 @@ export function refreshTool(registry: SessionRegistry) {
       'Returns the refreshed preview summary; compilation failures surface as stale freshness with diagnostics.',
     parameters: {
       previewId: { type: 'string', required: true },
+      access: { type: 'string', description: 'Offline simulation. Use one of preview.offline.choices.' },
+      sample: { type: 'string',
+        description: 'Offline GET sample: normal, empty, many, long, loading, error, interactive or schema.' },
+      reveal: { type: 'boolean', description: 'Show or hide an offline modal or drawer with a visibility prop.' },
+      temporary: { type: 'string',
+        description: 'Offline only. Replace in-memory synthetic JSON, e.g. {"props":{"id":1},' +
+          '"http":[{"path":"/api/orders","body":[]}]}. Local GET only. No secrets. Use {} to clear. ' +
+          'Cleared on role or scenario change. Check status with detail after mount.' },
       scenario: { type: 'string',
         description: 'Switch to another configured scenario. Omit to reload the current scenario data only.' },
     },

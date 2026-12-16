@@ -234,3 +234,103 @@ test('role × data: real Vue document, store reset, route, mock and fresh assert
     assert.equal((await check('Order Edit /orders/1 1')).plan.scenario, '@role:editor:one')
     assert.deepEqual(await api(opened, '/api/extra').then(r => r.json()), { filled: true })
   })
+
+test('smart preview opens the edited Vue page through the offline runner with no manual open', options, async t => {
+  const f = await setup(t)
+  f.ctx.on('approval/request', async () => 'allowed-once')
+  f.project.targets = [{ id: 'edited', selector: openArgs.target }]
+  await f.save()
+  t.after(f.registry.trackFollower(f.session.id))
+  await f.impact.beginTurn(f.session.id, f.root)
+  await f.put('src/Target.vue', '<template><main>Edited page</main></template>')
+  f.impact.recordAgentWrites(f.session.id, [join(f.appRoot, 'src/Target.vue')])
+  const impact = await f.impact.analyzeNow(f.session.id)
+  assert.equal(impact.candidates[0]?.origin, 'agent-confirmed', JSON.stringify(impact))
+  await f.registry.onTurnAnalyzed(f.session.id, impact, {
+    session: f.session, agent: undefined, signal: AbortSignal.timeout(20000),
+  })
+  const state = await f.invoke('status')
+  assert.equal(state.previews?.length, 1, JSON.stringify(state).slice(0, 900))
+  const preview = state.previews[0]
+  assert.equal(preview.targetId, 'edited')
+  assert.equal(preview.strategy, 'isolated')
+  assert.equal((await fetch(preview.url)).status, 200)
+})
+
+test('offline: permission tabs, modal, mock variants, temporary data and reset in real Vue',
+  { ...options, skip: integrationSkip || !chromeAvailable() }, async t => {
+    const f = await setup(t)
+    const chrome = await launchChrome(t)
+    t.after(() => chrome.close())
+    f.ctx.on('approval/request', async () => 'allowed-once')
+    await f.put('mock/api/orders.get.json', JSON.stringify([{ id: 1, name: 'Local' }]))
+    await f.put('src/OrderDialog.vue', `<script setup>
+      import {ref} from 'vue'
+      defineProps({ visible:Boolean, orderId:Number })
+      const orders=ref([])
+      fetch('/api/orders').then(r=>r.json()).then(data=>orders.value=data)
+    </script><template><main>{{visible ? 'Shown' : 'Closed'}} {{orderId || 0}}
+      <button v-permission="['order:edit']">Edit</button>
+      <span>{{orders.length}}:{{orders[0]?.name}}</span></main></template>`)
+    const opened = await f.invoke('open', { ...openArgs, offline: true,
+      target: { kind: 'file', path: 'src/OrderDialog.vue' } })
+    assert.equal(opened.status, 'ok', JSON.stringify(opened))
+    const preview = opened.preview
+    const { previewId } = preview
+    assert.deepEqual(preview.offline?.choices, ['all', 'viewer', 'none'], JSON.stringify(preview))
+    const refresh = async args => {
+      const result = await f.invoke('refresh', { previewId, ...args })
+      assert.equal(result.status, 'ok', JSON.stringify(result))
+      return result
+    }
+    const check = async expected => {
+      let actual
+      for (let i = 0; i < 80; i++) {
+        actual = await chrome.evaluate('document.body.innerText.replace(/\\s+/g,"")')
+        if (actual === expected) return
+        await delay(100)
+      }
+      assert.equal(actual, expected, JSON.stringify(chrome.events()).slice(-900))
+    }
+    await chrome.navigate(preview.url)
+    await check('Shown0Edit1:Local')
+    const orders = () => api(preview, '/api/orders').then(r => r.json())
+    assert.equal((await api(preview, '/api/missing')).status, 404)
+    await refresh({ access: 'viewer', sample: 'empty', reveal: false })
+    await check('Closed00:')
+    const temporary = JSON.stringify({ props: { orderId: 42 }, http: [{ path: '/api/missing', body: { ok: true } }] })
+    await refresh({ sample: 'interactive', temporary })
+    await check('Closed421:Local')
+    assert.deepEqual(await (await api(preview, '/api/missing')).json(), { ok: true })
+    const write = (path, method, body) => fetch(new URL('/api/orders' + path, preview.url), {
+      method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    assert.equal((await write('', 'POST', { id: 2, name: 'Added' })).status, 201)
+    assert.equal((await write('/2', 'PATCH', { name: 'Updated' })).status, 200)
+    assert.deepEqual((await orders())[1], { id: 2, name: 'Updated' })
+    assert.equal((await write('/1', 'DELETE')).status, 204)
+    assert.equal((await orders()).length, 1)
+    await refresh({})
+    assert.deepEqual(await orders(), [{ id: 1, name: 'Local' }])
+    await refresh({ access: 'all', sample: 'many', reveal: true })
+    await check('Shown0Edit100:Local')
+    assert.equal((await api(preview, '/api/missing')).status, 404)
+    assert.notEqual((await f.invoke('refresh', { previewId, access: 'role:unknown' })).status, 'ok')
+    await refresh({ sample: 'error' })
+    assert.equal((await api(preview, '/api/orders')).status, 503)
+    await refresh({ sample: 'normal' })
+    await check('Shown0Edit1:Local')
+    await chrome.navigate(new URL('/__dsh_preview/display', preview.url).href)
+    const inner = "document.querySelector('iframe').contentDocument.body.innerText"
+    for (let i = 0; i < 60; i++) {
+      if (String(await chrome.evaluate(inner)).includes('Local')) break
+      await delay(100)
+    }
+    assert.match(await chrome.evaluate(inner), /Local/)
+    await chrome.evaluate("document.getElementById('freeze').click()")
+    assert.equal(await chrome.evaluate("document.getElementById('before').hidden"), false)
+    await chrome.evaluate("var el=document.getElementById('size');el.value='768';el.onchange()")
+    assert.equal(await chrome.evaluate("document.querySelector('iframe').contentWindow.innerWidth"), 768)
+    assert.equal(await chrome.evaluate("document.getElementById('copy').offsetWidth"), 390)
+    await chrome.evaluate("document.getElementById('clear').click()")
+    assert.equal(await chrome.evaluate("document.getElementById('before').hidden"), true)
+  })

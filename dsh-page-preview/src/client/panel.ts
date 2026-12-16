@@ -1,6 +1,6 @@
 /** 最小预览面板 body（方案 §10）：会话状态流驱动；停止按钮走与工具相同的 owner 路径。 */
 import { splitScene } from '../shared/roles.ts'
-import { PageCatalog, RoleTabs } from './catalog.ts'
+import { PageCatalog, RoleTabs, OfflineControls } from './catalog.ts'
 import { createElement, useEffect, useState } from 'react'
 import type { PanelController } from './view-model.ts'
 import type { PanelSnapshot } from './protocol.ts'
@@ -41,6 +41,14 @@ const styles = {
 } as const
 
 interface ClipboardLike { writeText(text: string): Promise<void> }
+
+function scenarioLabel(preview: { scenario?: string; roles?: string[]; offline?: unknown },
+  t: (key: string) => string) {
+  if (!preview.scenario) return t(preview.offline ? 'scenario.offline' : 'scenario.none')
+  const label = preview.roles?.length
+    ? Object.values(splitScene(preview.scenario)).filter(Boolean).join(' / ') : preview.scenario
+  return t('scenario.active') + ' ' + label
+}
 
 export function PreviewPanel(props: PreviewPanelProps) {
   const t = props.t ?? ((key: string) => key)
@@ -123,9 +131,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
           e('div', { style: styles.meta }, [preview.projectId, preview.scope, preview.strategy, readinessLabel(preview),
             preview.readiness.targetMounted.mountSignal === undefined ? undefined
               : t('mount.' + preview.readiness.targetMounted.mountSignal),
-            preview.scenario === undefined ? t('scenario.none') : t('scenario.active') + ' ' +
-              (preview.roles?.length ? Object.values(splitScene(preview.scenario)).filter(Boolean).join(' / ')
-                : preview.scenario),
+            scenarioLabel(preview, t),
             preview.verification === undefined ? undefined : t('verification.' + preview.verification),
           ].filter(value => value !== undefined).join(' · ')),
           preview.url === undefined ? null : e('div', { style: styles.row },
@@ -151,6 +157,9 @@ export function PreviewPanel(props: PreviewPanelProps) {
             }, pending.has('refresh:' + preview.previewId) ? t('working') : t('refresh')) : null,
             preview.roles?.length && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
               ? e(RoleTabs, { preview, refresh: props.refresh, t, run,
+                  pending: pending.has('refresh:' + preview.previewId) || preview.state === 'updating' }) : null,
+            preview.offline && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
+              ? e(OfflineControls, { preview, refresh: props.refresh, openInBrowser: props.openInBrowser, t, run,
                   pending: pending.has('refresh:' + preview.previewId) || preview.state === 'updating' }) : null,
             !preview.roles?.length && preview.availableScenarios?.length
               && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
@@ -202,7 +211,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
             disabled: pending.has('open:' + index),
             'aria-busy': pending.has('open:' + index),
             onClick: () => run('open:' + index, async () => {
-              const reply = await props.open(row.open!)
+              const reply = await props.open({ ...row.open!, catalog: true })
               if (!reply.ok) return reply.error.message
               if (reply.value.status === 'ok') return undefined
               return reply.value.diagnostics.map(value => value.message).join('; ') || reply.value.status

@@ -5,6 +5,13 @@
 
 ## 1. 支持矩阵
 
+离线快捷预览的边界见[使用指南](guide.md#改完一个界面直接看)与方案 §6.2、§7.2、§10。
+
+- 本地无头 Chrome 实测了 Vue 3 指令、React 18 权限 props 和尺寸对比。项目已有 setup 或 roles 时沿用项目身份逻辑。静态页面不提供隔离组件的临时状态控件。无法自动识别所有动态 URL、组合式 Store、权限函数和嵌套组件，修改绑定声明后请重新打开。
+- 自动权限属于 UI 模拟，无法证明真实后端鉴权。不会读取或清除用户登录存储。已配置的数据、项目指令和现有请求拦截器可能使某些模拟选项无效。延迟模拟可能触发项目自己的超时逻辑。
+- 尺寸切换调整 iframe 视口，不模拟移动设备硬件。对比保留手动固定时的布局与文字，最多 3000 节点和 10 万字符，忽略图片、表单值和交互，不能用作像素级验收。刷新对比外框即丢失。
+- 该模式不启动业务前端命令、后端或数据库。插件会运行本地构建工具，项目可执行代码仍须按现有机制审批。浏览器请求边界不覆盖 Node 进程。
+
 角色切换实测限 macOS arm64、Node 24.13.1、Vue 3.4.27 + Vite 5.2.12 与无头 Chrome 159 的合成项目（见 `tests/unit/toolchain-scenario.test.mjs`）。React、Vue CLI 同角色链路及原生 DSH Browser 尚待专项验收。权限模拟依赖项目 resetRole/applyScenario，不隔离共享 Cookie、任意 IndexedDB、Service Worker 或已执行的业务副作用。仅关闭受控 Mock 流并拒绝带旧序号的请求和报告，`scenarioReset` 仍为 unknown。
 
 「通过」仅指 `tests/fixtures/README.md` 登记为通过的精确组合；未列出的组合照常执行、能力标 `unknown`、附 `unverified_toolchain` 诊断，不代表支持声明。
@@ -36,7 +43,7 @@
 
 - React 之外的框架（Svelte/Angular）、webpack/CRA 的 React 项目、SSR/RSC、跨应用导航、完整角色 reset、Tier 2/3 组件库 verified 声明（Tier 2 仅冒烟通过，按方案 R5-8 不标 verified）。
 - 截图/无障碍树交给模型：锁定版 `dsh-client-ui-sidebar-browser` 无截图/捕获 API（R5-5 实测类型核对），`captureCurrentView` 保持 `unsupported`；不以 `ImageBlock` 伪造。
-- `trigger: always` 的实际 auto-open：`turn/end` 无执行审批上下文（D2），只产出 `unsupported_capability` 意图记录。
+- `smart` 和 `always` 自动预览已在合成会话与真实 Runner 验证，原生 DSH 的轮次事件、审批弹窗与侧栏联动仍需实机确认。
 - 面板一键打开建议页：已实现（R5-6，D2-b）——建议行携带 `open` 载荷（projectId + JSON 选择器），经 `pagePreview/open` 远程方法进入与工具 `open` 同一路径；执行项指纹审批仍走官方弹窗，拒绝/不可用如实 `needs_configuration`，不跳过。
 - Node 进程出网控制（`network coverage` 仍 `none`，默认 mock-only）。
 

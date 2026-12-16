@@ -250,3 +250,14 @@ test('real service switch releases the old PID and port before starting the next
   assert.deepEqual(await ledger.listByPreview('first'), [])
   assert.deepEqual(await ledger.listByPreview('second'), [])
 })
+
+test('automatic preview cannot take over another owner or replace a manual choice', options, async t => {
+  const { manager, context } = await setup(t)
+  const original = await opened(await manager.open('manual', plan(), adapter(), context))
+  for (const ownerSessionId of [context.ownerSessionId, 'another']) {
+    const result = await manager.open('automatic', plan('other'), adapter(),
+      { ...context, ownerSessionId }, undefined, true)
+    assert.equal(result.kind, 'busy')
+    assert.equal(original.state, 'reachable')
+  }
+})

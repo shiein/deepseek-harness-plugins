@@ -6,6 +6,7 @@
  * start 带调用者身份与配置来源，Runner 重新读取配置并核对指纹；确认受理不代表目标 ready。
  */
 
+import type { Variant } from './offline.ts'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewOccupant, PreviewPlan, ReadinessEvidence, ResultStatus, SessionState } from './contracts.ts'
 import type { UnmatchedSnapshot } from './unmatched.ts'
 import type { PreviewStartupTiming } from './preview-timing.ts'
@@ -20,6 +21,7 @@ export interface RunnerSnapshot {
   pageText?: PageTextObservation
   /** 当前生效的场景名（R3-2）：switchScenario 后随状态更新；Host 不得用打开时的 plan 值谎报。 */
   scenario?: string
+  variant?: Variant
   scenarioRoute?: NonNullable<PreviewPlan['route']>
   scenarioFingerprint?: string
   /** 未命中业务请求汇总（R3-1，§7.2）；场景切换/重载后清空。 */
@@ -40,10 +42,12 @@ export interface RunnerReply {
 export type HostToRunner =
   // approval 携带本次用户批准的执行项指纹（R2-1）：Runner 执行前与当前指纹核对，批准不落盘。
   | { type: 'start'; requestId: string; previewId: string; ownerSessionId: string; plan: PreviewPlan;
-      workspaceRoot: string; configFile?: string; approval?: { fingerprint: string } }
+      workspaceRoot: string; preserveActive?: true; configFile?: string; approval?: { fingerprint: string } }
   | { type: 'status'; requestId: string; ownerSessionId: string; previewId?: string }
   // R3-2：scenario 省略=重读当前场景数据（预览未选场景则纯文档重载）；给出=切换场景。
-  | { type: 'refresh'; requestId: string; previewId: string; ownerSessionId: string; scenario?: string }
+  | { type: 'refresh'; requestId: string; previewId: string; ownerSessionId: string
+      scenario?: string; variant?: Variant
+      temporary?: string }
   | { type: 'inputs-changed'; previewId: string; ownerSessionId: string; paths: string[] }
   | { type: 'stop'; requestId: string; previewId: string; ownerSessionId: string }
   | { type: 'shutdown'; requestId: string }

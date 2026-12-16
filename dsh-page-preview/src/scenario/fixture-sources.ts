@@ -40,7 +40,12 @@ const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete', 'head', '
 interface MockFile { path: string; method?: string; file: string; body: unknown }
 interface OpenApiDoc { file: string; root: Record<string, unknown>; paths: Record<string, Record<string, unknown>> }
 
+export type FixtureCache = Map<string, { stamp: string; value: unknown }>
+
 export interface FixtureSourceOptions {
+  strict?: boolean
+  /** 只在当前 worker 内复用未变化文件的解析结果。每轮仍重新枚举文件并检查元数据。 */
+  cache?: FixtureCache
   scannedFiles?: readonly string[]
 }
 
@@ -55,6 +60,24 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
   if (!(await stat(root)).isDirectory()) throw new Error('Application root missing')
   const scanned = options.scannedFiles ?? (await scanProjectFiles(root, 5000)).files
   const rel = (file: string) => relative(root, file).split(sep).join('/')
+  const next = new Map<string, { stamp: string; value: unknown }>()
+  const load = async (file: string, limit: number) => {
+    const info = await stat(file, { bigint: true }).catch(() => undefined)
+    if (!info?.isFile() || info.size > limit) return undefined
+    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':')
+    const hit = options.cache?.get(file)
+    if (hit && hit.stamp === stamp) {
+      next.set(file, hit)
+      return hit.value
+    }
+    const text = await readProjectText(file, root).catch(() => undefined)
+    if (text === undefined) return undefined
+    try {
+      const value: unknown = file.endsWith('.json') ? JSON.parse(text) : parseYaml(text)
+      if (options.cache) next.set(file, { stamp, value })
+      return value
+    } catch { return undefined }
+  }
   const mocks: MockFile[] = []
   const openapi: OpenApiDoc[] = []
 
@@ -62,12 +85,8 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
     const prefix = dir + '/'
     for (const file of scanned.filter(value => rel(value).startsWith(prefix) && value.endsWith('.json'))) {
       if (mocks.length >= MOCK_FILE_LIMIT) break
-      const size = await stat(file).then(value => value.size).catch(() => Infinity)
-      if (size > MOCK_FILE_BYTES) continue
-      const text = await readProjectText(file, root).catch(() => undefined)
-      if (text === undefined) continue
-      let body: unknown
-      try { body = JSON.parse(text) } catch { continue }
+      const body = await load(file, MOCK_FILE_BYTES)
+      if (body === undefined) continue
       const mapped = mockRequestPath(rel(file).slice(prefix.length))
       if (mapped === undefined) continue
       mocks.push({ ...mapped, file: rel(file), body })
@@ -78,26 +97,31 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
     OPENAPI_NAME.test(file.split(sep).pop() ?? '') && /\.(?:json|ya?ml)$/i.test(file)
   for (const file of scanned.filter(isOpenApiFile)) {
     if (openapi.length >= OPENAPI_FILE_LIMIT) break
-    const size = await stat(file).then(value => value.size).catch(() => Infinity)
-    if (size > OPENAPI_FILE_BYTES) continue
-    const text = await readProjectText(file, root).catch(() => undefined)
-    if (text === undefined) continue
-    let doc: unknown
-    try { doc = file.endsWith('.json') ? JSON.parse(text) : parseYaml(text) } catch { continue }
+    const doc = await load(file, OPENAPI_FILE_BYTES)
     const paths = isRecord(doc) && isRecord(doc.paths) ? doc.paths : undefined
     if (!paths || !Object.values(paths).some(isRecord)) continue
     openapi.push({ file: rel(file), root: doc as Record<string, unknown>, paths: paths as OpenApiDoc['paths'] })
   }
 
-  const fromMock = (entry: DraftSourceEntry): FixtureSource | undefined => {
+  if (options.cache) {
+    options.cache.clear()
+    for (const [file, item] of next) options.cache.set(file, item)
+  }
+  const fromMock = (entry: DraftSourceEntry): FixtureSource | null | undefined => {
     const method = entry.method.toLowerCase()
     const exact = mocks.filter(value => value.path === entry.path && value.method === method)
     const generic = mocks.filter(value => value.path === entry.path && value.method === undefined)
+    if (options.strict && (exact.length || generic.length) > 1) return null
     const hit = exact[0] ?? generic[0]
     return hit === undefined ? undefined
       : { body: hit.body, provenance: 'Copied from project mock data file ' + hit.file }
   }
   const fromOpenApi = (entry: DraftSourceEntry): FixtureSource | undefined => {
+    if (options.strict) {
+      const matches = openapi.flatMap(doc => Object.entries(doc.paths).filter(([path, item]) =>
+        openApiPathMatch(path, entry.path) && isRecord(item) && isRecord(item[entry.method.toLowerCase()])))
+      if (matches.length !== 1) return undefined
+    }
     for (const doc of openapi) {
       for (const [pattern, item] of Object.entries(doc.paths)) {
         if (pattern !== entry.path && !openApiPathMatch(pattern, entry.path)) continue
@@ -117,7 +141,10 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
     }
     return undefined
   }
-  return { resolve: entry => fromMock(entry) ?? fromOpenApi(entry) }
+  return { resolve: entry => {
+    const mock = fromMock(entry)
+    return mock === undefined ? fromOpenApi(entry) : mock ?? undefined
+  } }
 }
 
 /** mock/…/api/orders.get.json → { path:'/api/orders', method:'get' }；无方法后缀的文件匹配任意方法。 */

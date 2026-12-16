@@ -103,7 +103,7 @@ export class RunnerController {
           buildCacheRoot: join(this.dataDir, 'build-cache',
             createHash('sha256').update(appRoot).digest('hex').slice(0, 32)),
           verifyExecution: () => this.verifyCurrentExecution(message.plan, message.configFile, message.approval, config),
-        })
+        }, undefined, message.preserveActive)
         if (result.kind === 'created' || result.kind === 'reused') {
           // R3-2：场景更新凭据只挂会话，不进适配器可见的 StartContext。
           // initialHandlers 记录本预览启动时实际加载的 handler 声明路径，供更新期绑定不变量核对。
@@ -136,8 +136,13 @@ export class RunnerController {
       }
       if (message.type === 'refresh') {
         // R3-2：有场景上下文（显式 scenario 或预览已选场景）走场景重载；否则纯文档重载。
-        if (message.scenario !== undefined || session.plan.scenario !== undefined) {
-          await session.switchScenario(message.scenario)
+        if (message.variant || message.temporary !== undefined || session.plan.offline
+          || message.scenario !== undefined || session.plan.scenario) {
+          const result = await session.switchScenario(message.scenario, message.variant, message.temporary)
+          if (session.plan.offline && result.kind === 'compile-error') {
+            return reply({ status: 'error', previewId: message.previewId, previews: [snapshot(session)] },
+              result.diagnostics)
+          }
         } else {
           await session.refresh()
         }

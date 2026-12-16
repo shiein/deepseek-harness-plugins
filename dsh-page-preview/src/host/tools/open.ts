@@ -20,6 +20,7 @@ export function openTool(registry: SessionRegistry) {
     name: 'page_preview_open',
     description:
       'Open or reuse a preview of a real page in the project. Returns state and capability gaps. ' +
+      'For UI edits use offline: true to avoid starting the project or attaching to a service. ' +
       'For file targets, use a workspace-relative path without projectId (e.g. web/src/views/x/index.vue), ' +
       'or an application-relative path with projectId (e.g. src/views/x/index.vue). ' +
       'Use the discovered or configured projectId; do not guess it. Pass a page or component file ' +
@@ -30,13 +31,16 @@ export function openTool(registry: SessionRegistry) {
       'When the user has this session on screen, the preview opens automatically in the DSH sidebar Browser; ' +
       'For a plain preview, set waitFor: "mount" to return after browser feedback while assertions continue. ' +
       'Report the sidebar and the observed mount status. For an open request, do not poll, take screenshots, ' +
-      'create fixtures or add assertions. Otherwise give the user the URL; never launch a separate browser. ' +
+      'write fixtures or add assertions. If an offline page needs Mock data, inspect status detail, ' +
+      'supply synthetic temporary JSON via page_preview_refresh and recheck once. ' +
+      'Otherwise give the user the URL; never launch a separate browser. ' +
       'Report preparing/starting as in progress. For an explicit verification request, use page_preview_status ' +
       'with detail:true for the full plan and diagnostics.',
     parameters: {
       projectId: { type: 'string', description: 'Application id. Required when several apps match.' },
       target: targetParameterSchema(),
       scope: { type: 'string', enum: ['page', 'component', 'shell'] },
+      offline: { type: 'boolean', description: 'Require static or isolated rendering and mock-only networking.' },
       strategy: { type: 'string', enum: ['auto', 'static', 'isolated', 'project', 'attach'] },
       scenario: { type: 'string' },
       waitFor: {
@@ -68,7 +72,8 @@ export function openTool(registry: SessionRegistry) {
       render: (_args, value) => renderResult(value),
     },
     async execute(args, exec) {
-      return toJson(await registry.open(args, exec))
+      const { offline, ...request } = args
+      return toJson(await registry.open(request, exec, offline === true))
     },
   })
 }

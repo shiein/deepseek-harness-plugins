@@ -78,18 +78,22 @@ export function apply(ctx: Context, config: Config = {}) {
   // 服务缺失只是失去相对写路径的归位，tools/result 提取退回 meta.path/绝对参数。
   let workingDirectory: { get(session: Session): string } | undefined
   try { workingDirectory = ctx.get('workingDirectory') } catch { workingDirectory = undefined }
+  const panel = new PanelService(ctx, registry)
   const tracker = new TurnTracker(registry, impact, exec => {
     const session = exec.agent?.session
     if (!session || workingDirectory === undefined) return undefined
     try { return workingDirectory.get(session) } catch { return undefined }
-  }, config.trigger === undefined ? {} : { triggerMode: config.trigger })
-  new PanelService(ctx, registry)
+  }, { triggerMode: config.trigger ?? DEFAULT_TRIGGER_MODE, agentOf: session => panel.agentOf(session) })
 
   registerTools(ctx, registry)
   ctx.plugin({ inject: ['commands'], apply: scope => registerPageReviewCommand(scope, registry, dataDir) })
 
   ctx.on('session/event', (session, event) => tracker.onSessionEvent(session, event))
-  ctx.on('session/disposed', session => { impact.forget(session.id); registry.disposeSession(session.id) })
+  ctx.on('session/disposed', session => {
+    tracker.forget(session.id)
+    impact.forget(session.id)
+    registry.disposeSession(session.id)
+  })
   ctx.on('tools/result', (exec, result) => {
     tracker.onToolResult(exec, result)
     return undefined

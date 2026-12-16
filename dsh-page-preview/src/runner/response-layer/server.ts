@@ -5,6 +5,8 @@
  * 组成：Host 头校验 → 回传通道（/__dsh_preview/*）→ 业务 Mock 中间件 → 文档响应改写（CSP + bootstrap + 帧限制）。
  */
 
+import { displayPage } from './display.ts'
+import { simulatedUser } from '../../shared/offline.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { buildCsp, buildFrameAncestors } from './csp.ts'
 import type { CspOptions } from './csp.ts'
@@ -35,6 +37,8 @@ export interface ResponseLayerOptions {
   /** bootstrap 脚本内容（src/browser/bootstrap.js 构建产物）。 */
   bootstrapScript: string
   roleMode?: boolean
+  offlinePage?: string
+  offline?: () => import('../../shared/offline.ts').OfflineProfile | undefined
   /** 提供时按每次文档响应注入 self.__DSH_BUILD__ 构建印章；bootstrap 在 document-loaded 中回传，供 freshness 版本核对（P1-6）。 */
   buildVersion?: () => string
   /** 提供时开放同源构建长轮询 /__dsh_preview/build（R2-P0-2）；bootstrap 用它在编译成功后自动重载文档。 */
@@ -79,21 +83,31 @@ export function createResponseLayer(options: ResponseLayerOptions): ResponseLaye
   const marker = '/*__DSH_PREVIEW_CONFIG__*/ null'
   if (!options.bootstrapScript.includes(marker)) throw new Error('Bootstrap config marker is missing')
   if (options.assertions?.length && (!Number.isSafeInteger(options.targetDeadlineMs) || options.targetDeadlineMs! < 1 || options.targetDeadlineMs! > 2147483647)) throw new Error('Target assertions require a bounded deadline')
-  const script = () => options.bootstrapScript.replace(marker, () => JSON.stringify({
+  const script = () => {
+    const profile = options.offline?.()
+    return options.bootstrapScript.replace(marker, () => JSON.stringify({
     previewId: options.previewId,
     nonce: options.nonce,
     seq: options.buildState?.().seq,
     roleMode: options.roleMode,
+    offline: profile && { ...profile, user: simulatedUser(profile) },
     pageTextLimit: PAGE_TEXT_LIMIT,
     ...(options.serviceWorker === 'allow' ? { serviceWorker: true } : {}),
     ...(options.assertions?.length ? { assertions: options.assertions, targetDeadlineMs: options.targetDeadlineMs } : {}),
-  }))
+  }).replaceAll('<', '\\u003c'))
+  }
   const policy = `${buildCsp(options.csp)}; ${buildFrameAncestors(options.frameAncestors)}`
   const layer: ResponseLayer = {
     middleware(req, res, next) {
       if (!isAllowedHost(req.headers.host, options.allowedHosts)) {
         res.statusCode = 403
         res.end()
+        return
+      }
+      if (options.offlinePage && options.offline?.() && req.method === 'GET'
+        && new URL(req.url ?? '/', 'http://preview.invalid').pathname === '/__dsh_preview/display') {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...layer.documentHeaders() })
+        res.end(displayPage(options.offlinePage))
         return
       }
       if (options.frame !== undefined && req.method === 'GET'

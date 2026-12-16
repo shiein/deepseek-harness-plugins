@@ -271,7 +271,7 @@ async function runReview(registry: Pick<SessionRegistry, 'open'>, dataDir: strin
     agent: invocation.agent, callId, rootCallId: callId, name: '/page-review', arguments: request, signal,
     token: Symbol('page-review') as ToolExecutionToken, deferContext() {}, concludeTurn() {},
   }
-  const result = await registry.open(request, exec)
+  const result = await registry.open(request, exec, true)
   const preview = result.preview
   const shown = result.diagnostics.some(value => value.code === 'preview_shown_in_sidebar')
   const mount = preview?.readiness.targetMounted

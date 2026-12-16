@@ -28,9 +28,12 @@ import type { TriggerMode } from './trigger.ts'
 
 export interface TurnTrackerOptions {
   triggerMode?: TriggerMode
+  agentOf?: (session: Session) => { id: string; session: Session } | undefined
 }
 
 export class TurnTracker {
+  private readonly turns = new Map<string, { control: AbortController; writes: Promise<void>[] }>()
+  private readonly agentOf: TurnTrackerOptions['agentOf']
   private readonly registry: SessionRegistry
   private readonly impact: ImpactService
   private readonly triggerMode: TriggerMode
@@ -40,27 +43,43 @@ export class TurnTracker {
   constructor(registry: SessionRegistry, impact: ImpactService,
     workingDirectoryOf: (exec: Readonly<ToolExecution>) => string | undefined,
     options: TurnTrackerOptions = {}) {
+    this.agentOf = options.agentOf
     this.registry = registry
     this.impact = impact
     this.workingDirectoryOf = workingDirectoryOf
     this.triggerMode = options.triggerMode ?? DEFAULT_TRIGGER_MODE
   }
 
+  forget(id: string): void {
+    this.turns.get(id)?.control.abort()
+    this.turns.delete(id)
+  }
+
   onSessionEvent(session: Session, event: SessionEvent): void {
     if (this.triggerMode === 'off') return
     switch (event.type) {
       case 'turn/start': {
+        this.forget(session.id)
+        this.turns.set(session.id, { control: new AbortController(), writes: [] })
         const cwd = session.header.cwd
         // 无工作区会话（cwd 缺省/非字符串/相对）不建基线；open/status 路径如实 degraded。
         if (typeof cwd !== 'string' || !isAbsolute(cwd)) break
         void this.impact.beginTurn(session.id, cwd)
         break
       }
-      case 'turn/end':
-        void this.impact.analyzeNow(session.id)
-          .then(impact => this.registry.onTurnAnalyzed(session.id, impact))
-          .catch(() => undefined) // 分析失败不冒泡到事件分发；analyzeNow 内部已如实 degraded。
+      case 'turn/end': {
+        const turn = this.turns.get(session.id)
+        const complete = event.data.reason?.kind === 'completed'
+        void Promise.all(turn?.writes ?? []).then(async () => {
+          if (turn?.control.signal.aborted) return
+          const impact = await this.impact.analyzeNow(session.id)
+          if (turn?.control.signal.aborted) return
+          const context = complete && turn
+            ? { session, signal: turn.control.signal, agent: this.agentOf?.(session) } : undefined
+          await this.registry.onTurnAnalyzed(session.id, impact, context)
+        }).catch(() => this.registry.reportTriggerFailure(session.id))
         break
+      }
       default:
         break
     }
@@ -72,10 +91,14 @@ export class TurnTracker {
     const cwd = session === undefined ? undefined : this.workingDirectoryOf(exec)
     if (!session?.id || typeof session.header.cwd !== 'string'
       || cwd === undefined || !isAbsolute(cwd)) return
-    void extractWrittenPaths({
+    const turn = this.turns.get(session.id)
+    const write = extractWrittenPaths({
       toolName: exec.name, args: exec.arguments, meta: result.meta, ok: !result.isError, cwd,
     }, session.header.cwd)
-      .then(paths => this.impact.recordAgentWrites(session.id, paths))
-      .catch(() => undefined) // 提取失败只是少一条 agent-confirmed 证据，不影响 diff 本身。
+      .then(paths => {
+        if (!turn?.control.signal.aborted) this.impact.recordAgentWrites(session.id, paths)
+      })
+      .catch(() => this.registry.reportTriggerFailure(session.id))
+    turn?.writes.push(write)
   }
 }

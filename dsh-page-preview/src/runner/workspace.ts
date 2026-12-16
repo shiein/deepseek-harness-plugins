@@ -45,7 +45,8 @@ export class RunnerWorkspace {
     return () => this.listeners.delete(listener)
   }
 
-  open(previewId: string, plan: PreviewPlan, adapter: Parameters<RunnerSession['start']>[0], context: SessionContext, signal?: AbortSignal): Promise<WorkspaceOpenResult> {
+  open(previewId: string, plan: PreviewPlan, adapter: Parameters<RunnerSession['start']>[0],
+    context: SessionContext, signal?: AbortSignal, preserveActive = false): Promise<WorkspaceOpenResult> {
     return this.mutate(async () => {
       if (this.closing) return { kind: 'closed' }
       signal?.throwIfAborted()
@@ -67,7 +68,7 @@ export class RunnerWorkspace {
       const active = [...this.entries.values()].find(entry => !['failed', 'stopped'].includes(entry.session.state))
       let takenOver: string | undefined
       if (active) {
-        if (active.session.state === 'cleanup_failed') return { kind: 'busy', occupant: active }
+        if (preserveActive || active.session.state === 'cleanup_failed') return { kind: 'busy', occupant: active }
         const sameOwner = active.ownerSessionId === context.ownerSessionId
         if (sameOwner && isDeepStrictEqual(active.session.plan, plan)) {
           return { kind: 'reused', session: active.session, started: active.started }

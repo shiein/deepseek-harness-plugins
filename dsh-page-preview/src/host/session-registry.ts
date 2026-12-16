@@ -5,6 +5,7 @@
  * 其他 DSH 会话占用时返回 busy，不替换其预览。
  */
 
+import { accessChoices, variantSchema } from '../shared/offline.ts'
 import { roleChoices, roleScene, sceneFor, splitScene } from '../shared/roles.ts'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
@@ -211,7 +212,7 @@ export class SessionRegistry {
   private readonly debugLog: DebugLog
   /** ownerSessionId → 正在跟随该会话的 Client 面板流数量（侧边栏自动打开依赖它）。 */
   private readonly followers = new Map<string, number>()
-  /** R3-5：Host 侧（非 Runner）触发诊断——auto-open unsupported、分析不完整提示；每轮替换，随 status/面板展示。 */
+  /** R3-5：Host 侧（非 Runner）触发诊断——自动打开失败、分析不完整提示；每轮替换，随 status/面板展示。 */
   private readonly hostDiagnostics = new Map<string, Diagnostic[]>()
 
   /** 面板订阅版本：只随 Runner 会话事实消息前进；快照本身始终来自 inspect 实时投影。 */
@@ -240,16 +241,16 @@ export class SessionRegistry {
     return workspaceRoot + '\x00' + projectId + '\x00' + ownerSessionId
   }
 
-  async open(args: OpenArgs, exec: ToolRunContext, catalog = false): Promise<OpenResult> {
+  async open(args: OpenArgs, exec: ToolRunContext, catalog = false, automatic = false): Promise<OpenResult> {
     const started = performance.now()
     const timing: OpenTiming = { totalMs: 0 }
-    const result = await this.openAttempt(args, exec, timing, catalog)
+    const result = await this.openAttempt(args, exec, timing, catalog, automatic)
     timing.totalMs = Math.round(performance.now() - started)
     return { ...result, timing }
   }
 
   private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    catalog: boolean): Promise<OpenResult> {
+    catalog: boolean, automatic: boolean): Promise<OpenResult> {
     const preflightStarted = performance.now()
     const parsed = openRequestSchema.safeParse(args)
     if (!parsed.success) return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve', 'Invalid preview open arguments', 'Use one target selector, documented enums and positive integer viewport dimensions')] }
@@ -381,6 +382,7 @@ export class SessionRegistry {
       exec.signal.throwIfAborted()
       const reply = await this.runner.start(randomUUID(), plan, caller.workspaceRoot, {
         ownerSessionId: caller.ownerSessionId, signal: exec.signal,
+        ...(automatic ? { preserveActive: true } : {}),
         ...(approvedFingerprint === undefined ? {} : { approvalFingerprint: approvedFingerprint }),
       })
       timing.runnerRequestMs = Math.round(performance.now() - runnerStarted)
@@ -757,12 +759,31 @@ export class SessionRegistry {
     } catch (error) { return this.failure(error, 'update', exec) }
   }
 
-  async refresh(args: { previewId?: string; scenario?: string }, exec: ToolRunContext): Promise<RefreshResult> {
+  async refresh(args: {
+    previewId?: string; scenario?: string; sample?: string; access?: string; reveal?: boolean; temporary?: string
+  }, exec: ToolRunContext): Promise<RefreshResult> {
     if (!args.previewId || !validId(args.previewId) || !validId(args.scenario)) return invalid('update')
     try {
       const caller = await this.caller(exec)
+      const { access, sample, reveal, temporary } = args
+      let variant
+      if (access !== undefined || sample !== undefined || reveal !== undefined) {
+        const current = await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId, args.previewId)
+        const plan = current.previews[0]?.plan
+        if (!plan) return { status: 'not_found', diagnostics: [] }
+        const saved = plan.offline?.variant
+        const parsed = variantSchema.safeParse({ access: access ?? saved?.access, sample: sample ?? saved?.sample,
+          reveal: reveal ?? saved?.reveal })
+        if (!saved || !parsed.success) return invalid('update')
+        variant = parsed.data
+      }
+      if (temporary !== undefined && (typeof temporary !== 'string' || temporary.length > 32768)) {
+        return invalid('update')
+      }
       const outcome = await this.runRefresh(caller, {
         previewId: args.previewId,
+        ...(variant ? { variant } : {}),
+        ...(temporary !== undefined ? { temporary } : {}),
         ...(args.scenario === undefined ? {} : { scenario: args.scenario }),
       })
       const status: RefreshResult['status'] = outcome.status === 'busy' ? 'error' : outcome.status
@@ -799,10 +820,11 @@ export class SessionRegistry {
     }
   }
 
-  private async runRefresh(caller: PreviewCaller, request: PanelRefreshRequest): Promise<{
+  private async runRefresh(caller: PreviewCaller, request: PanelRefreshRequest & { temporary?: string }): Promise<{
     status: PanelRefreshReply['status']; diagnostics: Diagnostic[]; preview?: PreviewSummary
   }> {
-    const reply = await this.runner.refresh(request.previewId, caller.ownerSessionId, request.scenario)
+    const reply = await this.runner.refresh(request.previewId, caller.ownerSessionId, request.scenario,
+      request.variant, request.clearTemporary ? '{}' : request.temporary)
     if (reply.status !== 'ok') {
       const mapped: PanelRefreshReply['status'] = reply.status === 'not_found'
         || reply.status === 'unsupported' || reply.status === 'busy' ? reply.status : 'error'
@@ -812,6 +834,11 @@ export class SessionRegistry {
     const preview = result.status === 'ok' ? result.previews[0] : undefined
     if (!preview) return { status: 'not_found', diagnostics: [] }
     const diagnostics = [...preview.diagnostics].reverse().map(item => withPreview(item, preview.snapshot.previewId))
+    const selected = preview.plan.offline?.variant
+    if (request.variant && (selected?.access !== request.variant.access || selected.sample !== request.variant.sample
+      || selected.reveal !== request.variant.reveal)) {
+      return { status: 'error', diagnostics, preview: summarize(preview) }
+    }
     return { status: 'ok', diagnostics, preview: summarize(preview) }
   }
 
@@ -938,7 +965,9 @@ export class SessionRegistry {
             count: entry.count,
           }))
         const preview = panelPreview(summarize(value), scenarioMap.get(value.plan.projectId), unmatchedItems)
-        return value.plan.strategy === 'isolated' ? { ...preview, ...roleMap.get(value.plan.projectId) } : preview
+        if (value.plan.strategy !== 'isolated') return preview
+        return { ...preview, ...roleMap.get(value.plan.projectId),
+          ...(value.plan.offline ? { offline: value.plan.offline } : {}) }
       }),
       diagnostics: [...all, ...hostItems].slice(0, 32),
       ...(diagnosticsTruncated ? { diagnosticsTruncated } : {}),
@@ -955,7 +984,7 @@ export class SessionRegistry {
    * 载体）；缺失时退回 {id, session} 最小身份。signal 是面板取消与超时上限的并集。
    */
   async panelOpen(session: Session, request: PanelSuggestionOpen,
-    agent?: { id: string; session: Session }, signal?: AbortSignal): Promise<PanelOpenReply> {
+    agent?: { id: string; session: Session }, signal?: AbortSignal, automatic = false): Promise<PanelOpenReply> {
     let target: unknown
     try { target = JSON.parse(request.target) } catch {
       return { status: 'error', diagnostics: [
@@ -989,7 +1018,7 @@ export class SessionRegistry {
       const result = await this.open({
         projectId: request.projectId, target, waitFor: 'mount',
         ...(request.scenario ? { scenario: request.scenario } : {}),
-      }, exec, request.catalog)
+      }, exec, automatic || request.catalog, automatic)
       return {
         status: result.status === 'busy' ? 'busy' : result.status,
         ...(result.preview === undefined ? {} : {
@@ -1039,20 +1068,30 @@ export class SessionRegistry {
     return { stopped: { previewId: preview.snapshot.previewId, state: snapshot?.state ?? preview.snapshot.state, ...(residual.length ? { residual } : {}) }, diagnostics: diagnostics.map(value => withPreview(value, preview.snapshot.previewId)), ok: reply.status === 'ok' && !residual.length && terminal }
   }
 
+  reportTriggerFailure(sessionId: string): void {
+    this.hostDiagnostics.set(sessionId, [diagnostic(DiagnosticCode.impactIncomplete, 'resolve',
+      'Preview trigger failed', 'Use page_preview_open with a page file or route')])
+    this.panelVersion++
+    for (const listener of this.panelListeners) listener()
+  }
+
   /**
    * TurnTracker 在轮次结束时调用（§9.1、R3-5）：decideTrigger 纯决策 → 受影响预览发
    * inputs-changed（单向通知，Runner 侧分级：执行项→restart 诊断、场景数据→就地重载、
-   * 其余→适配器裁量）；recommend 只唤醒面板；auto-open 本轮无执行上下文，如实 unsupported。
+   * 其余→适配器裁量）；recommend 只唤醒面板；auto-open 复用面板的审批和启动路径。
    * Host 侧诊断随下一次 status/面板快照展示，下轮分析替换。
    */
-  async onTurnAnalyzed(sessionId: string, impact: ImpactResult): Promise<void> {
+  async onTurnAnalyzed(sessionId: string, impact: ImpactResult, context?: {
+    session: Session; signal: AbortSignal; agent: { id: string; session: Session } | undefined
+  }): Promise<void> {
     const diagnostics: Diagnostic[] = []
     if (impact.degraded.length) diagnostics.push(diagnostic(DiagnosticCode.impactIncomplete, 'resolve',
       'Impact analysis is incomplete: ' + truncate(impact.degraded.join('; '), 3),
       'Suggestions and notifications may be partial; an explicit target selector is always authoritative'))
     const workspaceRoot = this.options.impact?.workspaceOf(sessionId)
     const owned = workspaceRoot === undefined ? [] : await this.runner
-      .inspect(workspaceRoot, sessionId).then(result => result.status === 'ok' ? result.previews : [], () => [])
+      .inspect(workspaceRoot, sessionId).then(result => result.status === 'ok' ? result.previews : [])
+    if (context?.signal.aborted) return
     const views = owned.map(value => ({ previewId: value.snapshot.previewId,
       projectId: value.plan.projectId, state: value.snapshot.state }))
     for (const action of decideTrigger(this.options.triggerMode ?? DEFAULT_TRIGGER_MODE, impact, views)) {
@@ -1063,10 +1102,26 @@ export class SessionRegistry {
         this.panelVersion++
         for (const listener of this.panelListeners) listener()
       } else if (action.kind === 'auto-open') {
-        diagnostics.push(diagnostic(DiagnosticCode.unsupportedCapability, 'plan',
-          'A single high-confidence preview target was identified, but automatic open is not implemented '
-            + '(turn-end triggers have no execution approval context)',
-          'Call page_preview_open with an explicit target selector to open it; the suggestion is unchanged'))
+        if (!context || context.session.id !== sessionId || !this.followers.has(sessionId)) {
+          diagnostics.push(diagnostic(DiagnosticCode.unsupportedCapability, 'plan',
+            'Automatic preview requires a completed turn and an active preview client',
+            'Call page_preview_open with an explicit target selector'))
+          continue
+        }
+        const { projectId, selector } = action.candidate
+        const opened = await this.panelOpen(context.session, { projectId, target: JSON.stringify(selector) },
+          context.agent, context.signal, true)
+        if (context.signal.aborted) return
+        if (opened.status !== 'ok') {
+          for (const item of opened.diagnostics) {
+            diagnostics.push(diagnostic(item.code, 'plan', item.message, item.hint ?? 'Select the page to retry'))
+          }
+          if (!opened.diagnostics.length) diagnostics.push(diagnostic(DiagnosticCode.unsupportedCapability,
+            'plan', 'Automatic preview: ' + opened.status, 'Select the page in the preview panel to retry'))
+          this.hostDiagnostics.set(sessionId, diagnostics)
+          this.panelVersion++
+          for (const listener of this.panelListeners) listener()
+        }
       }
     }
     this.hostDiagnostics.set(sessionId, diagnostics)
@@ -1295,6 +1350,8 @@ function summarize(value: PreviewInspection): PreviewSummary {
     else if (snapshot.state !== 'stopping' && snapshot.state !== 'stopped') verification = 'pending'
   }
   return {
+    ...(plan.offline ? { offline: { ...plan.offline.variant, choices: accessChoices(plan.offline),
+      login: plan.offline.login, overlay: plan.offline.overlay } } : {}),
     previewId: snapshot.previewId, projectId: plan.projectId, targetId: plan.targetId,
     scope: plan.scope, strategy: plan.strategy, state: snapshot.state, freshness: snapshot.freshness,
     readiness: structuredClone(snapshot.readiness), capabilityGaps,

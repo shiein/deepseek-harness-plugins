@@ -78,6 +78,7 @@ test('the suggestions panel block binds only the panel-remote open, never a tool
   const start = source.indexOf('const rows = suggestionRows(')
   const block = source.slice(start, source.indexOf('})()', start))
   assert.ok(block.includes('suggestionRows'), 'suggestions block must render suggestion rows')
-  assert.ok(block.includes('props.open(row.open!)'), 'suggestion open must go through the panel remote')
+  assert.ok(block.includes('props.open({ ...row.open!, catalog: true })'),
+    'suggestion open must go through the panel remote with offline restrictions')
   assert.equal(block.includes('openInBrowser'), false, 'suggestions must not deep-link a raw URL')
 })

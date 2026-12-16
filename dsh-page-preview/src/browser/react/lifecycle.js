@@ -127,6 +127,8 @@ export async function startReactPreview(options) {
         throw new Error('[dsh-page-preview] project navigation did not resolve the requested route')
       checkSignal(options.signal)
     }
+    var bridge = typeof window === 'undefined' ? null : window.__DSH_PREVIEW__
+    if (bridge && bridge.offlineProps) props = bridge.offlineProps(props)
     var targetModule = await options.loadTarget()
     var exportName = options.exportName === undefined ? 'default' : options.exportName
     var Target = targetModule && Object.prototype.hasOwnProperty.call(targetModule, exportName)

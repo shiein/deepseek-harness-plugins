@@ -73,11 +73,11 @@ export async function prepareScenarioUpdate(input: ScenarioReloadInput): Promise
     }
   }
   const name = input.scenario ?? input.plan.scenario
-  if (name === undefined) {
+  if (name === undefined && !input.plan.offline) {
     throw problem(DiagnosticCode.configInvalid,
       'This preview has no scenario to reload; open with a scenario or pass one explicitly')
   }
-  const scene = sceneFor(config.project, name)
+  const scene = name === undefined ? {} : sceneFor(config.project, name)
   if (!scene) {
     throw problem(DiagnosticCode.configInvalid,
       'Requested scenario is not configured; open a new preview with an existing scenario name')
@@ -104,7 +104,8 @@ export async function prepareScenarioUpdate(input: ScenarioReloadInput): Promise
   // 与计划阶段同一预检：businessPaths/fixture 形状/bodyFile 绑定 + fixture 文件哈希。
   const files = await inspectScenarioFixtures(appRoot, scene, config.project.runtime.dependencyRoots)
   const scenario: ScenarioConfig = structuredClone(scene)
-  return { name, scenario, fingerprint: fingerprintJson({ scene, files: Object.fromEntries(files) }) }
+  return { name: name ?? '@offline', scenario,
+    fingerprint: fingerprintJson({ scene, files: Object.fromEntries(files) }) }
 }
 
 function problem(code: string, message: string): RunnerSessionError {

@@ -76,7 +76,7 @@ test('tools/result records agent writes only for whitelisted successful calls', 
   await put('d.txt', 'v1')
   tracker.onToolResult(execFor('write', { file_path: 'd.txt' }), resultFor({ path: join(root, 'd.txt') }))
   cwd.current = root
-  await new Promise(resolve => setImmediate(resolve)) // 让提取链结算
+  // 不等待异步提取。turn/end 必须先结算本轮写入证据。
   tracker.onSessionEvent(self, event('turn/end'))
   await untilSettled(() => analyzed.length === 1)
   const origins = new Map(analyzed[0]!.changes.map(value => [value.path, value.origin]))

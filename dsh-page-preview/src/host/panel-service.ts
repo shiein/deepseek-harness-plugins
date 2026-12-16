@@ -79,7 +79,7 @@ export class PanelService extends TypertRemoteService {
    * dsh-agent 不是本插件的声明依赖：经 ctx.get 结构化读取，服务缺失时返回 undefined，
    * 由 panelOpen 退回 {id, session} 最小身份（审批仍按 session 核对，语义不变）。
    */
-  private agentOf(session: Session): { id: string; session: Session } | undefined {
+  agentOf(session: Session): { id: string; session: Session } | undefined {
     try {
       const agents = this.ctx.get('agents') as
         { get?: (id: SessionId) => { id: string; session: Session } | undefined } | undefined

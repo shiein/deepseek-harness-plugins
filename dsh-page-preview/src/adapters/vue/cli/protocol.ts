@@ -1,4 +1,5 @@
 /** 自有 Vue CLI 执行器 IPC（方案 §6.5、§6.9、§9.2）；不使用项目 stdout，消息仅表述各自证据。 */
+import { variantSchema } from '../../../shared/offline.ts'
 import { isAbsolute } from 'node:path'
 import { DiagnosticCode } from '../../../shared/errors.ts'
 import { z } from 'zod'
@@ -31,6 +32,7 @@ export type CliRefreshInput = z.infer<typeof refreshInput>
 export function isCliRefreshInput(raw: unknown): raw is CliRefreshInput { return refreshInput.safeParse(raw).success }
 /** R3-2：Runner 预检后的场景更新（只含数据面；handlers 绑定变化在 Runner 已拒绝）。 */
 const scenarioUpdateInput = z.strictObject({
+  variant: variantSchema.exactOptional(),
   type: z.literal('scenario-update'), name: z.string().min(1), scenario: scenarioConfigSchema,
 })
 export type CliScenarioUpdate = z.infer<typeof scenarioUpdateInput>

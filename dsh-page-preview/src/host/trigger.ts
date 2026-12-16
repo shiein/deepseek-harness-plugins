@@ -5,9 +5,9 @@
  *   - off：不做任何事；Agent 仍可手动 open，status 仍可查看候选
  *   - smart（默认）：
  *       · 调用者会话已有预览且其项目受影响 → 通知 Runner（inputs-changed），由适配器刷新或报告 restart-required
- *       · 没有预览 → 只"推荐"：候选进入面板与 status，不自动启动任何进程
+ *       · 没有预览 → 推荐；唯一明确的 Agent 写入目标在前台会话可自动打开
  *   - always：在 smart 基础上，没有预览且恰有一个 strong 候选时自动 open。
- *       自动 open 没有 Agent 的工具调用上下文，审批路径未定（D2），本轮只实现决策，不实现执行（返回 unsupported 诊断）
+ *       复用当前会话的面板审批路径，不抢占已有预览
  *
  * 不变量：
  *   - 用户已选定的页面不被推荐覆盖（已有预览只刷新，不换目标）
@@ -30,7 +30,7 @@ export type TriggerAction =
   | { kind: 'notify-inputs'; previewId: string; paths: string[] }
   /** 只推荐，不启动。 */
   | { kind: 'recommend'; candidates: Candidate[] }
-  /** always 模式下的自动打开意图；本轮执行层返回 unsupported（D2 未决）。 */
+  /** 自动打开意图，执行仍由当前会话审批。 */
   | { kind: 'auto-open'; candidate: Candidate }
 
 export interface OwnedPreviewView {
@@ -44,8 +44,8 @@ const NOTIFIABLE_STATES = ['reachable', 'ready', 'degraded', 'updating']
 
 /**
  * 纯决策（方案 §9.1、D2）：
- *   off → 不动作；smart → 受影响预览 notify-inputs，无受影响预览时 recommend；
- *   always → smart + 恰有一个 strong 候选时给出 auto-open 意图（执行层仍返回 unsupported）。
+ *   off → 不动作；smart → 受影响预览 notify-inputs，否则推荐，唯一强 Agent 写入候选可自动打开；
+ *   always → 也允许工作区观察到的唯一强候选。
  * 项目受影响按应用根前缀判定（执行项/构建配置变化可能不产生页面候选但仍在应用内）；
  * 非页面变化（无候选且无应用内改动）不触发任何动作。
  */
@@ -69,9 +69,11 @@ export function decideTrigger(
     return [{ kind: 'none', reason: 'No turn changes affect a previewable target' }]
   }
   actions.push({ kind: 'recommend', candidates: impact.candidates.slice(0, 3) })
-  if (mode === 'always') {
-    const candidate = singleConfidentCandidate({ candidates: impact.candidates, omitted: impact.omitted })
-    if (candidate) actions.push({ kind: 'auto-open', candidate })
+  if (!impact.omitted && !impact.degraded.length && !owned.some(p => NOTIFIABLE_STATES.includes(p.state))) {
+    const candidate = singleConfidentCandidate({ candidates: impact.candidates, omitted: 0 })
+    if (candidate && (mode === 'always' || candidate.origin === 'agent-confirmed')) {
+      actions.push({ kind: 'auto-open', candidate })
+    }
   }
   return actions
 }

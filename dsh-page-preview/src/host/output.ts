@@ -122,7 +122,14 @@ function previewLines(value: JsonValue): string[] {
   const lines = [`preview ${stringOf(preview.previewId) ?? '?'}: state=${stringOf(preview.state) ?? '?'} freshness=${stringOf(preview.freshness) ?? '?'}${url ? ' url=' + url : ''}`]
   const meta = fields(preview, ['projectId', 'targetId', 'scope', 'strategy', 'scenario'])
   if (meta) lines.push('  ' + meta)
-  if (preview.scenario === undefined) lines.push('  scenario: none selected')
+  const offline = objectOf(preview.offline)
+  if (offline) {
+    lines.push('  offline simulation: ' + fields(offline, ['access', 'sample', 'overlay', 'reveal', 'login'])
+      + ' choices=' + JSON.stringify(offline.choices))
+    if (preview.unmatchedCount) lines.push('  Check page_preview_status detail for unmatched GETs. ' +
+      'Use page_preview_refresh temporary with synthetic JSON, then verify the rendered page.')
+  }
+  if (!offline && preview.scenario === undefined) lines.push('  scenario: none selected')
   if (stringOf(preview.verification)) lines.push('  verification: ' + stringOf(preview.verification))
   const timing = timingLine(preview.startupTiming)
   if (timing) lines.push('  since Runner startup: ' + timing)

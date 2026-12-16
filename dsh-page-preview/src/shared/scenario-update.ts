@@ -12,6 +12,7 @@ import type { ScenarioConfig } from './config/schema.ts'
 export interface ScenarioUpdate {
   /** 目标场景名；与当前 plan.scenario 相同表示重新读取该场景数据。 */
   name: string
+  variant?: import('./offline.ts').Variant
   scenario: ScenarioConfig
   /** 新的场景指纹，写回 plan.fingerprints.scenario（与计划阶段同一算法）。 */
   fingerprint: string

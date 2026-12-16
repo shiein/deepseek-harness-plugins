@@ -4,6 +4,8 @@
  * 工具链核对、无配置文件时的编译插件加载、虚拟模块裸说明符规则、optimizeDeps 自有 include、
  * 自有资源端点准入；协议 schema 与固定路径分别来自 worker-protocol.ts 与 paths.ts。
  */
+import type { FixtureCache } from '../../scenario/fixture-sources.ts'
+import { offlineScene } from '../../scenario/offline.ts'
 import { sceneFor } from '../../shared/roles.ts'
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
@@ -253,6 +255,10 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       const notifyBuild = () => { for (const listener of [...buildListeners]) listener() }
       // R5-1e：检出项目 MSW 才放行 SW 注册，与计划覆盖一致；bootstrap 默认屏蔽 API。
       const projectMsw = (await detectProjectMocks(root)).some(source => source.kind === 'msw')
+      let profile = input.plan.offline
+      const projectMocks = projectMsw || typeof buildConfig.mockPlugin === 'object'
+      const fixtureCache: FixtureCache = new Map()
+      const initial = await offlineScene(root, profile, scene, projectMocks, fixtureCache)
       const layer = createResponseLayer({ previewId: input.previewId, nonce, allowedHosts: ['127.0.0.1'],
         csp: {}, frameAncestors: [], bootstrapScript: sources.bootstrap, secrets: envValues,
         ...(projectMsw ? { serviceWorker: 'allow' as const } : {}),
@@ -265,7 +271,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           return servedBuild
         },
         // R3-2：与 CLI 同一整页重载通道；seq 只在场景更新时递增。
-        roleMode: !!input.project.roles,
+        roleMode: !!input.project.roles || !!profile,
+        offline: () => profile, offlinePage: VITE_PAGE_PATH,
         buildState: () => ({ build: docBuild, seq: reloadSeq }),
         subscribeBuild,
         ...(input.plan.readiness.assertions?.length
@@ -525,7 +532,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       // R3-2：可替换 Mock——无当前场景时 middleware 直接落到调用方未命中分支；handlers 绑定已按批准固定。
       swappable = createSwappableScenario({
         previewOrigin: origin, appRoot: root,
-        ...(input.project.roles ? { documentSeq: () => reloadSeq } : {}),
+        interactive: profile?.variant.sample === 'interactive',
+        ...(input.project.roles || profile ? { documentSeq: () => reloadSeq } : {}),
         ...(input.project.runtime.dependencyRoots === undefined
           ? {} : { dependencyRoots: input.project.runtime.dependencyRoots }),
         handlers,
@@ -537,8 +545,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           diagnostic.code === DiagnosticCode.configInvalid || diagnostic.code === DiagnosticCode.unsupportedCapability
             ? diagnostic.code
             : DiagnosticCode.runtimeError),
-        ...(scene === undefined || input.plan.scenario === undefined
-          ? {} : { initial: { name: input.plan.scenario, scenario: scene } }),
+        ...(initial === undefined ? {}
+          : { initial: { name: input.plan.scenario ?? '@offline', scenario: initial } }),
       })
       // R5-1g：Upgrade 准入跟随当前场景（replace 换表）；未声明的 WS 如实 block 诊断。
       wsMatch = request => wsFixtureFor(swappable?.wsFixtures() ?? [], request)
@@ -564,13 +572,16 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       onScenarioUpdate = raw => void (async () => {
         if (!accepting || swappable === undefined) throw new Error('Unexpected scenario update')
         const update = parseViteScenarioUpdate(raw)
+        const nextProfile = profile && update.variant ? { ...profile, variant: update.variant } : profile
+        const nextScene = await offlineScene(root, nextProfile, update.scenario, projectMocks, fixtureCache)
         const entry = sources.rerenderEntry(update.scenario)
         if (typeof viteServer.moduleGraph.invalidateAll !== 'function') {
           throw new Error('Installed Vite lacks module graph invalidation; the updated entry cannot be served')
         }
         // 失效与换绑同步执行，前两步失败时旧入口与旧 Mock 仍配套。
         viteServer.moduleGraph.invalidateAll()
-        swappable.replace(update.name, update.scenario)
+        swappable.replace(update.name, nextScene ?? update.scenario, nextProfile?.variant.sample === 'interactive')
+        profile = nextProfile
         sources.modules.set(VITE_VIRTUAL_PREFIX + 'entry', entry)
         reloadSeq += 1
         notifyBuild()

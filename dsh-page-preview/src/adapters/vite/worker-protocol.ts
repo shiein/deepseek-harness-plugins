@@ -3,6 +3,7 @@
  * vue-vite 与 react-vite 的 worker 输入/输出 schema 完全一致（F9 抽取），
  * 唯一的框架差异是 parseViteWorkerInput 对 plan.adapter.id 的校验，由参数传入。
  */
+import { variantSchema } from '../../shared/offline.ts'
 import { isAbsolute } from 'node:path'
 import { DiagnosticCode } from '../../shared/errors.ts'
 import { z } from 'zod'
@@ -33,6 +34,7 @@ export type ViteHandlerReply = z.infer<typeof handlerReply>
 export function parseViteHandlerReply(raw: unknown): ViteHandlerReply { return handlerReply.parse(raw) }
 /** R3-2：Runner 预检后的场景更新（只含数据面；handlers 绑定变化在 Runner 已拒绝）。 */
 const scenarioUpdateInput = z.strictObject({
+  variant: variantSchema.exactOptional(),
   type: z.literal('scenario-update'), name: z.string().min(1), scenario: scenarioConfigSchema,
 })
 export type ViteScenarioUpdate = z.infer<typeof scenarioUpdateInput>

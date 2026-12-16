@@ -18,7 +18,9 @@
 
 - `dataDir` 用于：本地配置副本（`config/`）、fixture 草稿、调试日志（`logs/`）、账本残留归档、配置写回备份（`config-backups/<工作区哈希>/`，每工作区留最近 10 份）。
 - 构建产物过期或 DSH 设置界面改写 patch 后丢失条目：重跑安装/补回 patch 行并重启 DSH。
-- `trigger` 控制 `turn/end` 后的影响分析；`always` 的实际 auto-open 未实现（如实 `unsupported_capability`）。
+- 默认 `smart` 在正常结束的一轮中识别到唯一高置信度、由 Agent 写入的目标，且会话有预览客户端跟随时，自动请求离线预览。已有预览优先更新，不自动抢占其他页面。结果不完整或存在歧义时保留候选。
+- `always` 还允许工作区观察到的唯一高置信度改动，`off` 关闭轮次触发。执行审批仍然有效。
+- 自动预览、面板、`/page-review` 和工具 `page_preview_open { offline: true }` 仅接受 static 或 isolated，保留已有约束并追加 mock-only。旧工具调用省略 offline 时沿用项目配置，可能启动项目命令或连接已有服务。
 
 ## 2. 第一次预览一个页面
 
@@ -35,7 +37,7 @@ Vue 页面标题可匹配路由表或视图顶部注释。Vue 和 React Router �
 
 典型流程（Agent 侧）：
 
-1. `page_preview_open { target: ... }` —— 目标可以是文件选择器、路由、已注册 ID 或同源 `url`。
+1. `page_preview_open { offline: true, target: ... }` 可指定文件、路由或已注册 ID。临时改界面优先指定文件，可以跳过应用入口和业务路由。
    有执行项（command/env/setup/handlers/自动生成 setup）时先弹用户审批；
    `danger-full-access` 会话按权限预设放行并附 `approved_by_permission_preset`。
 2. 返回 `state: reachable` 表示服务可达，`ready` 表示配置的目标断言也已通过。
@@ -47,9 +49,9 @@ Vue 页面标题可匹配路由表或视图顶部注释。Vue 和 React Router �
 
 | 工具 | 关键参数 | 行为 |
 | --- | --- | --- |
-| `page_preview_open` | `target`、`projectId?`、`strategy?`、`scope?`、`scenario?`、`waitFor?`、`requirements?` | 打开/复用预览。`waitFor: "mount"` 尽早返回挂载反馈，缺省等待配置的断言。 |
+| `page_preview_open` | `target`、`projectId?`、`offline?`、`strategy?`、`scope?`、`scenario?`、`waitFor?`、`requirements?` | 打开/复用预览。`waitFor: "mount"` 尽早返回挂载反馈，缺省等待配置的断言。 |
 | `page_preview_status` | `previewId?`、`detail?` | 默认列最近 3 个自有预览；`detail` 返回计划/能力表/未命中列表/fixture 草稿（执行环境值省略）。 |
-| `page_preview_refresh` | `previewId`、`scenario?` | 重编译/切场景；`inputs-changed` 到达的预览会提示刷新。 |
+| `page_preview_refresh` | `previewId`、`scenario?`、`access?`、`sample?`、`reveal?`、`temporary?` | 刷新或切场景。后四项用于离线隔离预览。 |
 | `page_preview_write_scenario` | `projectId`、`scenario`、`definition`、`mode?`、`applyTo?` | 经用户审批把填好的场景写回 `page-preview.config.json`（`create`/`merge`/`upsert`），写前备份并可配合 `applyTo` 原位应用。 |
 | `page_preview_capture` | `previewId`、`fullPage?` | 当前画面采集：如实 `unsupported`（D4 未验证图片到模型）。 |
 | `page_preview_stop` | `previewId`/`all`/`recover` | 只停自有预览；`recover` 按账本回收残留并返回 `recovered`。 |
@@ -69,6 +71,32 @@ Vue 页面标题可匹配路由表或视图顶部注释。Vue 和 React Router �
 - 项目自带 Mock 按只读边界识别并报告 `project_mock_detected`：Vite 预览中位于 `mockPath` 内且可只读求值的 `vite-plugin-mock` 会在 `temporaryRoot` 副本上服务 `businessPaths` 之外的路径，检出 `msw` 时放行其 Service Worker 注册，其余情况不主动执行项目 Mock 代码。
 - 配置了 `runtime.setup` 时自动重放关闭；若 setup 可能漏掉入口样式导入，会给出非阻断的
   `setup_missing_styles` 诊断（hint：移除 setup 走自动重放，或在 setup 中补导入）。
+
+### 改完一个界面直接看
+
+给 Agent 的示例指令
+
+> 改好订单弹窗后，直接离线预览 src/views/OrderDialog.vue。不要启动业务前端、后端或数据库，不登录。用模拟数据，检查编辑和只读两种权限。如果缺 GET 数据，就根据组件用到的字段补临时样例。
+
+有唯一明确的改动时，默认 `smart` 会在会话有客户端跟随时尝试打开。也可以在面板选择文件，或使用 `/page-review src/views/OrderDialog.vue`。隔离预览需要已安装的项目依赖，插件会启动自有本地编译器和预览服务。遇到审批、缺依赖或无法隔离时，按诊断处理。不会切到项目启动命令或已有服务。
+
+1. **权限。** 无项目 setup 和 roles 时，从目标文件的 Vue 权限指令、明确的身份或权限 props 和可识别的用户 GET 推断模拟入口。全部权限只包含识别到的键，只读保留 read、list、view、query、detail 等后缀，无权限仍表示已登录模拟用户。独立角色只提供该角色名。项目 Store、路由守卫和实际角色授权关系需按下节适配。
+2. **数据。** 对目标里能识别的同源字面量 GET，优先使用已配置的响应。没有项目 Mock 插件和 handler 时，尝试唯一匹配的 `mock/api/orders.get.json` 等本地文件或 OpenAPI 显式示例。常见 `/api/me` 等接口可提供模拟身份。仅在选择「结构样例」时使用 OpenAPI Schema 取样。其余未匹配请求仍报告错误。
+3. **切状态。** 可选空列表、100 条、长文本、延迟 8 秒、503。效果限于适用的 GET 和数据形状，身份接口保持原值。可增删改仅支持无自定义 handler 或 envelope、含唯一 id 的本地 JSON 数组（最多 500 行），通过集合 POST 和单条 GET、PATCH、PUT、DELETE 操作。面板刷新或切换会重建数据。「重置数据」同时清除临时补充。
+4. **弹窗和尺寸。** 文件名含 Dialog、Drawer、Modal 或 Popup，且声明 open、visible 或 modelValue 时，尝试直接展开。显式场景 props 优先。打开「尺寸与对比」，选择 390、768 或 1440 像素。修改前点击「固定当前画面」，左侧保留布局文字，右侧加载真实页面。不能回溯已发生的改动。
+5. **补数据。** Agent 通过 `page_preview_status` 的 `detail: true` 查看未命中路径和草稿，确认页面读取的字段后调用 `page_preview_refresh`，用下面的参数临时补入模拟值，再核对挂载和页面内容。不要填真实凭据。
+
+```json
+{
+  "previewId": "<当前预览 ID>",
+  "access": "viewer",
+  "sample": "normal",
+  "reveal": true,
+  "temporary": "{\"props\":{\"orderId\":42},\"http\":[{\"path\":\"/api/orders\",\"body\":[{\"id\":42,\"name\":\"样例订单\"}]}]}"
+}
+```
+
+`access` 只接受 `preview.offline.choices` 中的绑定，弹窗开关仅用于 `overlay: true`。`sample` 支持 `normal/empty/many/long/loading/error/interactive/schema`。`temporary` 是最长 32768 字符的 JSON 字符串，最多 32 个同源 GET 路径，每次整体替换，不能覆盖场景中已有的 GET。传 `"{}"` 清除。未指定时会在插件刷新和样例切换间保留，切换角色或场景、停止预览即丢弃。不会写入项目。要长期保存仍需走原有配置写入审批。
 
 ### 离线目录与权限 Tab
 

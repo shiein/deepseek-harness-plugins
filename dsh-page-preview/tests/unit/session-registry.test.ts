@@ -939,6 +939,9 @@ test('a never-policy rejection tells the agent to change the permission preset i
     targets: [{ id: 'home', selector: { kind: 'route', path: '/' } }] }
   await writeFile(join(f.workspace, 'page-preview.config.json'),
     JSON.stringify({ schemaVersion: 1, projects: [project] }))
+  const isolated = await f.open({ projectId: 'command', target: { kind: 'registered', id: 'home' }, offline: true })
+  assert.equal(isolated.status, 'unsupported', JSON.stringify(isolated))
+  await assert.rejects(stat(f.dataDir), { code: 'ENOENT' })
   const result = await f.open({ projectId: 'command', target: { kind: 'registered', id: 'home' } })
   assert.equal(result.status, 'needs_configuration')
   assert.match(result.diagnostics[0]?.message ?? '', /approval policy of this session is "never"/)
@@ -1236,7 +1239,7 @@ test('turn-end analysis notifies the affected owned preview through the real Run
   throw new Error('inputs-changed did not reach the Runner session')
 })
 
-test('recommend wakes the panel and auto-open reports an honest unsupported diagnostic', options, async t => {
+test('recommend wakes the panel and auto-open requires a live session', options, async t => {
   const candidate = { projectId: 'site', selector: { kind: 'route', path: '/orders' } as const,
     relation: ['src/orders.ts', 'route /orders'], evidence: 'strong' as const }
   const smartImpact = new ImpactService()
@@ -1248,7 +1251,7 @@ test('recommend wakes the panel and auto-open reports an honest unsupported diag
   const listed = await smart.status()
   assert.ok(!listed.diagnostics.some(item => item.code === 'unsupported_capability'),
     'smart mode must not claim an auto-open attempt')
-  // always 模式 + 恰一 strong 候选：决策产出 auto-open，执行层如实 unsupported。
+  // always 模式 + 恰一 strong 候选：缺少执行上下文时保留推荐。
   const alwaysImpact = new ImpactService()
   const always = await setup(t, undefined, { impact: alwaysImpact, triggerMode: 'always' })
   await alwaysImpact.beginTurn('A', always.workspace)

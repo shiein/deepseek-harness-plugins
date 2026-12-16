@@ -3,6 +3,9 @@
  * 状态迁移必须经过 shared/state-machine；freshness 独立于状态。
  */
 
+import { applyTemporary } from './temporary.ts'
+import { accessChoices } from '../shared/offline.ts'
+import type { Variant } from '../shared/offline.ts'
 import { sceneFor } from '../shared/roles.ts'
 import { join, relative, sep } from 'node:path'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewPlan, ReadinessEvidence, SessionState } from '../shared/contracts.ts'
@@ -68,6 +71,7 @@ export class RunnerSession {
   private startupError: unknown
   private cleanupTask: Promise<StopOutcome> | undefined
   private handleCleanup: Promise<StopOutcome> | undefined
+  private temporary: string | undefined
   private switching = false
   private updateTask: Promise<UpdateOutcome> | undefined
   /** updating 期间到达的 inputs-changed 路径（R3-5）；更新落定后统一再判。 */
@@ -111,6 +115,7 @@ export class RunnerSession {
       ...(Object.keys(this.startupTiming).length ? { startupTiming: { ...this.startupTiming } } : {}),
       ...(this.pageText ? { pageText: structuredClone(this.pageText) } : {}),
       ...(this.handle ? { url: this.handle.url } : {}),
+      ...(this.plan.offline ? { variant: { ...this.plan.offline.variant } } : {}),
       ...(this.plan.scenario === undefined ? {} : { scenario: this.plan.scenario }),
       ...(this.plan.scenarioRoute && this.plan.route ? { scenarioRoute: structuredClone(this.plan.route) } : {}),
       ...(this.plan.fingerprints.scenario ? { scenarioFingerprint: this.plan.fingerprints.scenario } : {}),
@@ -193,6 +198,7 @@ export class RunnerSession {
   stop(): Promise<StopOutcome> {
     if (this.state === 'stopped') return Promise.resolve({ residual: [] })
     this.explicitStop = true
+    this.temporary = undefined
     this.control.abort(new Error('Preview stop requested'))
     this.clearTimer()
     if (this.state !== 'stopping') this.transition('stopping')
@@ -217,7 +223,15 @@ export class RunnerSession {
    * 预检（重读配置/执行指纹/场景存在性/handler 绑定）在进 updating 之前完成：
    * config_invalid/config_changed_needs_approval 只拒绝本次更新，当前预览不受影响。
    */
-  switchScenario(name?: string): Promise<UpdateOutcome> {
+  switchScenario(name?: string, variant?: Variant, temporary?: string): Promise<UpdateOutcome> {
+    const offline = this.plan.offline
+    if (!offline && temporary !== undefined) {
+      return Promise.reject(sessionError(DiagnosticCode.configInvalid, 'scenario', 'Temporary data requires offline'))
+    }
+    if (variant && (!offline || (variant.reveal && !offline.overlay)
+      || (variant.access !== 'all' && !accessChoices(offline).includes(variant.access)))) {
+      return Promise.reject(sessionError(DiagnosticCode.configInvalid, 'scenario', 'Invalid offline selection'))
+    }
     if (this.switching || this.updateTask) {
       return Promise.reject(sessionError(DiagnosticCode.previewBusy, 'scenario', 'Scenario update already in progress'))
     }
@@ -244,10 +258,20 @@ export class RunnerSession {
       if (this.updateTask) {
         throw sessionError(DiagnosticCode.previewBusy, 'scenario', 'A different update is in progress')
       }
+      const changed = (name !== undefined && name !== this.plan.scenario)
+        || (variant && variant.access !== offline?.variant.access)
+      const data = temporary ?? (changed ? undefined : this.temporary)
+      if (data !== undefined && !applyTemporary(update, data)) {
+        throw sessionError(DiagnosticCode.configInvalid, 'scenario',
+          'Invalid temporary data. Use synthetic props and unique local GET paths outside configured fixtures.')
+      }
       return this.runUpdate(async () => {
+        if (offline) update.variant = variant ?? offline.variant
         const outcome = await switcher.call(this.handle!, update)
         if (outcome.kind === 'updated' && !this.control.signal.aborted) {
-          this.plan.scenario = update.name
+          this.temporary = data
+          if (offline && update.variant) offline.variant = update.variant
+          if (name !== undefined || this.plan.scenario !== undefined) this.plan.scenario = update.name
           this.plan.fingerprints.scenario = update.fingerprint
           if (this.plan.scenarioRoute) {
             if (update.scenario.route) this.plan.route = update.scenario.route
@@ -489,6 +513,7 @@ export class RunnerSession {
   }
 
   private markFailure(error: RunnerSessionError): void {
+    this.temporary = undefined
     if (this.failure) return
     this.failure = error
     this.record(error.diagnostic)

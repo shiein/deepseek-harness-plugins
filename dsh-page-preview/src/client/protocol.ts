@@ -1,4 +1,5 @@
 /** Host↔Client 预览面板协议（方案 §4.3、§10）：zod schema 同时提供 TS 类型和两端严格编解码。 */
+import { offlineSchema, variantSchema } from '../shared/offline.ts'
 import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 import type { RemoteResult, RemoteStreamHandle, TypertRemoteCodecSpec, TypertRemoteSpec } from '@deepseek-ai/dsh-typert-protocol'
@@ -40,6 +41,7 @@ export type Catalog = z.infer<typeof catalogSchema>
 export type CatalogPage = Catalog['apps'][number]['pages'][number]
 
 export const panelPreviewSchema = z.strictObject({
+  offline: offlineSchema.exactOptional(),
   previewId: z.string().min(1).max(128),
   projectId: z.string().min(1).max(512),
   targetId: z.string().min(1).max(512),
@@ -112,6 +114,8 @@ export const panelRefreshReplySchema = z.strictObject({
   diagnostics: z.array(panelDiagnosticSchema).max(16),
 })
 export interface PanelRefreshRequest {
+  clearTemporary?: true
+  variant?: import('../shared/offline.ts').Variant
   previewId: string
   scenario?: string
 }
@@ -135,6 +139,8 @@ const openRequestCodec = codec(z.strictObject({
   projectId: z.string().min(1).max(512), target: z.string().min(1).max(2048),
 }), 'PanelOpenRequest')
 const refreshRequestCodec = codec(z.strictObject({
+  clearTemporary: z.literal(true).exactOptional(),
+  variant: variantSchema.exactOptional(),
   previewId: z.string().min(1).max(128),
   scenario: z.string().min(1).max(256).exactOptional(),
 }), 'PanelRefreshRequest')

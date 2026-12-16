@@ -13,6 +13,7 @@
  * 组件中立：不出现任何 UI 组件库分支（AGENTS.md §5 第 8 条）。
  */
 
+import { interactiveLists } from '../scenario/offline.ts'
 import type { ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { ScenarioConfig, WsFixture } from '../shared/config/schema.ts'
@@ -26,6 +27,7 @@ import type { ProjectHandler } from '../scenario/handlers.ts'
 export interface SwappableScenarioOptions {
   previewOrigin: string
   documentSeq?: () => number
+  interactive?: boolean
   appRoot: string
   dependencyRoots?: readonly string[]
   /** 已在执行复核后由 Runner 加载的项目 handler；replace 中不重新加载。 */
@@ -45,7 +47,7 @@ export interface SwappableScenario {
   /** R5-1g：当前场景声明的 WS 通道；Upgrade 准入用它判断，替换场景即换表。 */
   readonly wsFixtures: () => readonly WsFixture[]
   /** 替换 Mock 中间件与场景存储；返回后新请求不再命中旧 fixture。 */
-  replace(name: string, scenario: ScenarioConfig): void
+  replace(name: string, scenario: ScenarioConfig, interactive?: boolean): void
 }
 
 export function createSwappableScenario(options: SwappableScenarioOptions): SwappableScenario {
@@ -62,20 +64,25 @@ export function createSwappableScenario(options: SwappableScenarioOptions): Swap
   let ws: readonly WsFixture[] = []
   // 已加载 handler 模块的绑定路径；替换只允许同一绑定（不同绑定意味着要执行另一个项目模块）。
   const handlersPath = options.initial?.scenario.handlers
-  const build = (name: string, scenario: ScenarioConfig, epoch: number) => createMockMiddleware({
-    previewOrigin: options.previewOrigin,
-    businessPaths: scenario.businessPaths ?? [],
-    fixtures: scenario.http ?? [],
-    ...(scenario.envelope === undefined ? {} : { envelope: scenario.envelope }),
-    sse: scenario.sse ?? [],
-    handlers: options.handlers,
-    store: new ScenarioStore(name),
-    readBodyFile: file => readScenarioBodyFile(options.appRoot, file, options.dependencyRoots),
-    onUnmatched: request => { if (generation === epoch) options.onUnmatched(request) },
-    onDiagnostic: item => { if (generation === epoch) options.onDiagnostic(item) },
-  })
+  const build = (name: string, scenario: ScenarioConfig, epoch: number, interactive?: boolean) => {
+    const fixtures = interactive ? structuredClone(scenario.http ?? []) : scenario.http ?? []
+    const rest = interactive && !options.handlers.length && !scenario.envelope
+      ? interactiveLists(fixtures, options.previewOrigin) : undefined
+    return createMockMiddleware({
+      previewOrigin: options.previewOrigin,
+      businessPaths: [...(scenario.businessPaths ?? []), ...(rest?.paths ?? [])],
+      fixtures,
+      ...(scenario.envelope === undefined ? {} : { envelope: scenario.envelope }),
+      sse: scenario.sse ?? [],
+      handlers: rest?.handlers ?? options.handlers,
+      store: new ScenarioStore(name),
+      readBodyFile: file => readScenarioBodyFile(options.appRoot, file, options.dependencyRoots),
+      onUnmatched: request => { if (generation === epoch) options.onUnmatched(request) },
+      onDiagnostic: item => { if (generation === epoch) options.onDiagnostic(item) },
+    })
+  }
   if (options.initial) {
-    mock = build(options.initial.name, options.initial.scenario, generation)
+    mock = build(options.initial.name, options.initial.scenario, generation, options.interactive)
     ws = options.initial.scenario.ws ?? []
     current = options.initial.name
   }
@@ -102,11 +109,11 @@ export function createSwappableScenario(options: SwappableScenarioOptions): Swap
         if (epoch === generation) next(error)
       })
     },
-    replace(name, scenario) {
+    replace(name, scenario, interactive) {
       if (scenario.handlers !== handlersPath) {
         throw new Error('Scenario switch would change the loaded project handler module')
       }
-      const next = build(name, scenario, generation + 1)
+      const next = build(name, scenario, generation + 1, interactive)
       // 先构建成功再换引用：新场景无效时旧 Mock 仍在服务，不半切。
       generation++
       for (const stream of active) stream.destroy()

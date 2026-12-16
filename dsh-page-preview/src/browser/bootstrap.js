@@ -221,7 +221,51 @@
     if (textTimer) clearTimeout(textTimer)
     textTimer = undefined
   })
+  // §7.1 只提供组件已声明的参数。项目自有绑定及显式 props 具有优先权。
+  function offlineProps(props, app) {
+    var profile = config.offline
+    if (!profile) return props
+    var user = profile.user
+    var variant = profile.variant
+    var grants = user.permissions
+    var roles = user.roles
+    var values = profile.overlay ? { visible: variant.reveal, open: variant.reveal, modelValue: variant.reveal } : {}
+    if (!profile.managed) {
+      values.permissions = grants
+      values.roles = roles
+      values.isAdmin = variant.access === 'all' || roles.includes('admin')
+      values.isLoggedIn = true
+      values.readOnly = variant.access !== 'all'
+      values.canEdit = variant.access === 'all'
+      values.currentUser = user
+      values.user = user
+      if (app && app.directive) profile.directives.forEach(function (name) {
+        if (app.directive(name)) return
+        var allowed = /role/i.test(name) ? roles : grants
+        var hidden = new WeakMap()
+        function gate(el, binding) {
+          var requested = Array.isArray(binding.value) ? binding.value : [binding.value]
+          var visible = requested.some(function (key) { return allowed.includes(key) })
+          if (!visible) {
+            if (!hidden.has(el)) hidden.set(el, [el.style.display, el.style.getPropertyPriority('display')])
+            el.style.setProperty('display', 'none', 'important')
+          } else if (hidden.has(el)) {
+            var previous = hidden.get(el)
+            hidden.delete(el)
+            el.style.setProperty('display', previous[0], previous[1])
+          }
+        }
+        app.directive(name, { inserted: gate, mounted: gate, updated: gate })
+      })
+    }
+    var defaults = {}
+    profile.props.forEach(function (key) {
+      if (Object.prototype.hasOwnProperty.call(values, key)) defaults[key] = values[key]
+    })
+    return Object.assign(defaults, props)
+  }
   window.__DSH_PREVIEW__ = {
+    offlineProps: offlineProps,
     // 预览入口模块上报已应用的 HMR 版本（module-updated）；未经 nonce 的项目脚本伪造不了通道。
     report: report,
     // mock-only 的业务数据控制在服务端自有响应层（方案 §0.3 方案 A）：本脚本只会由该层注入文档，

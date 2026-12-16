@@ -1,4 +1,5 @@
 /** Host 侧 Runner 管理（方案 §6.5、§9.2）；一规范工作区一子进程，Host 不调用适配器 start 或执行项目代码。 */
+import type { Variant } from '../shared/offline.ts'
 import { fork } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
@@ -95,7 +96,8 @@ export class RunnerClient {
 
   async start(
     previewId: string, plan: PreviewPlan, workspaceRoot: string,
-    options: { ownerSessionId: string; configFile?: string; approvalFingerprint?: string; signal?: AbortSignal },
+    options: { ownerSessionId: string; configFile?: string; approvalFingerprint?: string
+      signal?: AbortSignal; preserveActive?: true },
   ): Promise<RunnerReply> {
     if (this.closed) throw new Error('Runner client is disposed')
     if (!options.ownerSessionId) throw new Error('Validated caller session ID is required')
@@ -110,6 +112,7 @@ export class RunnerClient {
       const request: RunnerRequest = {
         type: 'start', previewId, plan: prepared, workspaceRoot: root,
         ownerSessionId: options.ownerSessionId,
+        ...(options.preserveActive ? { preserveActive: true } : {}),
         ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
         ...(options.approvalFingerprint === undefined
           ? {}
@@ -154,6 +157,7 @@ export class RunnerClient {
       if (!binding || binding.root !== root || binding.owner !== ownerSessionId) throw new RunnerClientError(DiagnosticCode.ownershipUnverified, 'Runner snapshot has no matching caller binding')
       const diagnostics = this.diagnostics.get(snapshot.previewId)
       const plan = structuredClone(binding.plan)
+      if (plan.offline && snapshot.variant) plan.offline.variant = snapshot.variant
       if (snapshot.scenario) plan.scenario = snapshot.scenario
       if (snapshot.scenarioFingerprint) plan.fingerprints.scenario = snapshot.scenarioFingerprint
       if (plan.scenarioRoute) {
@@ -167,13 +171,16 @@ export class RunnerClient {
   }
 
   /** 仅对调用者已绑定预览下发 refresh；Runner 侧仍做 owner 与状态门禁（R2-P0-2、R3-2）。 */
-  async refresh(previewId: string, ownerSessionId: string, scenario?: string): Promise<RunnerReply> {
+  async refresh(previewId: string, ownerSessionId: string, scenario?: string,
+    variant?: Variant, temporary?: string): Promise<RunnerReply> {
     const binding = this.bindings.get(previewId)
     if (!binding || binding.owner !== ownerSessionId) return { status: 'not_found' }
     const pending = this.workers.get(binding.root)
     if (!pending) return { status: 'not_found' }
     const worker = await pending
     const result = await worker.connection.request({ type: 'refresh', previewId, ownerSessionId,
+      ...(variant ? { variant } : {}),
+      ...(temporary !== undefined ? { temporary } : {}),
       ...(scenario === undefined ? {} : { scenario }) })
     if (!result.result) throw new Error('Runner refresh result is missing')
     return result.result
