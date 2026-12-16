@@ -1,4 +1,6 @@
 /** DSH 原生 /page-review 命令与读目标流程（方案 §4、§5）；执行仍走统一的 open 与审批。 */
+import type { Catalog, CatalogPage } from '../client/protocol.ts'
+import { roleChoices } from '../shared/roles.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { CommandInvocation, CommandResult } from '@deepseek-ai/dsh-commands'
 import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -15,6 +17,7 @@ import { resolveProjectPath } from '../shared/config/paths.ts'
 import type { OpenResult, TargetSelector } from '../shared/contracts.ts'
 import { readProjectText } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
+import { localRoute, matchesRoute } from '../shared/route.ts'
 import { resolvePreviewCaller } from './caller.ts'
 import type { OpenArgs, SessionRegistry } from './session-registry.ts'
 
@@ -32,6 +35,7 @@ interface CachedRoute {
   path: string
   component: string
   title?: string
+  layout?: boolean
 }
 interface RouteCacheEntry {
   expiresAt: number
@@ -41,8 +45,9 @@ interface RouteCacheEntry {
 }
 const routeMapCache = new Map<string, RouteCacheEntry>()
 
-async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry?: string): Promise<CachedRoute[]> {
-  const key = `${framework}\0${appRoot}\0${entry ?? ''}`
+async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry: string | undefined,
+  searchByTitle = false): Promise<CachedRoute[]> {
+  const key = `${framework}\0${appRoot}\0${entry ?? ''}\0${searchByTitle}`
   const now = Date.now()
   const hit = routeMapCache.get(key)
   if (hit && hit.expiresAt > now) {
@@ -59,7 +64,7 @@ async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry
     routeMapCache.delete(key)
   }
   const map = framework === 'vue'
-    ? await readRouteMap(appRoot, entry, await buildModuleGraph(appRoot), { searchByTitle: true })
+    ? await readRouteMap(appRoot, entry, await buildModuleGraph(appRoot), { searchByTitle })
     : await readReactRouteMap(appRoot, entry, await buildReactModuleGraph(appRoot))
   const routerMtimeMs = map.routerModule === undefined ? undefined
     : await stat(join(appRoot, map.routerModule)).then(info => info.mtimeMs, () => undefined)
@@ -69,6 +74,8 @@ async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry
     ...(routerMtimeMs === undefined ? {} : { routerMtimeMs }),
     routes: map.routes.map(route => ({
       path: route.path, component: route.component,
+      ...(framework === 'vue' && 'ancestors' in route && Array.isArray(route.ancestors) && route.ancestors.length
+        ? { layout: true } : {}),
       ...('title' in route && typeof route.title === 'string' ? { title: route.title } : {}),
     })),
   }
@@ -131,6 +138,47 @@ async function matchViewHeadings(appRoot: string, files: readonly string[], titl
   return matches
 }
 
+/** §5.2 只在用户打开目录时索引。未登记文件是候选，仍须通过统一预检。 */
+export async function pageCatalog(root: string, dataDir?: string): Promise<Catalog> {
+  const projects = await loadWorkspaceProjects(root, undefined, dataDir ? { dataDir } : {})
+  const result: Catalog = { apps: [], limited: false }
+  const roots = await Promise.all(projects.map(p => resolveProjectPath(root, p.config.project.root)))
+  for (const [index, { config: { project }, profile }] of projects.entries()) {
+    const appRoot = roots[index]!
+    const pages: CatalogPage[] = []
+    for (const target of project.targets ?? []) {
+      const selector = target.selector
+      if (selector.kind !== 'file' && selector.kind !== 'route') continue
+      pages.push({ registered: target.id, title: target.id, file: selector.path })
+    }
+    const mapped = new Set<string>()
+    for (const family of ['vue', 'react'] as const) {
+      if (!profile.frameworks.some(f => f.value.name === family)) continue
+      for (const route of await cachedRouteMap(family, appRoot, project.runtime.entry, true)) {
+        if (!route.path.startsWith('/') || route.path.startsWith('//')) continue
+        if (pages.some(page => page.file === route.component && page.route === route.path)) continue
+        mapped.add(route.component)
+        pages.push({ file: route.component, route: route.path, title: route.title || route.path,
+          ...(route.layout ? { layout: true } : {}) })
+      }
+    }
+    const scan = await scanProjectFiles(appRoot, 5000, roots.filter(dir => dir !== appRoot))
+    for (const path of scan.files.sort()) {
+      const file = relative(appRoot, path).split(sep).join('/')
+      if (mapped.has(file) || !/\.(?:vue|[jt]sx|html?)$/i.test(file)) continue
+      const header = file.endsWith('.vue') && /(?:^|\/)(?:pages|views)\//.test(file)
+        ? (await readProjectText(path, appRoot))?.match(/^\s*<!--\s*([^\r\n]*?)(?:-->|\r?\n)/)?.[1]?.trim()
+        : undefined
+      pages.push({ title: header || file.split('/').at(-1)!, file })
+    }
+    result.limited ||= scan.limited || pages.length > 2000
+    const choices = project.roles ? roleChoices(project)
+      : { dataScenes: Object.keys(project.scenarios ?? {}).filter(name => name && name.length <= 175) }
+    result.apps.push({ id: project.id, root: project.root, pages: pages.slice(0, 2000), ...choices })
+  }
+  return result
+}
+
 export async function resolvePageReviewTarget(raw: string, root: string, dataDir?: string)
   : Promise<CommandTarget | string> {
   const input = raw.trim()
@@ -161,10 +209,15 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
   }
 
   const title = text.replace(/^预览\s*/, '').replace(/\s*(?:界面|页面)$/, '').trim()
-  const routePath = text.startsWith('/')
+  const routeTarget: TargetSelector | undefined = text.startsWith('/') ? { kind: 'route', path: text } : undefined
+  let concreteRoute: URL | undefined
+  if (routeTarget !== undefined) {
+    try { concreteRoute = localRoute(routeTarget) }
+    catch { return '请输入有效的本地路由和具体参数值。\n' + USAGE }
+  }
   const matches = new Map<string, CommandTarget>()
   const addMatch = (id: string, file: string) => matches.set(`${id}:${file}`, {
-    ...commandOptions, projectId: id, target: { kind: 'file', path: file },
+    ...commandOptions, projectId: id, target: routeTarget ?? { kind: 'file', path: file },
   })
   const vueApps: Array<{ projectId: string; root: string }> = []
   for (const { config, profile } of projects) {
@@ -174,19 +227,22 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     const appRoot = await resolveProjectPath(root, config.project.root)
     if (hasVue) {
       vueApps.push({ projectId: config.project.id, root: appRoot })
-      for (const route of await cachedRouteMap('vue', appRoot, config.project.runtime.entry)) {
-        if (routePath ? route.path === text : route.title === text || route.title === title) {
+      const routes = await cachedRouteMap('vue', appRoot, config.project.runtime.entry, routeTarget === undefined)
+      for (const route of routes) {
+        const matched = concreteRoute === undefined ? route.title === text || route.title === title
+          : matchesRoute(route.path, concreteRoute)
+        if (matched) {
           addMatch(config.project.id, route.component)
         }
       }
     }
-    if (hasReact && routePath) {
+    if (hasReact && concreteRoute !== undefined) {
       for (const route of await cachedRouteMap('react', appRoot, config.project.runtime.entry)) {
-        if (route.path === text) addMatch(config.project.id, route.component)
+        if (matchesRoute(route.path, concreteRoute)) addMatch(config.project.id, route.component)
       }
     }
   }
-  if (!routePath && matches.size === 0) {
+  if (routeTarget === undefined && matches.size === 0) {
     for (const app of vueApps) {
       const scan = await scanProjectFiles(app.root, 5000)
       const relFiles = scan.files.map(file => relative(app.root, file).split(sep).join('/'))

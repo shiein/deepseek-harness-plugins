@@ -9,9 +9,10 @@ import remoteInfo, {
   panelStopSchema,
 } from '../../src/client/protocol.ts'
 
-test('wire descriptors expose follow/stop/open/refresh under the pagePreview namespace', () => {
+test('wire descriptors expose catalog/follow/stop/open/refresh under the pagePreview namespace', () => {
   const ids = remoteInfo.descriptors.map(value => value.id)
   assert.deepEqual(ids.sort(), [
+    'dsh-page-preview#pagePreview/catalog',
     'dsh-page-preview#pagePreview/follow', 'dsh-page-preview#pagePreview/open',
     'dsh-page-preview#pagePreview/refresh', 'dsh-page-preview#pagePreview/stop',
   ])

@@ -153,7 +153,15 @@ export class RunnerClient {
       const binding = this.bindings.get(snapshot.previewId)
       if (!binding || binding.root !== root || binding.owner !== ownerSessionId) throw new RunnerClientError(DiagnosticCode.ownershipUnverified, 'Runner snapshot has no matching caller binding')
       const diagnostics = this.diagnostics.get(snapshot.previewId)
-      return structuredClone({ plan: binding.plan, snapshot, diagnostics: diagnostics?.items ?? [], diagnosticsTruncated: diagnostics?.dropped ?? 0 })
+      const plan = structuredClone(binding.plan)
+      if (snapshot.scenario) plan.scenario = snapshot.scenario
+      if (snapshot.scenarioFingerprint) plan.fingerprints.scenario = snapshot.scenarioFingerprint
+      if (plan.scenarioRoute) {
+        if (snapshot.scenarioRoute) plan.route = snapshot.scenarioRoute
+        else delete plan.route
+      }
+      return structuredClone({ plan, snapshot, diagnostics: diagnostics?.items ?? [],
+        diagnosticsTruncated: diagnostics?.dropped ?? 0 })
     })
     return { status: result.status, previews }
   }

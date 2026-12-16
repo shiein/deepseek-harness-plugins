@@ -15,6 +15,7 @@ test('panel controller binds the session for remote calls and forwards the open 
     async *[Symbol.asyncIterator]() {},
   }
   const remote: PanelRemote = {
+    async catalog() { return { ok: true, value: { apps: [], limited: false } } },
     follow(sessionId) { calls.push('follow:' + sessionId); return stream },
     async stop(sessionId, previewId) {
       calls.push('stop:' + sessionId + ':' + previewId)

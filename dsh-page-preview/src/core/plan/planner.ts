@@ -3,6 +3,7 @@
  * 不执行项目代码；需要执行才能确认的能力保留 unknown。缺包只报告，不自动安装。
  */
 
+import { sceneFor } from '../../shared/roles.ts'
 import type { Diagnostic, NetworkCoverage, PreviewPlan, Requirement, Strategy, StrategyRequest, Viewport } from '../../shared/contracts.ts'
 import { DiagnosticCode } from '../../shared/errors.ts'
 import { previewPlanSchema } from '../../shared/plan-schema.ts'
@@ -51,6 +52,7 @@ export interface PlanInput {
   profile: AppProfile
   target: ResolvedTarget
   strategy: StrategyRequest
+  catalog?: boolean
   requirements?: Requirement[]
   scenario?: string
   viewport?: Viewport
@@ -66,12 +68,19 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
   if (target.projectId !== config.project.id) return missing(DiagnosticCode.configInvalid, 'Target and configuration belong to different applications')
   const saved = runtime.requirements ?? [...DEFAULT_REQUIREMENTS]
   const requirements = input.requirements === undefined ? [...saved] : [...input.requirements]
+  if (input.catalog && !requirements.includes('mock-only')) requirements.push('mock-only')
   if (new Set(requirements).size !== requirements.length) return missing(DiagnosticCode.configInvalid, 'Duplicate requirements are not allowed')
   if (saved.some(value => !requirements.includes(value))) return missing(DiagnosticCode.requirementUnsatisfied, 'The request would relax saved/default requirements; explicit user approval is required')
   const definition = config.project.targets?.find(value => value.id === target.targetId)
   const scenario = input.scenario ?? definition?.defaultScenario ?? config.project.defaultScenario
-  if (scenario !== undefined && !Object.hasOwn(config.project.scenarios ?? {}, scenario)) return missing(DiagnosticCode.configInvalid, 'The selected scenario is not configured')
-  const route = target.selector.kind === 'route' ? { path: target.selector.path, ...(target.selector.params ? { params: target.selector.params } : {}), ...(target.selector.query ? { query: target.selector.query } : {}) } : target.route ?? (scenario === undefined ? undefined : config.project.scenarios?.[scenario]?.route)
+  const scene = sceneFor(config.project, scenario)
+  if (scenario !== undefined && !scene) {
+    return missing(DiagnosticCode.configInvalid, 'The selected role or scenario is not configured or conflicts')
+  }
+  const route = target.selector.kind === 'route' ? {
+    path: target.selector.path, ...(target.selector.params ? { params: target.selector.params } : {}),
+    ...(target.selector.query ? { query: target.selector.query } : {}),
+  } : target.route ?? scene?.route
   const appRoot = await resolveProjectPath(input.workspaceRoot, config.project.root)
   if (await resolveProjectPath(input.workspaceRoot, input.profile.root) !== appRoot) return missing(DiagnosticCode.configInvalid, 'Application profile and configuration refer to different roots')
   const context = { workspaceRoot: input.workspaceRoot, appRoot, config, profile: input.profile }
@@ -91,6 +100,12 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
   const order: Strategy[] = ['static', 'isolated', 'project', 'attach']
   candidates.sort((a, b) => order.indexOf(a.strategy) - order.indexOf(b.strategy))
   const selected = candidates[0]!
+  if (input.catalog && !['isolated', 'static'].includes(selected.strategy)) {
+    return { kind: 'unsupported', reason: 'The offline catalog requires an isolated or static preview' }
+  }
+  if (config.project.roles && scenario?.startsWith('@role:') && selected.strategy !== 'isolated') {
+    return { kind: 'unsupported', reason: 'Role simulation requires an isolated preview' }
+  }
   if (candidates[1]?.strategy === selected.strategy) return missing(DiagnosticCode.ambiguousTarget, 'Several adapters match this application; configure one adapter explicitly')
   const outcome = await selected.adapter.plan(context, structuredClone(target), scenario, { requirements, ...(input.viewport ? { viewport: { ...input.viewport } } : {}), ...(route ? { route: structuredClone(route) } : {}) })
   // 适配器显式终态（如载体视口）如实透传；其余可配置缺失与草稿并行展示，互不吞并。
@@ -132,7 +147,7 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
     const channels = ['browser-http', 'browser-ws', 'browser-sse', 'service-worker'] as const
     const required: NetworkCoverage['channel'][] = [...channels]
     if (plan.strategy === 'project') required.push('dev-server-proxy', 'server-process')
-    else if (scenario !== undefined && config.project.scenarios?.[scenario]?.handlers) required.push('server-process')
+    else if (scene?.handlers) required.push('server-process')
     if (plan.strategy === 'attach' || required.some(channel => {
       const coverage = plan.capabilities.network.filter(value => value.channel === channel)
       return !coverage.length || coverage.some(value => !['mock', 'block'].includes(value.control) || value.location === 'none')

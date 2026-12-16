@@ -1,4 +1,5 @@
 /** Runner 命令分派（方案 §6.5、§8、§9.2）：共用适配器注册，执行前核对随 start 携带的批准指纹。 */
+import { sceneFor } from '../shared/roles.ts'
 import { createHash } from 'node:crypto'
 import { realpath } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -107,7 +108,7 @@ export class RunnerController {
           // R3-2：场景更新凭据只挂会话，不进适配器可见的 StartContext。
           // initialHandlers 记录本预览启动时实际加载的 handler 声明路径，供更新期绑定不变量核对。
           const boundHandlers = message.plan.scenario === undefined
-            ? undefined : config.project.scenarios?.[message.plan.scenario]?.handlers
+            ? undefined : sceneFor(config.project, message.plan.scenario)?.handlers
           result.session.reloadBinding = { dataDir: this.dataDir,
             ...(message.configFile === undefined ? {} : { configFile: message.configFile }),
             ...(message.approval?.fingerprint === undefined

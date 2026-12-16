@@ -140,7 +140,8 @@ v1.2 的边界和措辞已经比较严谨，但几处约束只写了“必须如
 
 文件只是入口之一。路由、组件导出、HTML 入口、已有 story、预览目标 ID、本地服务地址都可以表达目标；文件没有默认导出时不得强行按默认组件加载。
 
-宿主提供命令服务时，`/page-review` 可直接接收工作区相对文件、注册目标 ID、Vue 静态路由或页面标题。
+宿主提供命令服务时，`/page-review` 可直接接收工作区相对文件、注册目标 ID、Vue 或 React 的具体路由和 Vue 页面标题。
+路由按项目本地可静态解析的声明匹配，并在目标中保留调用者给出的路径、查询参数和片段。
 标题优先使用 `meta.title`，其次匹配视图文件顶部注释的首行标题。
 可用 `项目ID:目标` 指定应用，或用 `--scenario 场景ID` 选择已配置场景。默认回报挂载，
 `--verify` 可在工具等待窗口内等项目断言。匹配不唯一时返回提示，
@@ -224,6 +225,8 @@ flowchart TD
 2026-11-01 官方批准服务接入（固定 0.2.1-rc.5）：用户已批准直接 peer/dev @deepseek-ai/dsh-user-approval，版本未升级。类型/源码确认 ctx.get('approval') 可按需消费 ApprovalService.request，只有 allowed-once 进入复核；服务要求开放轮次，写 asked/decided 审计，displayReason 不进入持久审计。产品入口按缺失通道拒绝，不自建自动批准答复。实际 SDK/SessionStore/ToolRuntime、编译 apply 和托管进程已有测试，但 Agent/用户答复为合成，真实 Agent loop/原生用户 UI 尚待验收，见 docs/project-command.md。
 
 ### 4.2 工具契约
+
+2026-12-15 起，open、refresh 的 `scenario` 可传 `@role:<角色>:<数据场景>`，最后一段可空。status 返回实际采用的组合名、路由与场景指纹。草稿及 write_scenario 使用原始数据场景名，`applyTo` 在同一项目和会话内保留目标角色。
 
 | 工具 | 输入 | 输出要求 |
 | --- | --- | --- |
@@ -411,6 +414,8 @@ iframe 中加载的 `127.0.0.1:<port>` 与 DSH Client 是否同站，取决于 C
 优先复用项目已经验证可用的预览方式，其次选择满足需求的最小运行方式。`auto` 只在满足要求和已有授权的计划中选择；隔离失败后可提出原项目运行方案，但不得悄悄扩大进程、网络或数据访问范围。
 
 ### 6.2 执行计划与预检
+
+目录打开沿用保存的 requirements 并补齐 `mock-only`，仅允许 static 或 isolated。组合角色仅允许 isolated。文件目标无固定路由时 `PreviewPlan.scenarioRoute=true`，切换时从新场景重算导航（含移除路由）。显式请求路由、目标绑定路由优先。
 
 `waitFor` 只控制 Host 等待首次挂载反馈还是断言结果。Planner 的目标要求、Runner 的断言和就绪期限仍按执行计划处理。
 
@@ -641,6 +646,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ### 7.1 场景是数据，项目绑定负责转换
 
+可选的项目 `roles` 仅注入 identity、permissions。携带这两个字段任一项的旧场景仍可独立使用，禁止再叠加角色。启用角色后，每次加载必须先完成 setup.resetRole，再 install/createContext、applyScenario、navigate，最后导入目标组件。resetRole 与 applyScenario 均必需，只允许处理预览自有状态。
+
 2026-11-01 原 Pinia/权限函数的 viewer/editor/denied 三个独立初始场景已有真实浏览器差异：只读输入/禁用按钮、编辑 action 计数增加、拒绝时不呈现订单内容。数据在目标 import 前经 reviewed setup 写入原 Store，无插件平行授权或 Cookie/Storage 操作；不等于完整场景切换验收。见 `docs/vue-element-pinia.md`。
 
 2026-11-01 Vue 初始场景已把 props 传入原目标，并在目标 import 前经 reviewed setup 传递 identity/permissions/state/locale；这些字段没有 setup 时不伪装已应用。实际样本使用原 canRead 业务函数和先行 HTTP seed；没有替换业务授权或清空浏览器状态。这里只声明初次应用，scenarioReset 仍 unsupported。
@@ -714,6 +721,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ### 7.4 场景切换
 
+当前实现会重建 Mock Store，销毁仍由旧场景持有的 HTTP、SSE 响应和 fixture WebSocket，忽略其迟到诊断。角色模式下 bootstrap 给可标记的 fetch/XHR 附文档序号，旧序号到达 Mock 层时返回 409。切换过程中增删 roles 配置段需要重新打开。未标记请求、项目模块自有状态与任意异步副作用无法靠该序号隔离。
+
 切换前取消本预览拥有的旧请求/事件流，处理模块缓存、Store、查询缓存和场景内存数据。默认重建本预览拥有的上下文；只有绑定明确支持完整重置时才原地切换。刷新或切换丢失交互状态时应如实提示，不默认承诺 HMR 保留全部状态。
 
 浏览器 Cookie、Storage、IndexedDB、Service Worker 和服务端状态需分别确认所有权及重置能力。**刷新页面或更换端口不等于创建了干净身份环境**；Cookie 不按端口隔离，不能用随机端口代替身份隔离。[RFC 6265 §8.5](https://datatracker.ietf.org/doc/html/rfc6265#section-8.5)
@@ -731,6 +740,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 2026-11-03 R5-0b 复核修正（决策①）：CLI 场景更新在「入口未生效」时（写后编译失败、watch 未察觉或 30s 超时）不再换绑——此前 `swappable.replace` 无条件执行，Mock 数据已是新场景而页面 props 与 `plan.scenario` 仍错乱。现在「已生效」只认写后 invalid 触发且成功落盘（产物印章更新）的编译；未生效时入口写回旧内容、`scenario-ack` 回 `applied:false`，宿主落成可恢复 `compile-error` outcome——会话回原状态、`freshness=stale`、`status` 保持旧场景名，旧 Mock/Store 一致服务。残余窗口：回滚时若有已读新入口的编译在跑，其产物在被回滚触发的重建覆盖前可有界供出，已如实 ack 未生效。
 
 ## 8. 项目配置协议
+
+可选 `projects[].roles` 为 1–32 个命名角色，每项必填 `identity` 对象与 `permissions` 字符串数组，要求显式 runtime.setup。角色名限 1–64 字符，无空白和冒号。启用后，场景键限 1–175 字符且不得以 `@role:` 开头。项目及目标的 defaultScenario 可引用合法角色组合。见 [配置参考](docs/config-reference.md)。
 
 首次生成的配置默认存储在插件数据目录，按工作区与应用区分。可显式导出 `page-preview.config.json` 供团队复用。首版使用 JSON 与版本化 schema；执行型 setup 可以使用目标环境支持的 JS/TS 或适配器入口，但**使用插件不要求安装 TypeScript**。
 
@@ -845,6 +856,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 
 ### 9.2 状态与所有权
 
+成功切场景后回 reachable，清空旧页面文本、挂载和断言证据。状态消息以 scenarioFingerprint 和可选 scenarioRoute 同步新场景，Host 仅在计划允许随场景导航时更新路由。新文档自带 seq，旧序号的普通报告被拒绝。编译未生效保留原场景及其路由、指纹。
+
 ```text
 （会话创建前，预检结果只通过 result.status 返回：needs_selection / needs_configuration / unsupported，不进入状态机）
 
@@ -921,6 +934,8 @@ stopping → failed                                     （曾失败的会话清
 默认只采集当前画面；不具备该能力时返回 `unsupported_capability`。后续若提供重放验证，应由明确的操作入口触发，并记录重放步骤和独立结果。首版不自动做截图差分；未来比较前后图时必须保持视口、场景和必要的确定性数据一致。
 
 ## 10. Client 展示与诊断
+
+面板按需通过 `pagePreview/catalog` 读取当前会话的页面候选，可按应用、标题、路由和路径搜索。置顶和最近记录只保留在当前面板。角色与数据分别选择，面板只接收名称。静态识别的 Vue 父布局可选，动态路由需要填实参。
 
 界面围绕用户任务展示：当前页面、应用、展示范围、运行策略、场景、视口、刷新、截图和停止。
 
@@ -1131,6 +1146,9 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| 展开目录并按动态路由选页 | 保留注册目标、标题、路由与文件信息，拒绝未填的参数，不降低保存的 requirements |
+| 编辑角色和只读角色跨两个数据场景切换 | 角色和数据独立保留，重算路由，断言重新取证，草稿用数据名，写回保留角色 |
+| 缺少重置钩子、角色冲突、旧文档回报或编译失败 | 重置失败不导入页面，冲突拒绝，旧回报 409，编译失败保持原指纹和路由 |
 | Vite 项目注册业务 upgrade listener，或覆盖 HMR 地址/path | 已核对 Node API 先于项目 listener 准入；仅固定同源 HMR 可 Upgrade，其他 403/blocked_request，禁用 HMR 保留禁用；真实 HMR 更新/错误恢复另测，不伪造 Node 全通道覆盖 |
 | 原 Pinia 的 viewer/editor/denied 独立初始场景，经显式 setup 绑定 | 同一原权限函数决定只读/可编辑/内容拒绝，原 Store action 产生可见状态变化；不把独立样本当成同预览完整角色重置 |
 | isolated/static 等计划选中 Node handler，仅有浏览器 Mock/CSP 证据 | mock-only 还须实际 server-process mock/block 来源，缺失/observe/none 拒绝；不导入 handler、不降低约束；未选中 handler 不虚增运行通道 |
@@ -1168,6 +1186,7 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 | 同一会话切换目标，新计划无效、已取消或旧资源清理失败 | 无效/预取消计划保留旧目标；清理失败阻止新目标，只有旧服务确实停止后才新建 |
 | shutdown 与排队的 open 同时发生 | 阻止尚未分配的新会话，收束已有会话；清理失败保留实际状态并允许 shutdown 重试 |
 | 已登记路由对应的文件缺失，或重叠绑定之一不可运行 | 不改用临时路由/其他应用掩盖失败；绑定歧义仍返回选择，文件存在不代表可执行 |
+| `/page-review` 指定共用组件的不同路由，或指定已声明的动态路由及查询串、片段 | 保留具体路由供统一预检与导航使用；缺少参数或匹配不唯一时返回定位提示 |
 | 同一选择器对象键顺序变化，或推断候选随后被选中 | 派生 ID 稳定；推断候选保留原选择器，不声称派生 ID 已登记到配置 |
 | 两个应用存在同名目标，或工具路径的基准不同 | 按固定路径规则解析；缺少应用选择时返回歧义，不猜测 |
 | 仓库配置与插件本地配置使用同一项目 ID | 显示唯一生效来源，不拼接两份场景/命令；单次覆盖可追溯 |

@@ -1,11 +1,12 @@
 /** Vite 自有预览入口（方案 §6.3、§6.5）；只生成加载真实目标的脚手架，业务文件保持原路径/内容。 */
+import { sceneFor } from '../../../shared/roles.ts'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { documentShell } from '../../../shared/html.ts'
 import { readProjectText } from '../../../shared/profile.ts'
 import { readVueBuildConfig } from '../readonly-config.ts'
 import { resolveProjectPath } from '../../../shared/config/paths.ts'
-import { localRoute } from '../../../shared/route.ts'
+import { sceneEntry } from '../../shared/scene-entry.ts'
 import type { ViteWorkerInput } from './protocol.ts'
 import type { ScenarioConfig } from '../../../shared/config/schema.ts'
 import { VITE_VIRTUAL_PREFIX, viteVirtualUrl } from './protocol.ts'
@@ -22,15 +23,6 @@ export const vueRouteRootModule = (family: '2' | '3') => family === '3'
     + 'export default { name: "DshPreviewRouteRoot", render: function () {'
     + ' return h(resolveComponent("RouterView")) } }\n'
   : 'export default { name: "DshPreviewRouteRoot", render: function (h) { return h("router-view") } }\n'
-/** 场景数据进入预览入口的两个占位键；CLI worker 共用（方案 §7.4、§6.9）。 */
-export function scenarioEntryValues(scene: ScenarioConfig | undefined):
-  Record<'__SCENARIO_JSON__' | '__PROPS_JSON__', string> {
-  const data = scene === undefined ? undefined
-    : Object.fromEntries((['identity', 'permissions', 'state', 'props', 'route', 'locale'] as const)
-      .filter(key => scene[key] !== undefined).map(key => [key, scene[key]]))
-  return { __SCENARIO_JSON__: data === undefined ? 'undefined' : jsonSource(data),
-    __PROPS_JSON__: jsonSource(scene?.props ?? {}) }
-}
 /** 按占位键重渲染入口模板；值集合必须覆盖模板里全部占位键。 */
 export const renderEntryTemplate = (template: string, values: Record<string, string>) =>
   template.replace(new RegExp(Object.keys(values).join('|'), 'g'), key => values[key]!)
@@ -45,7 +37,7 @@ export async function createViteSources(input: ViteWorkerInput): Promise<{
   moduleLangs: Map<string, string>
 }> {
   const project = input.project
-  const scene = input.plan.scenario === undefined ? undefined : project.scenarios?.[input.plan.scenario]
+  const scene = sceneFor(project, input.plan.scenario)
   const requested = input.plan.selector
   const selector = requested.kind === 'registered' ? project.targets?.find(value => value.id === requested.id)?.selector : requested
   if (selector?.kind !== 'file') throw new Error('Vite target must be a concrete module')
@@ -69,12 +61,11 @@ export async function createViteSources(input: ViteWorkerInput): Promise<{
     ? entryModuleLang(input.plan.generatedSetup.entry) : undefined
   if (setupLang !== undefined) moduleLangs.set(VITE_VIRTUAL_PREFIX + 'setup', setupLang)
   const styles = await Promise.all((project.runtime.styles ?? []).map(path => resolveProjectPath(input.appRoot, path, project.runtime.dependencyRoots)))
-  const navigation = input.plan.route ? localRoute(input.plan.route) : undefined
+  const bindings = (next?: ScenarioConfig) => sceneEntry(input.plan, !!project.roles, next)
   const values: Record<string, string> = {
     __LIFECYCLE_MODULE__: viteVirtualUrl('lifecycle'), __VUE_MAJOR__: jsonSource(family), __MOUNT_ID__: jsonSource('__dsh_preview_root'),
-    ...scenarioEntryValues(scene),
+    ...bindings(scene),
     __TARGET_JSON__: jsonSource({ projectId: input.plan.projectId, targetId: input.plan.targetId }),
-    __NAVIGATION_JSON__: navigation ? jsonSource({route: input.plan.route, href: navigation.pathname + navigation.search + navigation.hash}) : 'undefined',
     __EXPORT_NAME__: jsonSource(selector.exportName ?? 'default'), __REQUIRE_MOCK__: jsonSource(input.plan.requirements.includes('mock-only')),
     __RUNTIME_IMPORT__: 'import(' + jsonSource(viteVirtualUrl('runtime')) + ')',
     __SETUP_LOADER__: setup ? 'function () { return import(' + jsonSource(viteFsImport(setup)) + ') }'
@@ -113,6 +104,6 @@ export async function createViteSources(input: ViteWorkerInput): Promise<{
     target: relative(input.appRoot, file),
     exposedFiles: [file, ...(setup ? [setup] : []), ...styles], ...(setup ? { setup } : {}),
     // R3-2：场景更新只重算场景相关占位值，其余入口绑定（目标/setup/样式）不变。
-    rerenderEntry: updated => renderEntryTemplate(template, { ...values, ...scenarioEntryValues(updated) }),
+    rerenderEntry: updated => renderEntryTemplate(template, { ...values, ...bindings(updated) }),
   }
 }

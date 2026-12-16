@@ -20,6 +20,8 @@ export interface RunnerSnapshot {
   pageText?: PageTextObservation
   /** 当前生效的场景名（R3-2）：switchScenario 后随状态更新；Host 不得用打开时的 plan 值谎报。 */
   scenario?: string
+  scenarioRoute?: NonNullable<PreviewPlan['route']>
+  scenarioFingerprint?: string
   /** 未命中业务请求汇总（R3-1，§7.2）；场景切换/重载后清空。 */
   unmatched?: UnmatchedSnapshot
 }

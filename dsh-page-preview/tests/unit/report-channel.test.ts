@@ -9,7 +9,8 @@ import { createResponseLayer } from '../../src/runner/response-layer/server.ts'
 import { createReportChannel } from '../../src/runner/response-layer/report-channel.ts'
 import type { BrowserReport, BuildStamp } from '../../src/runner/response-layer/report-channel.ts'
 
-async function fixture(t: TestContext, onReport?: (report: BrowserReport) => void, secrets: readonly string[] = []) {
+async function fixture(t: TestContext, onReport?: (report: BrowserReport) => void, secrets: readonly string[] = [],
+  buildState?: () => BuildStamp) {
   const reports: BrowserReport[] = []
   const errors: unknown[] = []
   const nonce = 'test-secret-only-in-http'
@@ -17,7 +18,7 @@ async function fixture(t: TestContext, onReport?: (report: BrowserReport) => voi
     previewId: 'test-preview', nonce, allowedHosts: ['127.0.0.1'], csp: {},
     frameAncestors: ['http://127.0.0.1:3080'],
     bootstrapScript: await readFile(new URL('../../src/browser/bootstrap.js', import.meta.url), 'utf8'),
-    secrets,
+    secrets, ...(buildState ? { buildState } : {}),
     onReport(report) { onReport?.(report); reports.push(report) },
   })
   const server = createServer((req, res) => layer.middleware(req, res, (err) => {
@@ -197,4 +198,18 @@ test('response layer rejects foreign Host and injects before business code', asy
   const html = await response.text()
   assert.ok(html.indexOf('data-dsh-preview-bootstrap') < html.indexOf('throw Error'))
   assert.equal(html.includes('/*__DSH_PREVIEW_CONFIG__*/ null'), false)
+})
+
+test('a previous document cannot satisfy fresh assertions after a scenario switch', async t => {
+  let seq = 0
+  const f = await fixture(t, undefined, [], () => ({ build: 'same', seq }))
+  const report = { kind: 'target-mounted' }
+  const data = { previewId: 'test-preview', nonce: f.nonce, report }
+  assert.equal((await f.post(data)).status, 204)
+  seq++
+  assert.equal((await f.post({ ...data, seq: 0 })).status, 409)
+  assert.equal((await f.post(data)).status, 409)
+  assert.equal((await f.post({ ...data, seq })).status, 204)
+  assert.equal(f.reports.length, 2)
+  assert.match(await (await fetch(f.origin)).text(), /"seq":1/)
 })

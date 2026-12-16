@@ -4,6 +4,7 @@ import { PAGE_TEXT_LIMIT } from './contracts.ts'
 import type { RunnerReply, RunnerSnapshot, RunnerToHost } from './ipc.ts'
 import { isSessionState } from './state-machine.ts'
 import type { UnmatchedRequestEntry, UnmatchedSnapshot } from './unmatched.ts'
+import { previewPlanSchema } from './plan-schema.ts'
 import { startupTimingSchema } from './preview-timing.ts'
 
 export function parseRunnerMessage(value: unknown): RunnerToHost {
@@ -35,7 +36,7 @@ export function parseRunnerMessage(value: unknown): RunnerToHost {
         secrets: array(message.secrets).map(text) }
     case 'state': {
       fields(message, ['type', 'previewId', 'state', 'freshness', 'readiness'],
-        ['url', 'pageText', 'unmatched', 'scenario', 'startupTiming'])
+        ['url', 'pageText', 'unmatched', 'scenario', 'scenarioRoute', 'scenarioFingerprint', 'startupTiming'])
       if (!isSessionState(message.state)) invalid()
       const timing = message.startupTiming === undefined ? undefined : startupTimingSchema.safeParse(message.startupTiming)
       if (timing?.success === false) invalid()
@@ -47,6 +48,10 @@ export function parseRunnerMessage(value: unknown): RunnerToHost {
         ...(message.url === undefined ? {} : { url: text(message.url) }),
         ...(message.pageText === undefined ? {} : { pageText: pageText(message.pageText) }),
         ...(message.unmatched === undefined ? {} : { unmatched: unmatched(message.unmatched) }),
+        ...(message.scenarioRoute === undefined ? {} : {
+          scenarioRoute: previewPlanSchema.shape.route.unwrap().parse(message.scenarioRoute),
+        }),
+        ...(message.scenarioFingerprint === undefined ? {} : { scenarioFingerprint: id(message.scenarioFingerprint) }),
         ...(message.scenario === undefined ? {} : { scenario: id(message.scenario) }),
       }
     }
@@ -70,7 +75,7 @@ function reply(value: unknown): RunnerReply {
   if (item.previews !== undefined) result.previews = array(item.previews).map(value => {
     const snapshot = record(value)
     fields(snapshot, ['previewId', 'state', 'freshness', 'readiness'],
-      ['url', 'pageText', 'unmatched', 'scenario', 'startupTiming'])
+      ['url', 'pageText', 'unmatched', 'scenario', 'scenarioRoute', 'scenarioFingerprint', 'startupTiming'])
     const message = parseRunnerMessage({ ...snapshot, type: 'state' })
     if (message.type !== 'state') return invalid()
     const { type: _type, ...parsed } = message

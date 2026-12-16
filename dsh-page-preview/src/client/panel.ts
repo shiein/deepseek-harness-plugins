@@ -1,4 +1,6 @@
 /** 最小预览面板 body（方案 §10）：会话状态流驱动；停止按钮走与工具相同的 owner 路径。 */
+import { splitScene } from '../shared/roles.ts'
+import { PageCatalog, RoleTabs } from './catalog.ts'
 import { createElement, useEffect, useState } from 'react'
 import type { PanelController } from './view-model.ts'
 import type { PanelSnapshot } from './protocol.ts'
@@ -49,6 +51,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
   const [copiedUrl, setCopiedUrl] = useState<string | undefined>(undefined)
   const run = (key: string, task: () => Promise<string | undefined>) => {
     if (pending.has(key)) return
+    setError(undefined)
     setPending(current => new Set(current).add(key))
     void task()
       .then(message => { if (message !== undefined) setError(message) })
@@ -109,6 +112,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
       e('span', { style: { flex: 1 } }, error),
       e('button', { style: styles.dismiss, title: t('dismiss'), 'aria-label': t('dismiss'),
         onClick: () => setError(undefined) }, '×')),
+    e(PageCatalog, { key: props.sessionId, controller: props, t, run, pending: pending.has('catalog') }),
     snapshot === undefined ? e('p', null, t('loading'))
       : snapshot.previews.length === 0 ? e('p', null, t('empty'))
       : e('ul', { style: { margin: 0, padding: 0 } }, snapshot.previews.map(preview => e('li', { key: preview.previewId, style: styles.item },
@@ -119,7 +123,9 @@ export function PreviewPanel(props: PreviewPanelProps) {
           e('div', { style: styles.meta }, [preview.projectId, preview.scope, preview.strategy, readinessLabel(preview),
             preview.readiness.targetMounted.mountSignal === undefined ? undefined
               : t('mount.' + preview.readiness.targetMounted.mountSignal),
-            preview.scenario === undefined ? t('scenario.none') : `${t('scenario.active')} ${preview.scenario}`,
+            preview.scenario === undefined ? t('scenario.none') : t('scenario.active') + ' ' +
+              (preview.roles?.length ? Object.values(splitScene(preview.scenario)).filter(Boolean).join(' / ')
+                : preview.scenario),
             preview.verification === undefined ? undefined : t('verification.' + preview.verification),
           ].filter(value => value !== undefined).join(' · ')),
           preview.url === undefined ? null : e('div', { style: styles.row },
@@ -143,7 +149,11 @@ export function PreviewPanel(props: PreviewPanelProps) {
                   : reply.value.diagnostics.map(value => value.message).join('; ') || reply.value.status
               }),
             }, pending.has('refresh:' + preview.previewId) ? t('working') : t('refresh')) : null,
-            preview.availableScenarios?.length && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
+            preview.roles?.length && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
+              ? e(RoleTabs, { preview, refresh: props.refresh, t, run,
+                  pending: pending.has('refresh:' + preview.previewId) || preview.state === 'updating' }) : null,
+            !preview.roles?.length && preview.availableScenarios?.length
+              && ['reachable', 'ready', 'degraded', 'updating'].includes(preview.state)
               ? e('select', {
                   style: styles.select,
                   value: preview.scenario ?? '',

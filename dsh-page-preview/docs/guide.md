@@ -24,7 +24,8 @@
 
 支持 DSH 命令服务的版本可以直接输入 `/page-review 预览应用中心界面`、`/page-review /apps`、
 `/page-review /dashboard`、`/page-review web/src/views/apps/index.vue` 或 `/page-review web:app-center`。
-标题与路由匹配支持 Vue 静态路由表与顶部视图注释，React Router 应用支持静态路由 path（如 `/dashboard`）；多个匹配须指定路径。
+Vue 页面标题可匹配路由表或视图顶部注释。Vue 和 React Router 的本地路由按声明匹配，支持具体参数、查询串和片段，例如 `/orders/42?view=open#detail`。
+使用路由预览会应用导航上下文。隔离预览需要相应的 `setup.navigate`，缺少绑定时会提示配置。多个匹配须明确指定项目或文件。
 `项目ID:文件` 使用应用内相对路径；
 直接传文件使用工作区相对路径。`--scenario <场景 ID>`（或 `--scenario=<场景 ID>`）与 `--verify`
 可写在命令任意位置；结果会注明当前 Mock 场景，未传时依次回落到目标 `defaultScenario`
@@ -68,6 +69,53 @@
 - 项目自带 Mock 按只读边界识别并报告 `project_mock_detected`：Vite 预览中位于 `mockPath` 内且可只读求值的 `vite-plugin-mock` 会在 `temporaryRoot` 副本上服务 `businessPaths` 之外的路径，检出 `msw` 时放行其 Service Worker 注册，其余情况不主动执行项目 Mock 代码。
 - 配置了 `runtime.setup` 时自动重放关闭；若 setup 可能漏掉入口样式导入，会给出非阻断的
   `setup_missing_styles` 诊断（hint：移除 setup 走自动重放，或在 setup 中补导入）。
+
+### 离线目录与权限 Tab
+
+展开「页面目录」，搜索页面标题、文件或路由。选中候选，可按组件或路由打开。静态识别到 Vue 父布局时可勾选对应范围。将 `/orders/:id` 填成 `/orders/42` 后再打开。星标和最近记录只保留在当前面板。目录最多列出每个应用的 2000 个候选，含未注册的组件。动态拼装的路由可能需要手工指定文件。
+
+目录使用自有前端预览服务，保留项目约束并要求 `mock-only`。无需业务后端、数据库或真实登录。已有项目若强制启动登录或从后端加载导航，需要给预览提供独立的 setup 和对应 Mock。项目代码仍走原有执行审批。
+
+在 `page-preview.config.json` 的项目对象中合并以下字段，保留原有 runtime 配置。
+
+```json
+{
+  "runtime": { "setup": "preview/setup.js" },
+  "roles": {
+    "viewer": { "identity": { "id": "sample-v" }, "permissions": [] },
+    "editor": { "identity": { "id": "sample-e" }, "permissions": ["order.edit"] }
+  },
+  "defaultScenario": "@role:viewer:normal",
+  "scenarios": {
+    "normal": {
+      "businessPaths": ["/api/**"],
+      "http": [{ "method": "GET", "path": "/api/orders", "response": { "status": 200, "body": [{ "id": 42 }] } }]
+    },
+    "empty": {
+      "businessPaths": ["/api/**"],
+      "http": [{ "method": "GET", "path": "/api/orders", "response": { "status": 200, "body": [] } }]
+    }
+  }
+}
+```
+
+以下示例假设页面从预览专用 sessionStorage 键读取权限。实际项目需在 applyScenario 中接入自身的 Store 或 Provider。setup 模块顶层不要导入会立即读取登录状态的业务入口。需要路由导航时再实现 setup.navigate，返回实际到达的路径。
+
+```js
+export default {
+  resetRole() {
+    sessionStorage.removeItem('preview.orders.identity')
+  },
+  applyScenario({ scenario }) {
+    const { identity, permissions = [] } = scenario
+    sessionStorage.setItem('preview.orders.identity', JSON.stringify({ identity, permissions }))
+  }
+}
+```
+
+选「editor」保留数据，选「empty」保留角色。切换会重载页面，未保存的交互状态会丢失。只允许重置预览专有数据，禁止清空用户存储。缺钩子或重置失败会阻止目标导入。前端权限模拟不能证明后端授权有效。
+
+工具传 `scenario: "@role:editor:empty"` 可直接打开上述组合。将草稿写回时传 `scenario: "empty"`，`applyTo` 会保留当前角色。恢复旧配置时移除 roles 和组合默认值，恢复先前的 setup 和数据配置，停止并重开预览。
 
 ## 5. 真实项目接入
 

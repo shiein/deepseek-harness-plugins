@@ -1,4 +1,5 @@
 /** 自有 worker 宿主运行时（方案 §6.5、§6.9、§9.2）：Vue/React 各宿主共用的所有权、就绪编排与清理；项目代码仅在托管子进程执行。 */
+import { sceneFor } from '../shared/roles.ts'
 import { mkdtemp, realpath, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -352,7 +353,7 @@ export async function startWorkerHost<Out extends { type: string }>(
           if (message.type === 'booted') boot.resolve(); else ready.resolve(message)
         } else if (message.type === 'verify-handlers') {
           const unexpected = message.pid !== worker.pid || started || handlerVerificationRequested
-            || plan.scenario === undefined || !ctx.config.project.scenarios?.[plan.scenario]?.handlers
+            || plan.scenario === undefined || !sceneFor(ctx.config.project, plan.scenario)?.handlers
           if (unexpected) throw new Error('Unexpected handler verification request')
           handlerVerificationRequested = true
           void (async () => {

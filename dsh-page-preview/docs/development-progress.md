@@ -4,6 +4,7 @@
 
 **写法约定：**每项只写一行状态加证据链接。详细的完成说明写进提交信息或 `docs/progress-log.md`，不要再在本文件里写长段落。
 
+- 2026-12-15 页面目录、权限 Tab、数据场景与路由同步已实现，见[指南](guide.md#离线目录与权限-tab)和[场景回归](../tests/unit/toolchain-scenario.test.mjs)，[原生宿主及其他框架的角色验收仍待补充](limitations.md)。
 - **当前轮计划：[`r6-plan.md`](r6-plan.md)（R6，2026-11-04，已完成 r6-cp0～r6-cp3；R6-5 合成数据待 Aesc 决策未做）**；上一轮 [`r5-plan.md`](r5-plan.md)
 - 2026-11-04 修复：生成 setup `.js→.ts` 解析（f21777c；Vue/React 各一条 headless Chrome E2E，`npm test` 515+96/0）
 - 最新 review：[`review-2026-11-02.md`](review-2026-11-02.md)（第二轮）；上一轮见 [`review-2026-11-01.md`](review-2026-11-01.md)

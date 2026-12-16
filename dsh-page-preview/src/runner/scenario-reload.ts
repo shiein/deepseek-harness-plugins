@@ -21,6 +21,8 @@
  * 能力声明：scenarioReset 只能写 unknown（附原因），样本验证后（T 阶段）才可改为 supported。
  */
 
+import { localRoute } from '../shared/route.ts'
+import { sceneFor } from '../shared/roles.ts'
 import type { PreviewPlan } from '../shared/contracts.ts'
 import type { ScenarioConfig } from '../shared/config/schema.ts'
 import type { ScenarioUpdate } from '../shared/scenario-update.ts'
@@ -44,6 +46,7 @@ export interface ScenarioReloadInput {
   approval?: { fingerprint: string }
   /** 本预览启动时实际加载的项目 handler 声明路径；缺省表示启动时无 handler 绑定。 */
   initialHandlers?: string
+  initialRoleMode?: boolean
 }
 
 /**
@@ -55,6 +58,9 @@ export async function prepareScenarioUpdate(input: ScenarioReloadInput): Promise
     .find(value => value.config.project.id === input.plan.projectId)
   if (!selected) throw problem(DiagnosticCode.configInvalid, 'Configured project disappeared before scenario update')
   const { config } = selected
+  if (!!config.project.roles !== !!input.initialRoleMode) {
+    throw problem(DiagnosticCode.configChangedNeedsApproval, 'Role binding changed; reopen the preview')
+  }
   const appRoot = await resolveProjectPath(input.workspaceRoot, config.project.root)
   // 执行项不变：与 start 同一指纹算法；handlers/setup/command/env/构建配置/generatedSetup 任一变化即拒绝。
   const items = await collectExecutionItems(appRoot, config.project)
@@ -71,10 +77,23 @@ export async function prepareScenarioUpdate(input: ScenarioReloadInput): Promise
     throw problem(DiagnosticCode.configInvalid,
       'This preview has no scenario to reload; open with a scenario or pass one explicitly')
   }
-  const scene = config.project.scenarios?.[name]
+  const scene = sceneFor(config.project, name)
   if (!scene) {
     throw problem(DiagnosticCode.configInvalid,
       'Requested scenario is not configured; open a new preview with an existing scenario name')
+  }
+  const contextual = scene.identity !== undefined || scene.permissions !== undefined
+    || scene.state !== undefined || scene.locale !== undefined
+  if (input.plan.strategy === 'isolated' && contextual && (!config.project.runtime.setup || generatedHash)) {
+    throw problem(DiagnosticCode.unsupportedCapability, 'Role and state updates require an explicit setup binding')
+  }
+  if (input.plan.scenarioRoute && scene.route) {
+    if (!config.project.runtime.setup) {
+      throw problem(DiagnosticCode.unsupportedCapability, 'Reopen with a setup.navigate binding for this route')
+    }
+    try { localRoute(scene.route) } catch {
+      throw problem(DiagnosticCode.configInvalid, 'Scenario navigation requires a concrete local route')
+    }
   }
   // 已加载 handler 绑定不得换模块：以启动时实际加载的声明路径为不变量——
   // 目标场景的 handlers 必须与它一致（含"配置删掉了 handlers"这种指纹检查覆盖不到的情形）。

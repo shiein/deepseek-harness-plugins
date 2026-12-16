@@ -8,7 +8,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { default as CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { resolveTarget } from '../../src/core/target/resolve.ts'
 import { registerPageReviewCommand, resolvePageReviewTarget } from '../../src/host/page-review.ts'
+import { loadWorkspaceProjects } from '../../src/shared/config/projects.ts'
 import { installApproval } from '../support/execute-tool.ts'
 
 async function setup(t) {
@@ -27,7 +29,12 @@ async function setup(t) {
   await put('web/package.json', JSON.stringify({ dependencies: { vue: '3.4.27', 'vue-router': '4.5.0' } }))
   await put('web/src/main.ts', `import './router.ts'`)
   await put('web/src/router.ts', `import { createRouter } from 'vue-router'
-    createRouter({ routes: [{ path: '/apps', meta: { title: '应用中心' }, component: () => import('/@/Apps.vue') }] })`)
+    createRouter({ routes: [
+      { path: '/apps', component: () => import('./Apps.vue') },
+      { path: '/archive', component: () => import('./Apps.vue') },
+      { path: '/apps/:id', component: () => import('./Apps.vue') },
+      { path: '/title-only', meta: { title: '应用中心' }, component: () => import('/@/Apps.vue') },
+    ] })`)
   await put('web/tsconfig.json', JSON.stringify({ compilerOptions: {
     paths: { '/@/Apps.vue': true, '/@/*': ['src/*'] },
   } }))
@@ -39,7 +46,8 @@ test('review resolves Vue route titles and declared paths, IDs, and explicit fil
   const { root } = await setup(t)
   const target = { projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' } }
   assert.deepEqual(await resolvePageReviewTarget('预览应用中心界面', root), target)
-  assert.deepEqual(await resolvePageReviewTarget('/apps', root), target)
+  const route = { projectId: 'web', target: { kind: 'route', path: '/apps' } }
+  assert.deepEqual(await resolvePageReviewTarget('/apps', root), route)
   assert.deepEqual(await resolvePageReviewTarget('web:app-center', root), {
     projectId: 'web', target: { kind: 'registered', id: 'app-center' },
   })
@@ -54,7 +62,7 @@ test('review resolves Vue route titles and declared paths, IDs, and explicit fil
     })
   }
   assert.deepEqual(await resolvePageReviewTarget('--verify --scenario=ops /apps', root), {
-    ...target, scenario: 'ops', waitFor: 'assertions',
+    ...route, scenario: 'ops', waitFor: 'assertions',
   })
   assert.match(await resolvePageReviewTarget('/apps --scenario', root), /缺少 --scenario/)
   assert.match(await resolvePageReviewTarget('--scenario= /apps', root), /缺少 --scenario/)
@@ -62,6 +70,21 @@ test('review resolves Vue route titles and declared paths, IDs, and explicit fil
     target: { kind: 'file', path: 'web/src/Apps.vue' },
   })
   assert.match(await resolvePageReviewTarget('任意未知页面', root), /找不到可静态定位/)
+})
+
+test('review keeps shared-component paths, concrete params, query and fragment through target resolution', async t => {
+  const { root } = await setup(t)
+  const projects = (await loadWorkspaceProjects(root)).map(entry => entry.config)
+  const paths = ['/apps', '/archive', '/apps/42?tab=access#details']
+  for (const path of paths) {
+    const command = await resolvePageReviewTarget(`web:${path}`, root)
+    assert.deepEqual(command, { projectId: 'web', target: { kind: 'route', path } })
+    const result = await resolveTarget(command.target, projects, root, command.projectId)
+    assert.equal(result.kind, 'resolved')
+    assert.deepEqual(result.target.selector, { kind: 'route', path })
+  }
+  assert.match(await resolvePageReviewTarget('/apps/:id', root), /具体参数/)
+  assert.match(await resolvePageReviewTarget('/apps/missing/route', root), /找不到可静态定位/)
 })
 
 test('review resolves React router routes and skips missing scenario value cleanly', async t => {
@@ -80,7 +103,7 @@ export const router = createBrowserRouter([{ path: '/dashboard', element: <Dashb
   await put('src/pages/Dashboard.tsx', 'export default function Dashboard() { return <main /> }')
   const resolved = await resolvePageReviewTarget('/dashboard --verify', root)
   assert.equal(resolved.waitFor, 'assertions')
-  assert.deepEqual(resolved.target, { kind: 'file', path: 'src/pages/Dashboard.tsx' })
+  assert.deepEqual(resolved.target, { kind: 'route', path: '/dashboard' })
 })
 
 test('review matches a dynamic Vue page by its unique view header and preserves the scenario', async t => {
@@ -202,4 +225,16 @@ test('native review aborts cleanly while waiting in queue without invoking open'
   }, async () => ({ kind: 'enter', messages: [queued] }))
   assert.deepEqual(decision, { kind: 'enter', messages: [] })
   assert.equal(openCalled, false)
+})
+
+test('directory preserves registered IDs, route titles and dynamic parameters', async t => {
+  const { root, put } = await setup(t)
+  const { pageCatalog } = await import('../../src/host/page-review.ts')
+  await put('web/src/views/Hidden.vue', '<!-- 隐藏页面 -->\n<template>hidden</template>')
+  const { apps } = await pageCatalog(root)
+  const { pages } = apps.find(app => app.id === 'web')
+  assert.ok(pages.some(page => page.registered === 'app-center'))
+  assert.ok(pages.some(page => page.route === '/apps/:id'))
+  assert.ok(pages.some(page => page.title === '应用中心'))
+  assert.ok(pages.some(page => page.title === '隐藏页面'))
 })

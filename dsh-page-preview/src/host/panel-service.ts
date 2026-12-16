@@ -9,6 +9,7 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  Catalog, PanelSuggestionOpen,
   PanelOpenReply,
   PanelRefreshReply,
   PanelRefreshRequest,
@@ -46,6 +47,10 @@ export class PanelService extends TypertRemoteService {
     } finally { release() }
   }
 
+  async catalog(sessionId: string): Promise<Catalog> {
+    return this.registry.catalog(await this.caller(sessionId))
+  }
+
   /** 面板停止：复用同一 owner 核对；异属会话只能得到 not_found，看不到对方预览。 */
   async stop(sessionId: string, previewId: string): Promise<PanelStopReply> {
     return this.registry.stopForOwner(await this.caller(sessionId), previewId)
@@ -61,7 +66,7 @@ export class PanelService extends TypertRemoteService {
    * 再交给共享打开路径。cancellation signal 由 transport 注入（协议声明参数不进 wire），
    * 面板侧取消会终止审批等待与启动；活动 Agent 如实传入以保留审批 scope 语义。
    */
-  async open(sessionId: string, request: { projectId: string, target: string },
+  async open(sessionId: string, request: PanelSuggestionOpen,
     signal?: AbortSignal): Promise<PanelOpenReply> {
     const session: Session | undefined = this.sessions.get(SessionId(sessionId))
     if (!session) throw new Error('Preview panel requires a known session with an explicit workspace directory')

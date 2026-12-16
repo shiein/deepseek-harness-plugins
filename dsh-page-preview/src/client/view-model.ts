@@ -1,6 +1,7 @@
 /** 面板纯逻辑（方案 §10）：Remote 绑定、行投影与可停止判定；不依赖 React，可独立单测。 */
 import type { RemoteResult, RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol'
 import type {
+  Catalog,
   PanelOpenReply,
   PanelPreview,
   PanelRefreshReply,
@@ -11,6 +12,7 @@ import type {
 } from './protocol.ts'
 
 export interface PanelRemote {
+  catalog(sessionId: string): Promise<RemoteResult<Catalog>>
   follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
   stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
   open(sessionId: string, request: PanelSuggestionOpen): Promise<RemoteResult<PanelOpenReply>>
@@ -20,6 +22,7 @@ export interface PanelRemote {
 /** slots inject 返回给 body 的实例：所有 Remote 调用在此绑定面板所在会话。 */
 export interface PanelController {
   readonly sessionId: string
+  readonly catalog: () => Promise<RemoteResult<Catalog>>
   readonly follow: (signal: AbortSignal) => RemoteStreamHandle<PanelSnapshot, never>
   readonly stop: (previewId: string) => Promise<RemoteResult<PanelStopReply>>
   /** R5-6：建议候选一键打开；点击即授权意图，执行指纹审批仍在 Host 走官方接缝。 */
@@ -34,6 +37,7 @@ export function createPanelController(remote: PanelRemote, sessionId: string,
 ): PanelController {
   return {
     sessionId,
+    catalog: () => remote.catalog(sessionId),
     follow: signal => remote.follow(sessionId, signal),
     stop: previewId => remote.stop(sessionId, previewId),
     open: request => remote.open(sessionId, request),

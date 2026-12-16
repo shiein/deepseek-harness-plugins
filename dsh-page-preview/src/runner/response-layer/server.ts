@@ -34,6 +34,7 @@ export interface ResponseLayerOptions {
   frameAncestors: string[]
   /** bootstrap 脚本内容（src/browser/bootstrap.js 构建产物）。 */
   bootstrapScript: string
+  roleMode?: boolean
   /** 提供时按每次文档响应注入 self.__DSH_BUILD__ 构建印章；bootstrap 在 document-loaded 中回传，供 freshness 版本核对（P1-6）。 */
   buildVersion?: () => string
   /** 提供时开放同源构建长轮询 /__dsh_preview/build（R2-P0-2）；bootstrap 用它在编译成功后自动重载文档。 */
@@ -78,9 +79,11 @@ export function createResponseLayer(options: ResponseLayerOptions): ResponseLaye
   const marker = '/*__DSH_PREVIEW_CONFIG__*/ null'
   if (!options.bootstrapScript.includes(marker)) throw new Error('Bootstrap config marker is missing')
   if (options.assertions?.length && (!Number.isSafeInteger(options.targetDeadlineMs) || options.targetDeadlineMs! < 1 || options.targetDeadlineMs! > 2147483647)) throw new Error('Target assertions require a bounded deadline')
-  const script = options.bootstrapScript.replace(marker, () => JSON.stringify({
+  const script = () => options.bootstrapScript.replace(marker, () => JSON.stringify({
     previewId: options.previewId,
     nonce: options.nonce,
+    seq: options.buildState?.().seq,
+    roleMode: options.roleMode,
     pageTextLimit: PAGE_TEXT_LIMIT,
     ...(options.serviceWorker === 'allow' ? { serviceWorker: true } : {}),
     ...(options.assertions?.length ? { assertions: options.assertions, targetDeadlineMs: options.targetDeadlineMs } : {}),
@@ -104,7 +107,7 @@ export function createResponseLayer(options: ResponseLayerOptions): ResponseLaye
     // __DSH_BUILD_POLL__ 只在提供构建长轮询（CLI 整页重载路径）时注入；Vite 走 HMR，不轮询不存在的端点。
     transformDocument: (html) => injectBootstrap(html, (options.buildVersion === undefined ? ''
       : 'window.__DSH_BUILD__=' + JSON.stringify(options.buildVersion()) + ';')
-      + (options.buildState === undefined ? '' : 'window.__DSH_BUILD_POLL__=true;') + script),
+      + (options.buildState === undefined ? '' : 'window.__DSH_BUILD_POLL__=true;') + script()),
     documentHeaders: () => ({
       'Content-Security-Policy': policy,
       'Cache-Control': 'no-store',

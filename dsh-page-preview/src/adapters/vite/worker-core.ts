@@ -4,6 +4,7 @@
  * 工具链核对、无配置文件时的编译插件加载、虚拟模块裸说明符规则、optimizeDeps 自有 include、
  * 自有资源端点准入；协议 schema 与固定路径分别来自 worker-protocol.ts 与 paths.ts。
  */
+import { sceneFor } from '../../shared/roles.ts'
 import { randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
 import type { IncomingMessage } from 'node:http'
@@ -109,6 +110,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
   let hmrEnabled = false
   // R5-1g：声明的 ws 通道按当前场景准入；start 后由 swappable 供给，未声明的 websocket
   // Upgrade 在 gate 拒绝（Node ≥24.9）或由下方 upgrade 监听销毁，两条路径都出 blocked 诊断。
+  let swappable: SwappableScenario | undefined
   let wsMatch: ((request: IncomingMessage) => WsFixture | undefined) | undefined
   let blockedUpgrade: ((request: IncomingMessage) => void) | undefined
   // F8：已准入 fixture 连接上的超大帧（>1 MiB）按 1009 关闭并经 httpDiagnostic 上报。
@@ -126,6 +128,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
     if (request.headers['sec-websocket-protocol'] === 'vite-hmr') return
     const fixture = wsMatch?.(request)
     if (fixture !== undefined) {
+      swappable?.trackSocket(socket as Socket)
       serveWsFixture(fixture, request, socket as Socket, () => wsProtocolError?.(request))
       return
     }
@@ -202,7 +205,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       input = parseViteWorkerInput(raw, hooks.adapterId)
       if (await resolveProjectPath(input.workspaceRoot, input.project.root) !== await realpath(input.appRoot))
         throw new Error('Worker application binding changed')
-      const scene = input.plan.scenario === undefined ? undefined : input.project.scenarios?.[input.plan.scenario]
+      const scene = sceneFor(input.project, input.plan.scenario)
       if (input.plan.scenario !== undefined && !scene) throw new Error('Requested scenario was not configured')
       const metadata = await resolveInstalledPackage(input.appRoot, input.workspaceRoot, 'vite')
       if (!metadata || metadata.version !== input.plan.toolchain.vite || !await hooks.verifyToolchain(input)) {
@@ -262,6 +265,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           return servedBuild
         },
         // R3-2：与 CLI 同一整页重载通道；seq 只在场景更新时递增。
+        roleMode: !!input.project.roles,
         buildState: () => ({ build: docBuild, seq: reloadSeq }),
         subscribeBuild,
         ...(input.plan.readiness.assertions?.length
@@ -433,7 +437,6 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         return await browserFile(url.pathname) !== undefined
       }
       let accepting = false
-      let swappable: SwappableScenario | undefined
       const httpDiagnostic = (
         code: Extract<ViteWorkerOutput, { type: 'http-diagnostic' }>['code'],
         request?: { method: string | undefined; url: string; queryKeys?: string[] },
@@ -522,6 +525,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       // R3-2：可替换 Mock——无当前场景时 middleware 直接落到调用方未命中分支；handlers 绑定已按批准固定。
       swappable = createSwappableScenario({
         previewOrigin: origin, appRoot: root,
+        ...(input.project.roles ? { documentSeq: () => reloadSeq } : {}),
         ...(input.project.runtime.dependencyRoots === undefined
           ? {} : { dependencyRoots: input.project.runtime.dependencyRoots }),
         handlers,
@@ -564,10 +568,10 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         if (typeof viteServer.moduleGraph.invalidateAll !== 'function') {
           throw new Error('Installed Vite lacks module graph invalidation; the updated entry cannot be served')
         }
-        sources.modules.set(VITE_VIRTUAL_PREFIX + 'entry', entry)
+        // 失效与换绑同步执行，前两步失败时旧入口与旧 Mock 仍配套。
         viteServer.moduleGraph.invalidateAll()
-        // 换绑放最后：此前的异常不会动服务中场景，失败后旧 Mock/Store 仍一致服务。
         swappable.replace(update.name, update.scenario)
+        sources.modules.set(VITE_VIRTUAL_PREFIX + 'entry', entry)
         reloadSeq += 1
         notifyBuild()
         await send({ type: 'scenario-ack', stale: expectBuild === undefined })

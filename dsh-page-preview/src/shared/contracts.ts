@@ -177,6 +177,8 @@ export interface PreviewPlan {
   scope: Scope
   strategy: Strategy
   /** 导航上下文；文件/组件目标也可拥有路由，不把模块位置替换成 URL。 */
+  /** true 表示文件目标的导航随场景重算。 */
+  scenarioRoute?: boolean
   route?: { path: string; params?: Record<string, string>; query?: Record<string, string> }
   /** 路由目标请求父布局时：挂载 router-view 宿主、导航到具体路由，渲染静态父链（R5-4）。 */
   layout?: boolean

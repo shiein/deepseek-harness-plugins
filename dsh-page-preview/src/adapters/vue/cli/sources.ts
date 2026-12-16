@@ -1,9 +1,10 @@
 /** Vue CLI 自有预览入口/包装配置生成（方案 §6.9）；全部产物写入插件临时目录，业务文件保持原路径/内容。 */
+import { sceneFor } from '../../../shared/roles.ts'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
 import { resolveProjectPath } from '../../../shared/config/paths.ts'
-import { localRoute } from '../../../shared/route.ts'
-import { jsonSource, renderEntryTemplate, scenarioEntryValues, vueRouteRootModule } from '../vite/sources.ts'
+import { sceneEntry } from '../../shared/scene-entry.ts'
+import { jsonSource, renderEntryTemplate, vueRouteRootModule } from '../vite/sources.ts'
 import { verifiedGeneratedSetup } from '../generated-setup.ts'
 import { documentShell } from '../../../shared/html.ts'
 import { readProjectText } from '../../../shared/profile.ts'
@@ -27,7 +28,7 @@ export interface CliSources {
 export async function createCliSources(input: CliWorkerInput, originalConfig: string | undefined, hookModule: string): Promise<CliSources> {
   const project = input.project
   const root = input.temporaryRoot
-  const scene = input.plan.scenario === undefined ? undefined : project.scenarios?.[input.plan.scenario]
+  const scene = sceneFor(project, input.plan.scenario)
   const requested = input.plan.selector
   const selector = requested.kind === 'registered' ? project.targets?.find(value => value.id === requested.id)?.selector : requested
   if (selector?.kind !== 'file') throw new Error('Vue CLI target must be a concrete module')
@@ -42,7 +43,6 @@ export async function createCliSources(input: CliWorkerInput, originalConfig: st
   await writeFile(lifecycle, await readFile(asset('vue/lifecycle.js'), 'utf8'), { mode: 0o600 })
   await writeFile(runtime, await readFile(asset(family === '3' ? 'vue/mount-vue3.js' : 'vue/mount-vue2.js'), 'utf8'), { mode: 0o600 })
   const styles = await Promise.all((project.runtime.styles ?? []).map(path => resolveProjectPath(input.appRoot, path, project.runtime.dependencyRoots)))
-  const navigation = input.plan.route ? localRoute(input.plan.route) : undefined
   const specifier = (target: string) => jsonSource(target.replace(/\\/g, '/'))
   // 自动生成的 setup（§0.3 第 10 条）：重新生成并核对摘要后写入本预览临时目录（已登记账本），不写入项目。
   const generated = !setup && input.plan.generatedSetup
@@ -52,13 +52,13 @@ export async function createCliSources(input: CliWorkerInput, originalConfig: st
   // R5-4：父布局渲染——挂载 router-view 宿主而非叶子组件；宿主模块写进临时目录（账本登记）。
   const routeRoot = input.plan.layout === true ? join(root, 'dsh-route-root.js') : undefined
   if (routeRoot !== undefined) await writeFile(routeRoot, vueRouteRootModule(family), { mode: 0o600 })
+  const bindings = (next?: ScenarioConfig) => sceneEntry(input.plan, !!project.roles, next)
   const values: Record<string, string> = {
     __LIFECYCLE_MODULE__: './dsh-lifecycle.js', __VUE_MAJOR__: jsonSource(family), __MOUNT_ID__: jsonSource('__dsh_preview_root'),
     // webpack 无 import.meta.hot（webpack4 甚至无法解析 import.meta）；HMR 已关，Vite 专属钩子置空。
     __VITE_HOT_HOOK__: '',
-    ...scenarioEntryValues(scene),
+    ...bindings(scene),
     __TARGET_JSON__: jsonSource({ projectId: input.plan.projectId, targetId: input.plan.targetId }),
-    __NAVIGATION_JSON__: navigation ? jsonSource({ route: input.plan.route, href: navigation.pathname + navigation.search + navigation.hash }) : 'undefined',
     __EXPORT_NAME__: jsonSource(selector.exportName ?? 'default'), __REQUIRE_MOCK__: jsonSource(input.plan.requirements.includes('mock-only')),
     __RUNTIME_IMPORT__: 'import(' + jsonSource('./dsh-runtime.js') + ')',
     __SETUP_LOADER__: setup ? 'function () { return import(' + specifier(setup) + ') }'
@@ -97,6 +97,6 @@ export async function createCliSources(input: CliWorkerInput, originalConfig: st
     target: relative(input.appRoot, file),
     exposedFiles: [file, ...(setup ? [setup] : []), ...styles], ...(setup ? { setup } : {}),
     // R3-2：场景更新只重算场景相关占位值，其余入口绑定（目标/setup/样式）不变。
-    rerenderEntry: updated => renderEntryTemplate(template, { ...values, ...scenarioEntryValues(updated) }),
+    rerenderEntry: updated => renderEntryTemplate(template, { ...values, ...bindings(updated) }),
   }
 }

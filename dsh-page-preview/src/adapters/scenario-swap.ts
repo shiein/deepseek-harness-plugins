@@ -13,6 +13,8 @@
  * 组件中立：不出现任何 UI 组件库分支（AGENTS.md §5 第 8 条）。
  */
 
+import type { ServerResponse } from 'node:http'
+import type { Socket } from 'node:net'
 import type { ScenarioConfig, WsFixture } from '../shared/config/schema.ts'
 import type { Diagnostic } from '../shared/contracts.ts'
 import type { Middleware } from '../runner/response-layer/server.ts'
@@ -23,6 +25,7 @@ import type { ProjectHandler } from '../scenario/handlers.ts'
 
 export interface SwappableScenarioOptions {
   previewOrigin: string
+  documentSeq?: () => number
   appRoot: string
   dependencyRoots?: readonly string[]
   /** 已在执行复核后由 Runner 加载的项目 handler；replace 中不重新加载。 */
@@ -35,6 +38,7 @@ export interface SwappableScenarioOptions {
 
 export interface SwappableScenario {
   /** 当前场景名；无当前场景时缺失。 */
+  trackSocket(socket: Socket): void
   readonly current: string | undefined
   /** 固定引用的中间件入口；内部转发到当前 Mock。 */
   readonly middleware: Middleware
@@ -45,12 +49,20 @@ export interface SwappableScenario {
 }
 
 export function createSwappableScenario(options: SwappableScenarioOptions): SwappableScenario {
+  const active = new Set<ServerResponse | Socket>()
+  const track = (stream: ServerResponse | Socket) => {
+    active.add(stream)
+    const remove = () => { active.delete(stream) }
+    stream.once('close', remove)
+    return remove
+  }
+  let generation = 0
   let current: string | undefined
   let mock: Middleware | undefined
   let ws: readonly WsFixture[] = []
   // 已加载 handler 模块的绑定路径；替换只允许同一绑定（不同绑定意味着要执行另一个项目模块）。
   const handlersPath = options.initial?.scenario.handlers
-  const build = (name: string, scenario: ScenarioConfig) => createMockMiddleware({
+  const build = (name: string, scenario: ScenarioConfig, epoch: number) => createMockMiddleware({
     previewOrigin: options.previewOrigin,
     businessPaths: scenario.businessPaths ?? [],
     fixtures: scenario.http ?? [],
@@ -59,28 +71,46 @@ export function createSwappableScenario(options: SwappableScenarioOptions): Swap
     handlers: options.handlers,
     store: new ScenarioStore(name),
     readBodyFile: file => readScenarioBodyFile(options.appRoot, file, options.dependencyRoots),
-    onUnmatched: options.onUnmatched,
-    onDiagnostic: options.onDiagnostic,
+    onUnmatched: request => { if (generation === epoch) options.onUnmatched(request) },
+    onDiagnostic: item => { if (generation === epoch) options.onDiagnostic(item) },
   })
   if (options.initial) {
-    mock = build(options.initial.name, options.initial.scenario)
+    mock = build(options.initial.name, options.initial.scenario, generation)
     ws = options.initial.scenario.ws ?? []
     current = options.initial.name
   }
   return {
     get current() { return current },
     get wsFixtures() { return () => ws },
+    trackSocket: track,
     middleware(req, res, next) {
+      const seq = req.headers['x-dsh-preview-seq']
+      if (options.documentSeq && seq !== undefined) {
+        delete req.headers['x-dsh-preview-seq']
+        if (seq !== String(options.documentSeq())) {
+          res.writeHead(409, { 'Cache-Control': 'no-store' })
+          res.end()
+          return
+        }
+      }
       // 无当前场景时交给调用方的未命中分支，与启动时未创建 Mock 的原行为一致。
       if (mock === undefined) { next(); return }
-      mock(req, res, next)
+      const release = track(res)
+      const epoch = generation
+      mock(req, res, error => {
+        release()
+        if (epoch === generation) next(error)
+      })
     },
     replace(name, scenario) {
       if (scenario.handlers !== handlersPath) {
         throw new Error('Scenario switch would change the loaded project handler module')
       }
-      const next = build(name, scenario)
+      const next = build(name, scenario, generation + 1)
       // 先构建成功再换引用：新场景无效时旧 Mock 仍在服务，不半切。
+      generation++
+      for (const stream of active) stream.destroy()
+      active.clear()
       mock = next
       ws = scenario.ws ?? []
       current = name

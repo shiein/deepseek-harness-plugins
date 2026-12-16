@@ -17,13 +17,18 @@ test('cleanup failure is not stopped', () => {
 })
 
 test('compile error during update keeps previous state and marks stale', () => {
-  const session = new RunnerSession('p1', {} as PreviewPlan)
+  const session = new RunnerSession('p1', {
+    scenario: 'one', scenarioRoute: true, route: { path: '/one' },
+    fingerprints: { config: 'test', scenario: 'previous' },
+  } as PreviewPlan)
   session.transition('starting')
   session.transition('reachable')
   session.transition('ready')
   session.freshness = 'current'
   session.transition('updating')
   session.applyUpdateResult({ kind: 'compile-error', diagnostics: [] })
+  assert.equal(session.snapshot().scenarioFingerprint, 'previous')
+  assert.deepEqual(session.snapshot().scenarioRoute, { path: '/one' })
   assert.equal(session.state, 'ready')
   assert.equal(session.freshness, 'stale')
   assert.equal(session.diagnostics[0]?.code, 'compile_error')

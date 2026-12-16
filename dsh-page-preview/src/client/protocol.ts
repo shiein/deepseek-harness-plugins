@@ -22,6 +22,23 @@ export const evidenceSchema = z.strictObject({
   mountSignal: z.enum(['observed', 'failed']).exactOptional(),
   at: z.string().max(64).exactOptional(),
 })
+const roleFields = {
+  roles: z.array(z.string().min(1).max(64)).max(32).exactOptional(),
+  dataScenes: z.array(z.string().min(1).max(175)).exactOptional(),
+}
+export const catalogSchema = z.strictObject({
+  limited: z.boolean(),
+  apps: z.array(z.strictObject({
+    id: z.string(), root: z.string(), ...roleFields,
+    pages: z.array(z.strictObject({
+      title: z.string(), file: z.string(), route: z.string().exactOptional(), registered: z.string().exactOptional(),
+      layout: z.boolean().exactOptional(),
+    })).max(2000),
+  })),
+})
+export type Catalog = z.infer<typeof catalogSchema>
+export type CatalogPage = Catalog['apps'][number]['pages'][number]
+
 export const panelPreviewSchema = z.strictObject({
   previewId: z.string().min(1).max(128),
   projectId: z.string().min(1).max(512),
@@ -42,6 +59,7 @@ export const panelPreviewSchema = z.strictObject({
   /** R3-6：该预览的未命中业务请求计数与丢弃数（与 status summarize 同口径）。 */
   unmatchedCount: z.int().min(0).exactOptional(),
   unmatchedDropped: z.int().min(0).exactOptional(),
+  ...roleFields,
   availableScenarios: z.array(z.string().min(1).max(256)).max(32).exactOptional(),
   unmatchedItems: z.array(z.strictObject({
     method: z.string().min(1).max(16),
@@ -100,7 +118,7 @@ export interface PanelRefreshRequest {
 export type PanelDiagnostic = z.infer<typeof panelDiagnosticSchema>
 export type PanelPreview = z.infer<typeof panelPreviewSchema>
 export type PanelSuggestion = z.infer<typeof panelSuggestionSchema>
-export type PanelSuggestionOpen = NonNullable<PanelSuggestion['open']>
+export type PanelSuggestionOpen = NonNullable<PanelSuggestion['open']> & { scenario?: string; catalog?: boolean }
 export type PanelSnapshot = z.infer<typeof panelSnapshotSchema>
 export type PanelStopReply = z.infer<typeof panelStopSchema>
 export type PanelOpenReply = z.infer<typeof panelOpenReplySchema>
@@ -113,6 +131,7 @@ const sessionCodec = codec(z.string().min(1).max(256), 'PanelSessionId')
 const sessionParameter = { name: 'sessionId', source: 'json', codec: sessionCodec, strictCodec: sessionCodec } as const
 const previewIdCodec = codec(z.string().min(1).max(128), 'PanelPreviewId')
 const openRequestCodec = codec(z.strictObject({
+  scenario: z.string().min(1).max(256).exactOptional(), catalog: z.boolean().exactOptional(),
   projectId: z.string().min(1).max(512), target: z.string().min(1).max(2048),
 }), 'PanelOpenRequest')
 const refreshRequestCodec = codec(z.strictObject({
@@ -122,6 +141,10 @@ const refreshRequestCodec = codec(z.strictObject({
 const spec = {
   package: 'dsh-page-preview',
   methods: {
+    'pagePreview/catalog': {
+      service: 'pagePreview', invocation: { kind: 'direct' },
+      parameters: [sessionParameter], result: codec(catalogSchema, 'Catalog'),
+    },
     'pagePreview/follow': {
       service: 'pagePreview', invocation: { kind: 'direct' }, mode: 'stream',
       parameters: [sessionParameter], cancellation: { parameter: 'signal' },
@@ -163,6 +186,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
   interface TypertRemoteNamespaceMap {
     pagePreview: {
       // Client 不能导入 Host Context 的类型增强；两端 sessions 服务并非同一接口。
+      catalog(sessionId: string): Promise<RemoteResult<Catalog>>
       follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
       open(sessionId: string, request: PanelSuggestionOpen): Promise<RemoteResult<PanelOpenReply>>

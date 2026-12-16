@@ -5,6 +5,8 @@
 
 ## 1. 支持矩阵
 
+角色切换实测限 macOS arm64、Node 24.13.1、Vue 3.4.27 + Vite 5.2.12 与无头 Chrome 159 的合成项目（见 `tests/unit/toolchain-scenario.test.mjs`）。React、Vue CLI 同角色链路及原生 DSH Browser 尚待专项验收。权限模拟依赖项目 resetRole/applyScenario，不隔离共享 Cookie、任意 IndexedDB、Service Worker 或已执行的业务副作用。仅关闭受控 Mock 流并拒绝带旧序号的请求和报告，`scenarioReset` 仍为 unknown。
+
 「通过」仅指 `tests/fixtures/README.md` 登记为通过的精确组合；未列出的组合照常执行、能力标 `unknown`、附 `unverified_toolchain` 诊断，不代表支持声明。
 
 - Vue 3.4.27 + Vite 5.2.12 + plugin-vue 5.1.4（macOS arm64 + IAB Chrome 156）：SFC、TS、目标断言、初始场景、导航、受控网络、Node handlers、devServer 接管、自动刷新均为逐项样本验收（README 第 19–29 行）；不代表完整 UI 库矩阵、角色重置或全部网络通道通过。

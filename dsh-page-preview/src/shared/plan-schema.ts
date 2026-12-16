@@ -15,6 +15,7 @@ const refresh = capability.extend({ mode: z.enum(['hmr', 'reload', 'rebuild', 'm
 const diagnostic = z.strictObject({ code: text, phase: z.enum(['resolve', 'detect', 'plan', 'start', 'ready', 'update', 'scenario', 'capture', 'stop', 'config', 'ledger']), message: z.string(), hint: z.string().exactOptional(), previewId: z.string().exactOptional(), location: z.strictObject({ file: z.string().exactOptional(), line: z.int().positive().exactOptional(), request: z.string().exactOptional() }).exactOptional() })
 export const previewPlanSchema = z.strictObject({
   projectId: text, targetId: text, selector: targetSelectorSchema, scope: z.enum(['page', 'component', 'shell']), strategy: z.enum(['static', 'isolated', 'project', 'attach']),
+  scenarioRoute: z.boolean().exactOptional(),
   route: route.exactOptional(), layout: z.boolean().exactOptional(),
   adapter: z.strictObject({ id: text, version: text }), toolchain: map, requirements: z.array(z.enum(['isolated-target', 'mock-only'])), scenario: text.exactOptional(), viewport: z.strictObject({ width: z.int().positive(), height: z.int().positive() }).exactOptional(),
   process: z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('managed'), executable: text, args: z.array(z.string()), cwd: text, env: map.exactOptional() }), z.strictObject({ kind: z.literal('in-runner') }), z.strictObject({ kind: z.literal('attach'), origin: text })]),

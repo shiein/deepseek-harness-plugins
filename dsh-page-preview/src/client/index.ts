@@ -22,6 +22,14 @@ export const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'r
 const namespace = 'pagePreview'
 const dictionaries: Record<string, Record<string, string>> = {
   zh: {
+    routeRequired: '请输入完整的本地路由，将 :id 等占位符替换成实际值。',
+    catalog: '页面目录', search: '搜索标题、路由、文件', rescan: '重新扫描', partial: '扫描达到上限，仅显示部分候选',
+    noPages: '没有匹配的页面', mode: '预览范围', file: '仅组件', route: '按路由', layout: '包含父布局',
+    role: '模拟角色', data: '数据场景', path: '填写完整路由，替换 :id 等参数', more: '显示更多',
+    pin: '本次面板置顶', recent: '最近', noData: '仅角色', complete: '完整场景',
+    simulation: '仅模拟前端权限，切换会重载页面', switchFailed: '切换未生效，仍使用原场景',
+    legacyRole: '当前场景自带身份，请先切到独立数据场景或从目录重开。',
+
     title: '页面预览',
     'guide.title': '页面预览',
     'guide.description': '查看当前会话的预览状态、地址与诊断，或停止预览',
@@ -65,6 +73,14 @@ const dictionaries: Record<string, Record<string, string>> = {
     'verification.failed': '断言验证失败',
   },
   en: {
+    routeRequired: 'Enter a local route with concrete values for parameters such as :id.',
+    catalog: 'Page directory', search: 'Title, route or file', rescan: 'Rescan', partial: 'Partial index · scan limit',
+    noPages: 'No matching pages', mode: 'Preview mode', file: 'Component only', route: 'Route', layout: 'Parent layout',
+    role: 'Simulated role', data: 'Data scene', path: 'Enter a concrete route including parameters', more: 'Show more',
+    pin: 'Pin in this panel', recent: 'Recent', noData: 'Role only', complete: 'Full scene',
+    simulation: 'Simulated UI permissions only. Switching reloads the page.', switchFailed: 'Scene was not applied',
+    legacyRole: 'This scene owns its identity. Select a data scene or reopen from the directory.',
+
     title: 'Page Preview',
     'guide.title': 'Page Preview',
     'guide.description': 'Show preview state, URL and diagnostics for this session, or stop a preview',

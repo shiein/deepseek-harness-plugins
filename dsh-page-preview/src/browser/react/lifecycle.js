@@ -96,6 +96,15 @@ export async function startReactPreview(options) {
     if (contextualScene && !['createContext', 'applyScenario']
       .some(function (name) { return typeof setup[name] === 'function' }))
       throw new Error('[dsh-page-preview] scenario data requires an explicit setup binding hook')
+    // Role-aware projects explicitly reset their own storage before creating stores or importing the target.
+    if (options.scenario && options.scenario.isolatedRole) {
+      var resetRole = hook(setup, 'resetRole')
+      if (!resetRole || !hook(setup, 'applyScenario')) {
+        throw new Error('[dsh-page-preview] role tabs require setup.resetRole and setup.applyScenario')
+      }
+      await resetRole({ scenario: options.scenario, target: options.target })
+      checkSignal(options.signal)
+    }
     var install = hook(setup, 'install')
     if (install) installation = await install(
       { React: runtime.React, ReactDOM: runtime.ReactDOM, scenario: options.scenario })

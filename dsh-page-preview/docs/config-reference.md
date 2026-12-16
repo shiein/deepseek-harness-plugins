@@ -28,6 +28,8 @@
 | `root` | string | 是 | 相对工作区的应用根；不得是绝对路径（POSIX/Windows/UNC 均拒绝）。 |
 | `runtime` | RuntimeConfig | 是 | 运行方式，见 §4。 |
 | `targets` | TargetConfig[] | 否 | 可预览目标；`id` 不得重复。 |
+| `roles` | Record<string, { identity: object, permissions: string[] }> | 否 | 1–32 个角色。键为 1–64 个字符，不能有空白或冒号。须设置 runtime.setup，详见[角色示例](guide.md#离线目录与权限-tab)。 |
+| `defaultScenario` | string | 否 | 项目默认场景。目标默认值和本次显式选择优先。 |
 | `scenarios` | Record<string, ScenarioConfig> | 否 | 命名场景，见 §6。 |
 
 ## 4. projects[].runtime
@@ -61,10 +63,12 @@
 | `selector` | object | 四选一，不得使用 `registered`（那是工具层自引用）：`{kind:'file',path,exportName?}`、`{kind:'route',path,params?,query?}`、`{kind:'story',id}`、`{kind:'url',url}`（须同源且无凭据）。 |
 | `scope` | `page`/`component`/`shell` | 目标粒度；省略按 page。 |
 | `route` | `{path,params?,query?}` | 文件目标的可选路由绑定；需 `setup.navigate` 解析。 |
-| `defaultScenario` | string | 必须引用已存在的 `scenarios` 键。 |
+| `defaultScenario` | string | 引用已有场景或有效的角色与数据组合。 |
 | `assertions` | `{kind:'selector-visible',selector}` / `{kind:'text-present',text}`[] | 浏览器目标断言；全部 proven 才进 ready 证据。 |
 
 ## 6. projects[].scenarios[name]
+
+启用 roles 后，场景键长 1–175 个字符，保留前缀 `@role:`。组合名 `@role:viewer:normal` 使用 viewer 身份和 normal 数据，`@role:viewer:` 仅切入角色。数据场景不能自带 identity 或 permissions。没有 roles 的项目沿用原有场景命名与绑定。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

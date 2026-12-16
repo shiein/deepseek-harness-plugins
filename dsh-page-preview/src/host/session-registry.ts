@@ -5,6 +5,7 @@
  * 其他 DSH 会话占用时返回 busy，不替换其预览。
  */
 
+import { roleChoices, roleScene, sceneFor, splitScene } from '../shared/roles.ts'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
 import { mkdir, stat, writeFile } from 'node:fs/promises'
@@ -55,6 +56,7 @@ import { DEFAULT_TRIGGER_MODE, decideTrigger } from './trigger.ts'
 import type { TriggerMode } from './trigger.ts'
 import { MISSING_DATA_DIR_HINT, RunnerClientError } from './runner-client.ts'
 import type {
+  Catalog, PanelSuggestionOpen,
   PanelOpenReply,
   PanelPreview,
   PanelRefreshReply,
@@ -238,15 +240,16 @@ export class SessionRegistry {
     return workspaceRoot + '\x00' + projectId + '\x00' + ownerSessionId
   }
 
-  async open(args: OpenArgs, exec: ToolRunContext): Promise<OpenResult> {
+  async open(args: OpenArgs, exec: ToolRunContext, catalog = false): Promise<OpenResult> {
     const started = performance.now()
     const timing: OpenTiming = { totalMs: 0 }
-    const result = await this.openAttempt(args, exec, timing)
+    const result = await this.openAttempt(args, exec, timing, catalog)
     timing.totalMs = Math.round(performance.now() - started)
     return { ...result, timing }
   }
 
-  private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming): Promise<OpenResult> {
+  private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
+    catalog: boolean): Promise<OpenResult> {
     const preflightStarted = performance.now()
     const parsed = openRequestSchema.safeParse(args)
     if (!parsed.success) return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve', 'Invalid preview open arguments', 'Use one target selector, documented enums and positive integer viewport dimensions')] }
@@ -285,7 +288,8 @@ export class SessionRegistry {
       const availableScenarios = Object.keys(project.config.project.scenarios ?? {}).slice(0, 10)
       const scenarioChoices = availableScenarios.length ? { availableScenarios } : {}
       const target = { ...resolved.target, ...(request.scope === undefined ? {} : { scope: request.scope }) }
-      const outcome = await buildPlan({ workspaceRoot: caller.workspaceRoot, ...project, target, strategy: request.strategy, adapters,
+      const outcome = await buildPlan({
+        workspaceRoot: caller.workspaceRoot, ...project, target, strategy: request.strategy, adapters, catalog,
         // 一次性授权门禁：仍在运行的授权链覆盖；其余一律需要重新询问。
         approvals: { isApproved: async (workspace, projectId, fingerprint) =>
           this.grants.get(this.grantKey(workspace, projectId, caller.ownerSessionId))?.fingerprint
@@ -589,7 +593,8 @@ export class SessionRegistry {
                     args.previewId, draftContext?.scene !== undefined || selected.snapshot.scenario !== undefined),
                 }),
               },
-              fixtureDraft: draftFixtures(selected.snapshot.scenario ?? selected.plan.scenario ?? 'default',
+              fixtureDraft: draftFixtures(
+                draftContext?.dataName ?? selected.snapshot.scenario ?? selected.plan.scenario ?? 'default',
                 selected.snapshot.unmatched.entries.map(toDraftEntry), 20, sources?.resolve,
                 {
                   ...(draftContext === undefined ? {} : { redact: draftContext.redact }),
@@ -711,7 +716,8 @@ export class SessionRegistry {
       }
       // R6-3b：写入成功后按 applyTo 走既有 refresh+scenario 路径；应用失败不吞错、不改变写入结果。
       const applied = args.applyTo === undefined ? undefined
-        : await this.refresh({ previewId: args.applyTo, scenario: args.scenario.trim() }, exec)
+        : await this.applyWritten(caller, args.applyTo, workspace.config.project.id,
+          args.scenario.trim(), !!workspace.config.project.roles, exec)
       return {
         status: 'ok',
         diagnostics: applied === undefined ? [] : applied.diagnostics,
@@ -737,6 +743,20 @@ export class SessionRegistry {
   }
 
   /** page_preview_refresh（R2-P0-2、R3-2）：只对调用者已绑定预览下发；Runner 侧再做 owner/状态门禁。 */
+  private async applyWritten(caller: PreviewCaller, previewId: string, projectId: string,
+    name: string, roles: boolean, exec: ToolRunContext): Promise<RefreshResult> {
+    try {
+      const result = await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId, previewId)
+      const preview = result.status === 'ok' ? result.previews[0] : undefined
+      if (!preview || preview.plan.projectId !== projectId) {
+        return { status: 'not_found', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'scenario',
+          'The target preview does not belong to this project', 'Check applyTo and projectId')] }
+      }
+      const role = roles && splitScene(preview.snapshot.scenario ?? preview.plan.scenario).role
+      return await this.refresh({ previewId, scenario: role ? roleScene(role, name) : name }, exec)
+    } catch (error) { return this.failure(error, 'update', exec) }
+  }
+
   async refresh(args: { previewId?: string; scenario?: string }, exec: ToolRunContext): Promise<RefreshResult> {
     if (!args.previewId || !validId(args.previewId) || !validId(args.scenario)) return invalid('update')
     try {
@@ -858,6 +878,11 @@ export class SessionRegistry {
     })
   }
 
+  async catalog(caller: PreviewCaller): Promise<Catalog> {
+    const { pageCatalog } = await import('./page-review.ts')
+    return pageCatalog(caller.workspaceRoot, this.options.dataDir)
+  }
+
   /** 面板快照：与 status 同一 inspect 投影的全部自有预览；不建第二份事实源（§10）。 */
   async panelSnapshot(caller: PreviewCaller): Promise<PanelSnapshot> {
     // Runner 退出/重启期间 inspect 可能抛错：面板流不能因此终止（否则侧边栏自动打开永久失效），如实给出诊断。
@@ -886,11 +911,17 @@ export class SessionRegistry {
       // 面板点击原样回传；Host 仍按 openRequestSchema 严格校验后才进 openAttempt。
       open: { projectId: candidate.projectId, target: JSON.stringify(candidate.selector) },
     }))
+    const roleMap = new Map<string, ReturnType<typeof roleChoices>>()
     const scenarioMap = new Map<string, string[]>()
     if (result.previews.length > 0) {
       const configs = await loadEffectiveConfigs(caller.workspaceRoot, undefined,
-        this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir }).catch(() => [])
+        this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir }).catch(() => {
+          all.unshift(diagnostic(DiagnosticCode.configInvalid, 'scenario',
+            'Cannot read role and scenario choices', 'Check page-preview.config.json and reload the panel'))
+          return []
+        })
       for (const entry of configs) {
+        roleMap.set(entry.project.id, roleChoices(entry.project))
         const names = Object.keys(entry.project.scenarios ?? {}).slice(0, 32)
         if (names.length) scenarioMap.set(entry.project.id, names)
       }
@@ -906,7 +937,8 @@ export class SessionRegistry {
             path: (entry.origin ? entry.origin + entry.path : entry.path).slice(0, 512),
             count: entry.count,
           }))
-        return panelPreview(summarize(value), scenarioMap.get(value.plan.projectId), unmatchedItems)
+        const preview = panelPreview(summarize(value), scenarioMap.get(value.plan.projectId), unmatchedItems)
+        return value.plan.strategy === 'isolated' ? { ...preview, ...roleMap.get(value.plan.projectId) } : preview
       }),
       diagnostics: [...all, ...hostItems].slice(0, 32),
       ...(diagnosticsTruncated ? { diagnosticsTruncated } : {}),
@@ -922,7 +954,7 @@ export class SessionRegistry {
    * agent 优先取 PanelService 经 ctx.get('agents') 找到的活动 Agent（scopeTarget 的正确
    * 载体）；缺失时退回 {id, session} 最小身份。signal 是面板取消与超时上限的并集。
    */
-  async panelOpen(session: Session, request: { projectId: string, target: string },
+  async panelOpen(session: Session, request: PanelSuggestionOpen,
     agent?: { id: string; session: Session }, signal?: AbortSignal): Promise<PanelOpenReply> {
     let target: unknown
     try { target = JSON.parse(request.target) } catch {
@@ -954,7 +986,10 @@ export class SessionRegistry {
       token: Symbol('panel-open') as ToolExecutionToken, deferContext() {}, concludeTurn() {},
     } as unknown as ToolRunContext
     try {
-      const result = await this.open({ projectId: request.projectId, target, waitFor: 'mount' }, exec)
+      const result = await this.open({
+        projectId: request.projectId, target, waitFor: 'mount',
+        ...(request.scenario ? { scenario: request.scenario } : {}),
+      }, exec, request.catalog)
       return {
         status: result.status === 'busy' ? 'busy' : result.status,
         ...(result.preview === undefined ? {} : {
@@ -1157,11 +1192,12 @@ export class SessionRegistry {
     if (!project) return undefined
     const appRoot = await resolveProjectPath(caller.workspaceRoot, project.config.project.root)
     const sceneName = preview.snapshot.scenario ?? preview.plan.scenario ?? 'default'
-    const scene = project.config.project.scenarios?.[sceneName]
+    const scene = sceneFor(project.config.project, sceneName)
     const [scan, pairs] = await Promise.all([scanProjectFiles(appRoot, 5000), collectEnvPairs(appRoot)])
     const secrets = envSecrets(project.config.project.runtime.env, pairs)
     const redactor = createRedactor({ secrets, channels: this.runner.channelSecrets(caller.workspaceRoot) })
-    return { appRoot, scene, scan,
+    const dataName = project.config.project.roles ? splitScene(sceneName).data || 'default' : sceneName
+    return { appRoot, scene, scan, dataName,
       redact: (text: string, limit?: number) => redactor.text(text, limit) }
   }
 
@@ -1251,7 +1287,9 @@ function summarize(value: PreviewInspection): PreviewSummary {
   for (const name of ['isolatedRender', 'scenarioApply', 'scenarioReset', 'refresh', 'captureCurrentView', 'runtimeErrors', 'readinessAssertion'] as const) if (capabilities[name].status !== 'supported') capabilityGaps.push({ name, capability: structuredClone(capabilities[name]) })
   let verification: PreviewSummary['verification']
   if (plan.readiness.assertions?.length) {
-    if (snapshot.state === 'failed' || snapshot.state === 'cleanup_failed' || snapshot.readiness.targetMounted.status === 'failed') {
+    if (snapshot.state === 'failed' || snapshot.state === 'cleanup_failed'
+      || snapshot.readiness.targetMounted.status === 'failed'
+      || snapshot.readiness.targetMounted.mountSignal === 'failed') {
       verification = 'failed'
     } else if (snapshot.readiness.targetMounted.status === 'proven') verification = 'passed'
     else if (snapshot.state !== 'stopping' && snapshot.state !== 'stopped') verification = 'pending'

@@ -150,3 +150,87 @@ test(title, options, async t => {
   assert.ok(served.includes('edited-marker'), 'Vite worker must serve the edited source after inputs-changed refresh')
   assert.ok(['reachable', 'ready', 'degraded'].includes(seen.state), 'Preview must return to a serving state')
 })
+
+import { chromeAvailable, launchChrome } from '../helpers/headless-chrome.ts'
+
+test('role × data: real Vue document, store reset, route, mock and fresh assertion after each switch',
+  { ...options, skip: integrationSkip || !chromeAvailable() }, async t => {
+    const f = await setup(t)
+    const chrome = await launchChrome(t)
+    t.after(() => chrome.close())
+    f.ctx.on('approval/request', async () => 'allowed-once')
+    f.project.runtime.setup = 'src/setup.js'
+    f.project.runtime.requirements = ['isolated-target']
+    f.project.roles = {
+      editor: { identity: { id: 'E' }, permissions: ['edit'] },
+      viewer: { identity: { id: 'V' }, permissions: [] },
+    }
+    f.project.targets = [{ id: 'orders', selector: openArgs.target,
+      assertions: [{ kind: 'text-present', text: 'Order' }] }]
+    const scene = id => ({ route: { path: '/orders/:id', params: { id } }, businessPaths: ['/api/**'],
+      http: [{ method: 'GET', path: '/api/name', response: { status: 200, body: { id } } }] })
+    f.project.scenarios = { one: scene('1'), two: scene('2') }
+    await f.put('src/setup.js', `export default {
+      resetRole(){ sessionStorage.removeItem('fixture') },
+      applyScenario({scenario}){
+        if (sessionStorage.getItem('fixture')) throw Error('leaked role')
+        sessionStorage.setItem('fixture',scenario.identity.id)
+        window.mode = scenario.permissions.includes('edit') ? 'Edit' : 'View'
+      },
+      navigate({href}){window.order = href; return href}
+    }`)
+    await f.put('src/Target.vue', `<script setup>
+      import {ref} from 'vue'
+      const message=ref('')
+      fetch('/api/name').then(r=>r.json()).then(data=>{
+        message.value=['Order',window.mode,window.order,data.id].join(' ')
+      })
+    </script><template><main>{{message}}</main></template>`)
+    await f.save()
+    const opened = await f.registry.panelOpen(f.session, {
+      projectId: 'vue-app', target: JSON.stringify({ kind: 'registered', id: 'orders' }),
+      scenario: '@role:editor:one', catalog: true,
+    })
+    assert.equal(opened.status, 'ok', JSON.stringify(opened))
+    const previewId = opened.previewId
+    await chrome.navigate(opened.url)
+    const check = async expected => {
+      for (let i = 0; i < 80; i++) {
+        const status = await f.invoke('status', { previewId, detail: true })
+        if (status.preview?.verification === 'passed') {
+          assert.equal(await chrome.evaluate('document.body.innerText.trim()'), expected)
+          return status
+        }
+        await delay(100)
+      }
+      assert.fail('no fresh assertion: ' + JSON.stringify(chrome.events()))
+    }
+    const initial = await check('Order Edit /orders/1 1')
+    assert.deepEqual([...initial.plan.requirements].sort(), ['isolated-target', 'mock-only'])
+    const refused = await f.invoke('refresh', { previewId, scenario: '@role:missing:one' })
+    assert.notEqual(refused.status, 'ok')
+    assert.equal((await check('Order Edit /orders/1 1')).plan.scenario, '@role:editor:one')
+    for (const [scenario, expected] of [
+      ['@role:viewer:one', 'Order View /orders/1 1'],
+      ['@role:viewer:two', 'Order View /orders/2 2'],
+      ['@role:editor:one', 'Order Edit /orders/1 1'],
+    ]) {
+      const change = await f.invoke('refresh', { previewId, scenario })
+      assert.equal(change.preview?.scenario, scenario, JSON.stringify(change))
+      assert.equal(change.preview.verification, 'pending')
+      const status = await check(expected)
+      assert.equal(status.plan.scenario, scenario)
+      assert.equal(status.plan.route.params.id, expected.at(-1))
+    }
+    assert.equal((await api(opened, '/api/extra')).status, 404)
+    const detail = await f.invoke('status', { previewId, detail: true })
+    assert.deepEqual(Object.keys(JSON.parse(detail.fixtureDraft.configSnippet)), ['one'])
+    const saved = await f.invoke('write_scenario', { projectId: 'vue-app', scenario: 'one',
+      mode: 'merge', applyTo: previewId, definition: {
+        businessPaths: ['/api/**'],
+        http: [{ method: 'GET', path: '/api/extra', response: { status: 200, body: { filled: true } } }],
+      } })
+    assert.equal(saved.applied?.status, 'ok', JSON.stringify(saved))
+    assert.equal((await check('Order Edit /orders/1 1')).plan.scenario, '@role:editor:one')
+    assert.deepEqual(await api(opened, '/api/extra').then(r => r.json()), { filled: true })
+  })

@@ -1,4 +1,5 @@
 /** Vue CLI 每预览执行器（方案 §6.9、§9.2）；仅显式子进程入口执行项目配置/cli-service。 */
+import { sceneFor } from '../../../shared/roles.ts'
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { isAbsolute, join, relative, resolve } from 'node:path'
@@ -120,7 +121,7 @@ export async function runCliWorker(): Promise<void> {
     void (async () => {
       input = parseCliWorkerInput(raw)
       if (await resolveProjectPath(input.workspaceRoot, input.project.root) !== await realpath(input.appRoot)) throw new Error('Worker application binding changed')
-      const scene = input.plan.scenario === undefined ? undefined : input.project.scenarios?.[input.plan.scenario]
+      const scene = sceneFor(input.project, input.plan.scenario)
       if (input.plan.scenario !== undefined && !scene) throw new Error('Requested scenario was not configured')
       // 绑定为 const：let input 的收窄不进 onReady 等延迟闭包。
       const plan = input.plan
@@ -146,6 +147,7 @@ export async function runCliWorker(): Promise<void> {
         ...(projectMsw ? { serviceWorker: 'allow' as const } : {}),
         ...(input.plan.viewport === undefined ? {}
           : { frame: { pagePath: CLI_PAGE_PATH, ...input.plan.viewport } }),
+        roleMode: !!input.project.roles,
         buildState: () => ({ build: servedBuild, seq: refreshSeq }),
         subscribeBuild,
         ...(input.plan.readiness.assertions?.length ? { assertions: input.plan.readiness.assertions, targetDeadlineMs: input.plan.readiness.targetDeadlineMs } : {}),
@@ -266,6 +268,7 @@ export async function runCliWorker(): Promise<void> {
           const fixture = wsFixtureFor(swappable?.wsFixtures() ?? [], req)
           // F8：已准入连接上 >1 MiB 的帧按 1009 关闭并出 protocol_violation 诊断。
           if (fixture !== undefined) {
+            swappable?.trackSocket(socket as Socket)
             serveWsFixture(fixture, req, socket as Socket, () => httpDiagnostic(
               DiagnosticCode.protocolViolation, { method: req.method, url: req.url ?? '/' }))
             return
@@ -347,6 +350,7 @@ export async function runCliWorker(): Promise<void> {
             // remote 请求的同源判定都以它为准（与 Vite 路径一致）。
             swappable = createSwappableScenario({
               previewOrigin: value, appRoot: root,
+              ...(project.roles ? { documentSeq: () => refreshSeq } : {}),
               ...(project.runtime.dependencyRoots === undefined
                 ? {} : { dependencyRoots: project.runtime.dependencyRoots }),
               handlers,

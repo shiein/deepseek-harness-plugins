@@ -142,3 +142,15 @@ test('missing, failed or redirected navigation never imports or mounts the targe
     assert.ok(events.includes('dispose'))
   }
 })
+
+test('role mode stops before target import if reset is absent or fails', async () => {
+  for (const binding of [{}, { resetRole() { throw Error('RESET_FAILED') } }]) {
+    const { events, options } = fixture()
+    options.scenario = { identity: { id: 'viewer' }, permissions: [], isolatedRole: true }
+    options.loadSetup = async () => ({ default: {
+      ...binding, install() { events.push('install') }, applyScenario() { events.push('apply') },
+    } })
+    await assert.rejects(startVuePreview(options), /resetRole|RESET_FAILED/)
+    for (const step of ['install', 'apply', 'target', 'mounted']) assert.ok(!events.includes(step))
+  }
+})

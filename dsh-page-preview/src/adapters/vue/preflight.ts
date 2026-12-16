@@ -1,4 +1,5 @@
 /** Vue 隔离只读预检（方案 §6.2、§6.5、§6.9）。仅分析元数据/源码，不调用 start 或加载项目工具链。 */
+import { sceneFor } from '../../shared/roles.ts'
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve } from 'node:path'
@@ -147,8 +148,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
   const issue = (code: string, message: string, hint = 'Fix the reported item in page-preview.config.json or choose '
     + 'another file target; strategy/scope/requirements were not changed') =>
     missing.push({ code, phase: 'plan', message, hint })
-  const scenes = ctx.config.project.scenarios ?? {}
-  const scene = scenario === undefined || !Object.hasOwn(scenes, scenario) ? undefined : scenes[scenario]
+  const scene = sceneFor(ctx.config.project, scenario)
   const definition = ctx.config.project.targets?.find(value => value.id === target.targetId)
   let route = options?.route ?? definition?.route ?? scene?.route
   const requested = target.selector
@@ -450,6 +450,8 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     requirements: [...(options?.requirements ?? runtime.requirements ?? ['mock-only'])], process: { kind: 'in-runner' },
     ...(scenario === undefined ? {} : { scenario }),
     ...(route ? { route: structuredClone(route) } : {}),
+    ...(selector?.kind === 'file' && !definition?.route && !target.route && (!options?.route || scene?.route)
+      ? { scenarioRoute: true } : {}),
     ...(routeLayout ? { layout: true } : {}),
     ...(options?.viewport === undefined ? {} : { viewport: structuredClone(options.viewport) }),
     readiness: { serviceDeadlineMs: runtime.readiness?.serviceDeadlineMs ?? 10000, targetDeadlineMs: runtime.readiness?.targetDeadlineMs ?? 10000, ...(definition?.assertions?.length ? { assertions: [{ kind: 'mount-signal' as const }, ...definition.assertions] } : {}) },

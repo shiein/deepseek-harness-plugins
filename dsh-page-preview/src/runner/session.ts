@@ -3,6 +3,7 @@
  * 状态迁移必须经过 shared/state-machine；freshness 独立于状态。
  */
 
+import { sceneFor } from '../shared/roles.ts'
 import { join, relative, sep } from 'node:path'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewPlan, ReadinessEvidence, SessionState } from '../shared/contracts.ts'
 import { PAGE_TEXT_LIMIT } from '../shared/contracts.ts'
@@ -67,6 +68,7 @@ export class RunnerSession {
   private startupError: unknown
   private cleanupTask: Promise<StopOutcome> | undefined
   private handleCleanup: Promise<StopOutcome> | undefined
+  private switching = false
   private updateTask: Promise<UpdateOutcome> | undefined
   /** updating 期间到达的 inputs-changed 路径（R3-5）；更新落定后统一再判。 */
   private readonly pendingInputs = new Set<string>()
@@ -110,6 +112,8 @@ export class RunnerSession {
       ...(this.pageText ? { pageText: structuredClone(this.pageText) } : {}),
       ...(this.handle ? { url: this.handle.url } : {}),
       ...(this.plan.scenario === undefined ? {} : { scenario: this.plan.scenario }),
+      ...(this.plan.scenarioRoute && this.plan.route ? { scenarioRoute: structuredClone(this.plan.route) } : {}),
+      ...(this.plan.fingerprints.scenario ? { scenarioFingerprint: this.plan.fingerprints.scenario } : {}),
       ...((unmatched.entries.length || unmatched.dropped) ? { unmatched } : {}),
     }
   }
@@ -214,6 +218,9 @@ export class RunnerSession {
    * config_invalid/config_changed_needs_approval 只拒绝本次更新，当前预览不受影响。
    */
   switchScenario(name?: string): Promise<UpdateOutcome> {
+    if (this.switching || this.updateTask) {
+      return Promise.reject(sessionError(DiagnosticCode.previewBusy, 'scenario', 'Scenario update already in progress'))
+    }
     const switcher = this.handle?.switchScenario
     if (!switcher) {
       return Promise.reject(sessionError(
@@ -224,22 +231,37 @@ export class RunnerSession {
       return Promise.reject(sessionError(
         DiagnosticCode.runtimeError, 'scenario', 'Preview scenario binding is missing'))
     }
+    this.switching = true
     const prepared = prepareScenarioUpdate({
       workspaceRoot: this.context.workspaceRoot, dataDir: binding.dataDir,
+      initialRoleMode: !!this.context.config.project.roles,
       ...(binding.configFile === undefined ? {} : { configFile: binding.configFile }),
       plan: this.plan, ...(name === undefined ? {} : { scenario: name }),
       ...(binding.approvalFingerprint === undefined ? {} : { approval: { fingerprint: binding.approvalFingerprint } }),
       ...(binding.initialHandlers === undefined ? {} : { initialHandlers: binding.initialHandlers }),
     })
-    return prepared.then(update => this.runUpdate(async () => {
-      const outcome = await switcher.call(this.handle!, update)
-      if (outcome.kind === 'updated' && !this.control.signal.aborted) {
-        this.plan.scenario = update.name
-        this.plan.fingerprints.scenario = update.fingerprint
-        this.unmatchedLog.clear()
+    return prepared.then(update => {
+      if (this.updateTask) {
+        throw sessionError(DiagnosticCode.previewBusy, 'scenario', 'A different update is in progress')
       }
-      return outcome
-    }))
+      return this.runUpdate(async () => {
+        const outcome = await switcher.call(this.handle!, update)
+        if (outcome.kind === 'updated' && !this.control.signal.aborted) {
+          this.plan.scenario = update.name
+          this.plan.fingerprints.scenario = update.fingerprint
+          if (this.plan.scenarioRoute) {
+            if (update.scenario.route) this.plan.route = update.scenario.route
+            else delete this.plan.route
+          }
+          this.unmatchedLog.clear()
+          this.pageText = undefined
+          this.readiness.documentLoaded = { ...unverified }
+          this.readiness.targetMounted = { ...unverified }
+          this.stateBeforeUpdate = 'reachable'
+        }
+        return outcome
+      })
+    }).finally(() => { this.switching = false })
   }
 
   /**
@@ -274,7 +296,7 @@ export class RunnerSession {
     if (project.runtime.setup) execFiles.add(project.runtime.setup)
     for (const scenario of Object.values(project.scenarios ?? {}))
       if (scenario.handlers) execFiles.add(scenario.handlers)
-    const scene = this.plan.scenario === undefined ? undefined : project.scenarios?.[this.plan.scenario]
+    const scene = sceneFor(project, this.plan.scenario)
     const fixtureFiles = new Set((scene?.http ?? []).flatMap(fixture =>
       fixture.response.bodyFile === undefined ? [] : [fixture.response.bodyFile]))
     const approval: string[] = []
@@ -416,7 +438,8 @@ export class RunnerSession {
         // Host 才能判断文本观测是否晚于挂载信号（R5-0a，决策 P-A）。
         if (event.layer === 'targetMounted' && event.evidence.mountSignal !== undefined) {
           this.noteStartup('mountFeedbackMs')
-          this.readiness.targetMounted = { ...this.readiness.targetMounted,
+          this.readiness.targetMounted = {
+            ...(event.evidence.mountSignal === 'failed' ? unverified : this.readiness.targetMounted),
             at: new Date().toISOString(), mountSignal: event.evidence.mountSignal,
           }
         } else {

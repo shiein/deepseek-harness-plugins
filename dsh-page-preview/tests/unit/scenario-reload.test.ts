@@ -1,4 +1,8 @@
 /** 场景重载/切换：Runner 只读复核与 worker 可换 Mock（方案 §7.4、§11；R3-2）；真实文件与 HTTP，不起项目进程。 */
+import { Socket } from 'node:net'
+import { validateConfig } from '../../src/shared/config/schema.ts'
+import { sceneFor, roleChoices } from '../../src/shared/roles.ts'
+import { sceneEntry } from '../../src/adapters/shared/scene-entry.ts'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createServer } from 'node:http'
@@ -81,7 +85,9 @@ test('missing or unknown scenario bindings are config errors, not silent fallbac
 
 test('swappable scenario serves the new fixture set and keeps the old one when replace fails', async t => {
   const unmatched: string[] = []
+  let seq = 0
   const swappable = createSwappableScenario({
+    documentSeq: () => seq,
     previewOrigin: 'http://preview.invalid', appRoot: '/nonexistent',
     handlers: [], onUnmatched: request => unmatched.push(request.url),
     onDiagnostic: () => undefined,
@@ -99,14 +105,54 @@ test('swappable scenario serves the new fixture set and keeps the old one when r
   const get = (path: string) => fetch(origin + path, { signal: AbortSignal.timeout(3000) })
   assert.equal(await (await get('/api/one')).text(), 'v1')
   // handler 绑定不同 → 替换被拒且旧场景仍一致服务。
+  const socket = new Socket()
+  swappable.trackSocket(socket)
   assert.throws(() => swappable.replace('evil', { handlers: 'changed.ts' }), /handler module/)
+  assert.equal(socket.destroyed, false)
   assert.equal(swappable.current, 'first')
   assert.equal(await (await get('/api/one')).text(), 'v1')
   // 正常替换：新 fixture 生效，旧 fixture 未命中如实 unmatched。
   swappable.replace('second', { businessPaths: ['/api/**'],
     http: [{ method: 'GET', path: '/api/two', response: { status: 200, body: 'v2' } }] })
+  seq++
+  assert.equal(socket.destroyed, true)
+  const stale = await fetch(origin + '/api/two', { headers: { 'X-DSH-Preview-Seq': '0' } })
+  assert.equal(stale.status, 409)
   assert.equal(swappable.current, 'second')
   assert.equal(await (await get('/api/two')).text(), 'v2')
   assert.equal((await get('/api/one')).status, 404)
   assert.ok(unmatched.includes('/api/one'), 'old fixtures must not answer after replacement')
+})
+
+test('role combinations exclude legacy identities and pinned routes override scenario navigation', () => {
+  const project = { id: 'web', root: '.', runtime: { setup: 'setup.js' },
+    roles: { viewer: { identity: { id: 'V' }, permissions: [] } },
+    scenarios: { normal: { route: { path: '/data' } }, legacy: { permissions: ['edit'] } } }
+  assert.deepEqual(roleChoices(project), { roles: ['viewer'], dataScenes: ['normal'] })
+  assert.equal(sceneFor(project, '@role:viewer:legacy'), undefined)
+  assert.equal(sceneFor(project, '@role:missing:normal'), undefined)
+  assert.equal(sceneFor(project, '@role:viewer:missing'), undefined)
+  const scene = sceneFor(project, '@role:viewer:normal')
+  assert.deepEqual(scene?.permissions, [])
+  const entry = sceneEntry({ route: { path: '/fixed' } }, true, scene)
+  assert.equal(JSON.parse(entry.__SCENARIO_JSON__).route.path, '/fixed')
+  assert.equal(JSON.parse(entry.__NAVIGATION_JSON__).href, '/fixed')
+  assert.equal(scene?.route?.path, '/data')
+})
+
+test('removing role mode requires reopening before any live updates', async t => {
+  const { input } = await workspace(t, {}, { first: {} })
+  await assert.rejects(prepareScenarioUpdate({ ...input, initialRoleMode: true }), /Role binding changed/)
+})
+
+test('role configuration validates setup, reserved names and default role/data references', () => {
+  const project = { id: 'web', root: '.', runtime: { setup: 'setup.js' },
+    roles: { viewer: { identity: {}, permissions: [] } },
+    defaultScenario: '@role:viewer:normal', scenarios: { normal: {} } }
+  const issues = (patch: object) => validateConfig({ schemaVersion: 1, projects: [{ ...project, ...patch }] }).issues
+  assert.deepEqual(issues({}), [])
+  for (const patch of [{ runtime: {} }, { roles: {} }, { defaultScenario: '@role:missing:normal' },
+    { scenarios: { normal: { identity: {} } } }, { scenarios: { normal: {}, '@role:viewer:normal': {} } }]) {
+    assert.ok(issues(patch).length > 0)
+  }
 })

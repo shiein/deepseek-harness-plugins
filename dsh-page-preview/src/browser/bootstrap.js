@@ -3,7 +3,7 @@
  *
  * 约束（见 AGENTS.md）：
  *  - 普通 JavaScript（ES2017），经典脚本 + IIFE；不 import 任何模块，不依赖 TS
- *  - 只做观测与上报，不修改业务逻辑；唯一的请求改写是把跨源 fetch/XHR 导回同源自有 Mock 层（不转发）
+ *  - 只做观测与上报，不修改业务逻辑；跨源 fetch/XHR 导回自有 Mock 层，角色模式附带文档序号
  *  - 上报走同源回传通道 /__dsh_preview/report，带会话 nonce
  *
  * Runner 注入前把 __DSH_PREVIEW_CONFIG__ 占位替换为 JSON：{ previewId, nonce, assertions, pageTextLimit }
@@ -27,11 +27,26 @@
       return undefined
     }
   }
+  // 旧文档直到重载之前仍可能发起请求。只给面向自有 HTTP 层的请求添加标记。
+  function tagRequest(raw) {
+    if (!config.roleMode || typeof raw !== 'string') return false
+    try {
+      var url = new URL(raw, location.href)
+      return url.origin === location.origin && /^https?:$/.test(url.protocol) &&
+        (url.pathname.indexOf('/__dsh_preview/') !== 0 || url.pathname.indexOf(remotePrefix) === 0)
+    } catch (e) { return false }
+  }
+  var seqHeader = 'X-DSH-Preview-Seq'
   if (typeof window.fetch === 'function') {
     var nativeFetch = window.fetch
     window.fetch = function (input, init) {
       var raw = typeof input === 'string' ? input : input && (input.url || input.href)
       var rewritten = typeof raw === 'string' ? remoteUrl(raw) : undefined
+      if (tagRequest(rewritten || raw)) {
+        var headers = new Headers(init && init.headers !== undefined ? init.headers : input.headers)
+        headers.set(seqHeader, String(config.seq))
+        init = Object.assign({}, init, { headers: headers })
+      }
       if (rewritten === undefined) return nativeFetch.call(this, input, init)
       if (typeof Request === 'function' && input instanceof Request) {
         return nativeFetch.call(this, new Request(rewritten, input), init)
@@ -45,7 +60,9 @@
       var args = Array.prototype.slice.call(arguments)
       var rewritten = args[1] !== undefined && args[1] !== null ? remoteUrl(String(args[1])) : undefined
       if (rewritten !== undefined) args[1] = rewritten
-      return nativeOpen.apply(this, args)
+      var opened = nativeOpen.apply(this, args)
+      if (tagRequest(String(args[1]))) this.setRequestHeader(seqHeader, String(config.seq))
+      return opened
     }
   }
 
@@ -65,7 +82,7 @@
 
   function report(payload) {
     try {
-      var body = JSON.stringify({ nonce: config.nonce, previewId: config.previewId, report: payload })
+      var body = JSON.stringify({ nonce: config.nonce, previewId: config.previewId, seq: config.seq, report: payload })
       if (navigator.sendBeacon) navigator.sendBeacon(endpoint, body)
       else fetch(endpoint, { method: 'POST', body: body, keepalive: true })
     } catch (e) {
@@ -98,7 +115,7 @@
   // fetch 缺失（旧环境/沙箱）如实不启用轮询——freshness 保持 unverified 而非崩溃。
   // 只有宿主声明了构建长轮询端点（__DSH_BUILD_POLL__）才启用；Vite 的 HMR 路径没有该端点。
   if (buildStamp !== undefined && window.__DSH_BUILD_POLL__ === true && typeof fetch === 'function') {
-    var buildSeq
+    var buildSeq = config.seq
     var pollTimer
     function schedulePoll(delay) { pollTimer = setTimeout(pollBuild, delay) }
     function pollBuild() {

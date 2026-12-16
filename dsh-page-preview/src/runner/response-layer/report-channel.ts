@@ -158,6 +158,8 @@ export function createReportChannel(
       report = { kind: 'csp-violation', blockedURI: violation['blocked-uri'], directive: violation['effective-directive'] }
     } else {
       if (raw.nonce !== nonce || raw.previewId !== previewId) return reply(res, 403)
+      // 首次文档兼容旧版无序号回报。换场景后迟到的旧挂载、断言和文本一律不入账。
+      if (buildState && (raw.seq ?? 0) !== buildState().seq) return reply(res, 409)
       if (!isBrowserReport(raw.report)) return reply(res, 400)
       report = raw.report
     }

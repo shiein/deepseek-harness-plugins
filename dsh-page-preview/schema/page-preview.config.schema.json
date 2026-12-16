@@ -356,6 +356,39 @@
             "type": "string",
             "minLength": 1
           },
+          "roles": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "pattern": "^[^:\\s]+$"
+            },
+            "additionalProperties": {
+              "type": "object",
+              "properties": {
+                "identity": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string"
+                  },
+                  "additionalProperties": {}
+                },
+                "permissions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              },
+              "required": [
+                "identity",
+                "permissions"
+              ],
+              "additionalProperties": false
+            }
+          },
           "scenarios": {
             "type": "object",
             "propertyNames": {

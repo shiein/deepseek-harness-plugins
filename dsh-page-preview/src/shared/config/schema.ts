@@ -3,6 +3,7 @@
  * 这是插件自定的协议，不是 DSH 官方格式。
  */
 
+import { sceneFor } from '../roles.ts'
 import type { Requirement, Scope, Strategy, TargetSelector } from '../contracts.ts'
 import { containsPlaceholder } from '../fixture-draft.ts'
 import { validateEnvelope } from '../envelope.ts'
@@ -24,6 +25,7 @@ export interface ProjectConfig {
   runtime: RuntimeConfig
   targets?: TargetConfig[]
   defaultScenario?: string
+  roles?: Record<string, { identity: Record<string, unknown>; permissions: string[] }>
   scenarios?: Record<string, ScenarioConfig>
 }
 
@@ -196,6 +198,9 @@ const projectSchema = z.strictObject({
   id, root: relPath, runtime,
   targets: z.array(z.strictObject({ id, selector, scope: z.enum(['page', 'component', 'shell']).exactOptional(), route: route.exactOptional(), defaultScenario: z.string().exactOptional(), assertions: z.array(assertion).exactOptional() })).exactOptional(),
   defaultScenario: z.string().min(1).exactOptional(),
+  roles: z.record(z.string().min(1).max(64).regex(/^[^:\s]+$/), z.strictObject({
+    identity: z.record(z.string(), z.unknown()), permissions: z.array(z.string().min(1)),
+  })).exactOptional(),
   scenarios: z.record(z.string(), scenarioConfigSchema).exactOptional(),
 })
 
@@ -221,7 +226,15 @@ export function validateConfig(raw: unknown): { config?: PreviewConfigFile; issu
     const path = '/projects/' + index
     if (projectIds.has(project.id)) issue(path + '/id', 'Duplicate project ID')
     projectIds.add(project.id)
-    if (project.defaultScenario !== undefined && !Object.hasOwn(project.scenarios ?? {}, project.defaultScenario)) {
+    if (project.roles) {
+      if (!project.runtime.setup) issue(path + '/runtime/setup', 'Role tabs require an explicit setup')
+      const count = Object.keys(project.roles).length
+      if (count < 1 || count > 32) issue(path + '/roles', 'Configure between 1 and 32 roles')
+      if (Object.keys(project.scenarios ?? {}).some(name => name.startsWith('@role:') || !name || name.length > 175)) {
+        issue(path + '/scenarios', 'Role scene names require 1–175 characters and cannot start with @role:')
+      }
+    }
+    if (project.defaultScenario !== undefined && !sceneFor(project, project.defaultScenario)) {
       issue(path + '/defaultScenario', 'Referenced scenario does not exist')
     }
     const targetIds = new Set<string>()
@@ -229,7 +242,9 @@ export function validateConfig(raw: unknown): { config?: PreviewConfigFile; issu
       const targetPath = path + '/targets/' + targetIndex
       if (targetIds.has(target.id)) issue(targetPath + '/id', 'Duplicate target ID')
       targetIds.add(target.id)
-      if (target.defaultScenario !== undefined && !Object.hasOwn(project.scenarios ?? {}, target.defaultScenario)) issue(targetPath + '/defaultScenario', 'Referenced scenario does not exist')
+      if (target.defaultScenario !== undefined && !sceneFor(project, target.defaultScenario)) {
+        issue(targetPath + '/defaultScenario', 'Referenced scenario does not exist')
+      }
       if (target.selector.kind === 'url') {
         try {
           const url = new URL(target.selector.url)
