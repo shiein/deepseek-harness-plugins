@@ -1,35 +1,49 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { posixResumeScript } from '../host/launch.js';
+import { buildLaunchPlan, copyableCommand, resumeDirectory } from '../host/launch.js';
 
-const plan = { kind: 'cli', command: 'codex', args: ['resume', "it's"], cwd: '/work/my proj' };
+const plan = { kind: 'cli', command: 'codex', args: ['resume', "it's"], cwd: '/work/my proj', display: "codex resume it's" };
 
-test('the resume script loads ~/.zshrc so version-managed runtimes are on PATH', () => {
-  const script = posixResumeScript(plan, null, 'codex resume');
-  assert.equal(script.split('\n')[0], '#!/bin/zsh -il');
-  assert.match(script, /^cd '\/work\/my proj' \|\|/m);
-  assert.match(script, /^'codex' 'resume' 'it'\\''s'$/m);
+test('buildLaunchPlan substitutes session id and cwd for CLI agents and supports DSH sessions', () => {
+  const cli = buildLaunchPlan(
+    { id: 'claude-code', name: 'Claude Code', resume: { kind: 'cli', command: 'claude', args: ['--resume', '{id}'] } },
+    { id: 'claude-code:abc', agentId: 'claude-code', nativeId: 'abc', projectPath: '/work/app' },
+  );
+  assert.deepEqual(cli, {
+    kind: 'cli',
+    command: 'claude',
+    args: ['--resume', 'abc'],
+    cwd: '/work/app',
+    display: 'claude --resume abc',
+  });
+  const dsh = buildLaunchPlan(
+    { id: 'deepseek-harness', name: 'DSH', resume: { kind: 'dsh' } },
+    { id: 'deepseek-harness:s1', agentId: 'deepseek-harness', nativeId: 's1', projectPath: '/work/app' },
+  );
+  assert.equal(dsh.kind, 'dsh');
+  assert.equal(dsh.sessionId, 's1');
 });
 
-test('a resolved CLI puts its own folder first on PATH', () => {
-  const script = posixResumeScript(plan, '/Users/u/.nvm/versions/node/v24/bin/codex', 'codex resume');
-  assert.match(script, /^export PATH='\/Users\/u\/\.nvm\/versions\/node\/v24\/bin':"\$PATH"$/m);
-  assert.match(script, /^'\/Users\/u\/\.nvm\/versions\/node\/v24\/bin\/codex' 'resume'/m);
-});
-
-test('a session whose project folder is gone is not resumed somewhere else', async () => {
-  const { mkdtemp, rm } = await import('node:fs/promises');
-  const { tmpdir } = await import('node:os');
-  const { join } = await import('node:path');
-  const { launchInTerminal } = await import('../host/launch.js');
+test('a session whose project folder is gone is refused by resumeDirectory with cwdMissing', async () => {
   const dataDir = await mkdtemp(join(tmpdir(), 'ah-launch-'));
   try {
-    const result = await launchInTerminal({ ...plan, cwd: join(dataDir, 'deleted-project') }, { dataDir });
-    assert.equal(result.ok, false);
-    assert.equal(result.code, 'cwdMissing');
-    const notFolder = await launchInTerminal({ ...plan, cwd: import.meta.filename }, { dataDir });
-    assert.equal(notFolder.code, 'cwdMissing', 'a file is not a project folder');
+    await assert.rejects(
+      resumeDirectory({ ...plan, cwd: join(dataDir, 'deleted-project') }),
+      (error) => error?.code === 'cwdMissing',
+    );
+    await assert.rejects(
+      resumeDirectory({ ...plan, cwd: import.meta.filename }),
+      (error) => error?.code === 'cwdMissing',
+      'a file is not a project folder',
+    );
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test('copyableCommand quotes metacharacters and keeps safe words bare', { skip: process.platform === 'win32' }, () => {
+  assert.equal(copyableCommand(plan), "cd '/work/my proj' && codex resume 'it'\\''s'");
 });

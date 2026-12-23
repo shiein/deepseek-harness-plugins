@@ -1,6 +1,7 @@
 import { apply as applyAssets } from './features/assets/index.js';
 import { apply as applyUsage } from './features/usage/index.js';
 import { apply as applyHistory } from './features/history/index.js';
+import { apply as applyWorkspace } from './features/workspace/index.js';
 
 export const name = 'agent-center';
 export const inject = ['webServer'];
@@ -10,6 +11,7 @@ const FEATURE_HEALTH_ROUTES = [
   '/api/dsh-agent-assets/health',
   '/api/dsh-agent-usage/health',
   '/api/dsh-agent-history/health',
+  '/api/dsh-agent-workspace/health',
 ];
 
 export function apply(ctx, config = {}) {
@@ -23,5 +25,6 @@ export function apply(ctx, config = {}) {
 
   applyAssets(ctx);
   applyUsage(ctx, config.usage);
-  applyHistory(ctx, config.history);
+  const history = applyHistory(ctx, config.history);
+  applyWorkspace(ctx, { history, config: config.workspace });
 }

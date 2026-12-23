@@ -13,9 +13,10 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const AGENT_ASSETS = 'dsh-agent-center/features/assets';
+const AGENT_WORKSPACE = 'dsh-agent-center/features/workspace';
 const SCANNERS = ['dsh-agent-center/features/history', 'dsh-agent-center/features/usage'];
 const TARGETS = {
-  'loopback.js': [AGENT_ASSETS, 'dsh-business-flow', ...SCANNERS],
+  'loopback.js': [AGENT_ASSETS, AGENT_WORKSPACE, 'dsh-business-flow', ...SCANNERS],
   'concurrency.js': SCANNERS,
   'context.js': SCANNERS,
   'fingerprint-cache.js': SCANNERS,

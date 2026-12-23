@@ -1,5 +1,5 @@
 // Serialized by build.mjs into a single DSH ModuleLoader factory.
-export function createClient(require, factories, createTerminalPanel, loadXterm, terminalCss) {
+export function createClient(require, factories, createTerminalView, loadXterm, terminalCss) {
   const React = require('react');
   const h = React.createElement;
   const panelId = 'agent-center';
@@ -7,22 +7,29 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
   const labels = {
     zh: {
       title: 'Agent 中心', assets: '资产', usage: 'Token 用量', history: '历史对话',
-      idle: '未运行', running: '运行中', closed: '已关闭', unknown: '状态未知',
-      close: '关闭终端', exitCode: '退出码', disconnected: '终端连接中断', truncated: '部分终端输出已超出保留上限',
+      starting: '启动中', running: '进行中', working: '进行中', blocked: '待操作',
+      error: '出错', done: '已完成', unknown: '未上报', idle: '空闲', exited: '已退出',
+      close: '关闭终端', exitCode: '退出码', disconnected: '连接已中断，任务仍在运行。正在重连…',
     },
     en: {
       title: 'Agent Center', assets: 'Assets', usage: 'Token Usage', history: 'History',
-      idle: 'Inactive', running: 'Running', closed: 'Closed', unknown: 'Status unknown',
-      close: 'Close terminal', exitCode: 'Exit code', disconnected: 'Terminal disconnected', truncated: 'Some terminal output exceeded the retention limit',
+      starting: 'Starting', running: 'Working', working: 'Working', blocked: 'Needs input',
+      error: 'Error', done: 'Done', unknown: 'No status', idle: 'Idle', exited: 'Exited',
+      close: 'Close terminal', exitCode: 'Exit code', disconnected: 'Connection lost; tasks are still running. Reconnecting…',
     },
   };
   const statusPaths = {
-    idle: 'M5 4v8M11 4v8',
-    running: 'M5 3.5 12 8l-7 4.5z',
-    closed: 'M4.5 4.5l7 7m0-7-7 7',
+    blocked: 'M8 3a5 5 0 1 0 0 10V3z',
+    error: 'M4.5 4.5l7 7m0-7-7 7',
+    done: 'M3.5 8.5l3 3 6-6.5',
+    working: 'M8 3.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9z',
+    starting: 'M8 3.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9z',
     unknown: 'M4 8h8',
+    idle: 'M8 3.5a4.5 4.5 0 1 0 0 9 4.5 4.5 0 1 0 0-9z',
+    exited: 'M4.5 4.5h7v7h-7z',
   };
-  const TerminalPanel = createTerminalPanel(React, loadXterm);
+  const workspace = createTerminalView(React, loadXterm);
+  const { TerminalView, createWorkspaceStream, api: workspaceApi } = workspace;
 
   function Icon({ size = 22 } = {}) {
     return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
@@ -34,6 +41,7 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
   function apply(ctx) {
     const panels = Object.fromEntries(features.map((id) => [id, factories[id](React, ctx)]));
     const getLabels = () => labels[panels.assets.props.t.currentLocale()];
+    const stream = createWorkspaceStream();
     const activeStorageKey = 'dsh-agent-center:active';
     let rememberedActive = null;
     const readRememberedActive = () => {
@@ -53,7 +61,7 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
           else sessionStorage.removeItem(activeStorageKey);
         }
       } catch {
-        // ignore storage errors
+        // ignore
       }
     };
 
@@ -61,127 +69,83 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
       const [, refreshLocale] = React.useReducer((revision) => revision + 1, 0);
       const initialSaved = readRememberedActive();
       const [active, setActiveState] = React.useState(features.includes(initialSaved) ? initialSaved : features[0]);
-      const [terminals, setTerminals] = React.useState([]);
+      const [terminals, setTerminals] = React.useState(stream.getLastRoster().terminals || []);
+      const [connected, setConnected] = React.useState(stream.isConnected());
+      const [termError, setTermError] = React.useState('');
       const tablist = React.useRef(null);
-      const sequence = React.useRef(0);
-      const handles = React.useRef(new Map());
       const userSwitched = React.useRef(false);
       const pendingRestore = React.useRef(
         typeof initialSaved === 'string' && initialSaved.startsWith('terminal:')
           ? initialSaved.slice('terminal:'.length)
           : null,
       );
+
       React.useEffect(() => panels.assets.props.subscribeLocale(refreshLocale), []);
       React.useEffect(() => {
         tablist.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }, [active]);
       React.useEffect(() => {
+        const release = stream.acquire();
+        const offRoster = stream.on('roster', (data) => {
+          const list = Array.isArray(data?.terminals) ? data.terminals : [];
+          setTerminals(list);
+          const wanted = pendingRestore.current;
+          if (wanted) {
+            pendingRestore.current = null;
+            if (!userSwitched.current) {
+              if (list.some((item) => item.id === wanted)) {
+                setActiveState(`terminal-${wanted}`);
+              } else {
+                writeRememberedActive(features[0]);
+              }
+            }
+          }
+        });
+        const offConn = stream.on('connection', ({ connected: next }) => setConnected(Boolean(next)));
+        return () => {
+          offRoster();
+          offConn();
+          release();
+        };
+      }, []);
+
+      React.useEffect(() => {
         if (features.includes(active)) {
           if (!pendingRestore.current) writeRememberedActive(active);
           return;
         }
-        const current = terminals.find((entry) => entry.id === active);
-        if (current?.terminalId) {
+        if (active.startsWith('terminal-')) {
           pendingRestore.current = null;
-          writeRememberedActive(`terminal:${current.terminalId}`);
+          writeRememberedActive(`terminal:${active.slice('terminal-'.length)}`);
         }
-      }, [active, terminals]);
-      React.useEffect(() => {
-        let cancelled = false;
-        const wantedTerminalId = pendingRestore.current;
-        TerminalPanel.list().then((result) => {
-          if (cancelled) return;
-          pendingRestore.current = null;
-          const listed = Array.isArray(result?.terminals) ? result.terminals : [];
-          if (listed.length === 0) {
-            if (wantedTerminalId && !userSwitched.current) writeRememberedActive(features[0]);
-            return;
-          }
-          setTerminals((tabs) => {
-            const next = [...tabs];
-            for (const item of listed) {
-              if (next.some((entry) => entry.terminalId === item.id)) continue;
-              if (item.status !== 'closed' && next.some((entry) => !entry.terminalId && entry.sessionId === item.sessionId)) {
-                continue;
-              }
-              next.push({
-                id: `terminal-${item.id}`,
-                terminalId: item.id,
-                sessionId: item.sessionId || '',
-                title: item.title || item.projectPath || item.sessionId || getLabels().title,
-                projectPath: item.projectPath || '',
-                cols: item.cols,
-                rows: item.rows,
-                status: item.status || 'idle',
-              });
-            }
-            return next;
-          });
-          if (wantedTerminalId && !userSwitched.current) {
-            if (listed.some((item) => item.id === wantedTerminalId)) {
-              setActiveState(`terminal-${wantedTerminalId}`);
-            } else {
-              writeRememberedActive(features[0]);
-            }
-          }
-        }).catch((error) => {
-          pendingRestore.current = null;
-          if (!cancelled) console.warn('[agent-center] terminal list failed', error);
-        });
-        return () => { cancelled = true; };
-      }, []);
+      }, [active]);
+
       const copy = getLabels();
       const setActive = React.useCallback((nextId) => {
         pendingRestore.current = null;
         userSwitched.current = true;
+        setTermError('');
         setActiveState(nextId);
       }, []);
-      const updateStatus = React.useCallback((id, status) => {
-        setTerminals((tabs) => {
-          const tab = tabs.find((entry) => entry.id === id);
-          return tab && tab.status !== status ? tabs.map((entry) => entry === tab ? { ...tab, status } : entry) : tabs;
-        });
-      }, []);
-      const attachTerminal = React.useCallback((id, terminalId) => {
-        setTerminals((tabs) => {
-          const duplicate = tabs.find((entry) => entry.id !== id && entry.terminalId === terminalId);
-          if (duplicate) return tabs.filter((entry) => entry.id !== id);
-          const tab = tabs.find((entry) => entry.id === id);
-          return tab && tab.terminalId !== terminalId
-            ? tabs.map((entry) => (entry === tab ? { ...tab, terminalId } : entry))
-            : tabs;
-        });
-      }, []);
-      const registerHandle = React.useCallback((id, handle) => {
-        if (handle) handles.current.set(id, handle);
-        else handles.current.delete(id);
-      }, []);
 
-      function openTerminal(sessionId, title) {
-        const existing = terminals.find((tab) => tab.sessionId === sessionId && tab.status !== 'closed' && (tab.terminalId || tab.status !== 'idle'));
-        if (existing) {
-          setActive(existing.id);
-          return;
-        }
-        const id = `terminal-${++sequence.current}`;
-        setTerminals((tabs) => [{ id, terminalId: null, sessionId, title, status: 'starting' }, ...tabs]);
-        setActive(id);
+      const activeTerminalId = active.startsWith('terminal-') ? active.slice('terminal-'.length) : null;
+      const activeTerminal = activeTerminalId ? terminals.find((entry) => entry.id === activeTerminalId) || null : null;
+
+      async function openTerminal(sessionId) {
+        const result = await workspaceApi.resume(sessionId, 100, 30);
+        setActive(`terminal-${result.id}`);
+        return result;
       }
 
       function closeTerminal(id) {
-        const target = terminals.find((tab) => tab.id === id);
-        const handle = handles.current.get(id);
-        handles.current.delete(id);
-        setTerminals((tabs) => tabs.filter((tab) => tab.id !== id));
-        if (active === id) {
+        const tabId = `terminal-${id}`;
+        if (active === tabId) {
           setActive('history');
           tablist.current?.querySelector('#agent-center-tab-history')?.focus();
         }
-        Promise.resolve(target?.terminalId || handle?.terminalId || handle?.started)
-          .then((hostId) => hostId && TerminalPanel.close(hostId))
-          .catch((error) => {
-            console.warn('[agent-history] terminal close failed', error);
-          });
+        workspaceApi.close(id).catch((error) => {
+          setTermError(error?.message || String(error));
+        });
       }
 
       function onTabKey(event, index) {
@@ -198,7 +162,7 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
         tabs[next].focus();
       }
 
-      function tabProps(id, index) {
+      function tabProps(id, index, rawTerminalId) {
         return {
           type: 'button',
           role: 'tab',
@@ -208,9 +172,9 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
           tabIndex: active === id ? 0 : -1,
           onClick: () => setActive(id),
           onKeyDown: (event) => {
-            if (index >= features.length && event.key === 'Delete') {
+            if (rawTerminalId && event.key === 'Delete') {
               event.preventDefault();
-              closeTerminal(id);
+              closeTerminal(rawTerminalId);
             } else {
               onTabKey(event, index);
             }
@@ -219,28 +183,38 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
       }
 
       return h('div', { className: 'dac-root' },
-        h('style', null, css + (terminals.length ? `.dac-terminal-view { ${terminalCss} }` : '')),
+        h('style', null, css + (terminals.length || activeTerminalId ? `.dac-terminal-view { ${terminalCss} }` : '')),
         h('div', { className: 'dac-top' },
           h('div', { className: 'dac-title' }, copy.title),
           h('div', { className: 'dac-tabs', role: 'tablist', 'aria-label': copy.title, ref: tablist },
-            features.map((id, index) => h('button', { key: id, ...tabProps(id, index) }, copy[id])),
-            terminals.map((tab, index) => {
-              const status = tab.status === 'starting' ? 'idle' : tab.status;
-              return h('div', { className: 'dac-terminal-tab', key: tab.id, role: 'presentation' },
+            features.map((id, index) => h('button', { key: id, ...tabProps(id, index, null) }, copy[id])),
+            terminals.map((term, index) => {
+              const st = term.status?.state || 'unknown';
+              const tabId = `terminal-${term.id}`;
+              const label = copy[st] || copy.unknown;
+              return h('div', { className: 'dac-terminal-tab', key: term.id, role: 'presentation' },
                 h('button', {
-                  ...tabProps(tab.id, features.length + index),
+                  ...tabProps(tabId, features.length + index, term.id),
                   className: 'dac-terminal-title',
-                  title: `${tab.title} · ${copy[status]}`,
-                  'aria-label': `${tab.title} · ${copy[status]}`,
+                  title: `${term.title} · ${label}`,
+                  'aria-label': `${term.title} · ${label}`,
                 },
                 h('svg', {
-                  className: `dac-terminal-status is-${status}`, 'aria-hidden': true, viewBox: '0 0 16 16',
-                }, h('path', { d: statusPaths[status], stroke: 'currentColor', strokeWidth: 1.65, fill: status === 'running' ? 'currentColor' : 'none', strokeLinecap: 'round', strokeLinejoin: 'round' })),
-                h('span', null, tab.title)),
+                  className: `dac-terminal-status is-${st}`, 'aria-hidden': true, viewBox: '0 0 16 16',
+                }, h('path', {
+                  d: statusPaths[st] || statusPaths.unknown,
+                  stroke: 'currentColor',
+                  strokeWidth: 1.5,
+                  fill: st === 'working' || st === 'blocked' ? 'currentColor' : 'none',
+                  strokeDasharray: st === 'starting' ? '2 2' : undefined,
+                  strokeLinecap: 'round',
+                  strokeLinejoin: 'round',
+                })),
+                h('span', null, term.title)),
                 h('button', {
                   type: 'button', className: 'dac-terminal-close', tabIndex: -1,
-                  title: copy.close, 'aria-label': `${copy.close} · ${tab.title}`,
-                  onClick: () => closeTerminal(tab.id),
+                  title: copy.close, 'aria-label': `${copy.close} · ${term.title}`,
+                  onClick: () => closeTerminal(term.id),
                 }, '×'),
               );
             }),
@@ -258,16 +232,27 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
           }, active === id || (id === 'history' && active.startsWith('terminal-'))
             ? h(Page, { ...props, useSessions, ...(id === 'history' ? { openTerminal } : {}) }) : null);
         }),
-        terminals.map((tab) => h('section', {
-          key: tab.id,
-          className: 'dac-panel',
-          role: 'tabpanel',
-          id: `${panelId}-panel-${tab.id}`,
-          'aria-labelledby': `${panelId}-tab-${tab.id}`,
-          hidden: active !== tab.id,
-        }, h(TerminalPanel, {
-          tab, visible: active === tab.id, onStatus: updateStatus, onAttach: attachTerminal, registerHandle, copy,
-        }))),
+        activeTerminalId
+          ? h('section', {
+            className: 'dac-panel dac-terminal',
+            role: 'tabpanel',
+            id: `${panelId}-panel-terminal-${activeTerminalId}`,
+            'aria-labelledby': `${panelId}-tab-terminal-${activeTerminalId}`,
+          },
+          h(TerminalView, {
+            stream,
+            terminalId: activeTerminalId,
+            terminalInfo: activeTerminal,
+            visible: true,
+            onError: setTermError,
+          }),
+          !connected ? h('div', { className: 'dac-terminal-notice', role: 'status' }, copy.disconnected) : null,
+          termError ? h('div', { className: 'dac-terminal-notice', role: 'alert' }, termError) : null,
+          activeTerminal?.process === 'exited'
+            ? h('div', { className: 'dac-terminal-notice', role: 'status' },
+              activeTerminal.exitCode == null ? copy.exited : `${copy.exited} · ${copy.exitCode} ${activeTerminal.exitCode}`)
+            : null)
+          : null,
       );
     }
 
@@ -308,13 +293,14 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
 .dac-tabs .dac-terminal-title { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; min-width: 0; }
 .dac-terminal-title span { overflow: hidden; text-overflow: ellipsis; }
 .dac-tabs .dac-terminal-close { padding: 0 6px; font-size: 15px; }
-.dac-terminal-status { width: 14px; height: 14px; flex: none; color: #c38b26; }
-.dac-terminal-status.is-running { color: #29965f; }
-.dac-terminal-status.is-closed { color: var(--dsw-alias-label-secondary); }
-.dac-terminal-status.is-unknown { color: var(--dsw-alias-label-tertiary, #818895); }
-.dac-terminal { display: flex; flex-direction: column; height: 100%; background: #17191c; color: #e7eaf0; }
-.dac-terminal-view { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 8px 10px 4px; overflow: hidden; }
-.dac-terminal-notice { flex: none; padding: 6px 10px; border-top: 1px solid #383d44; font-size: 12px; overflow-wrap: anywhere; }
+.dac-terminal-status { width: 14px; height: 14px; flex: none; color: var(--dsw-alias-label-tertiary, #818895); }
+.dac-terminal-status.is-blocked { color: #8a6100; }
+.dac-terminal-status.is-error { color: #c4322b; }
+.dac-terminal-status.is-done { color: #1a7f4b; }
+.dac-terminal-status.is-working { color: #2f62d9; }
+.dac-terminal { display: flex; flex-direction: column; height: 100%; background: #151517; color: #f1f3f7; }
+.dac-terminal-view { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 12px 16px; overflow: hidden; }
+.dac-terminal-notice { flex: none; padding: 6px 12px; border-top: 1px solid #383d44; font-size: 12px; overflow-wrap: anywhere; }
 `;
 
   return { inject: ['slots', 'locale'], apply };

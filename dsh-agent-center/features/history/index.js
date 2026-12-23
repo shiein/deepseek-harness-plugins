@@ -8,8 +8,7 @@
  *   POST /api/dsh-agent-history/scan       -> run one scan and return the new snapshot
  *   GET  /api/dsh-agent-history/session    -> one session's messages (lazy transcript read)
  *   GET  /api/dsh-agent-history/timeline   -> one project's merged multi-agent message timeline
- *   POST /api/dsh-agent-history/launch     -> resume one session (system terminal / embedded terminal / DSH GUI)
- *   POST /api/dsh-agent-history/terminal   -> control one owned embedded terminal
+ *   POST /api/dsh-agent-history/launch     -> DSH session open or copyable resume command (dryRun)
  *   GET  /api/dsh-agent-history/search     -> sessions matching ?q= (metadata of all, text of recent ones)
  *   GET  /api/dsh-agent-history/projects   -> folders the user opened (most recent first)
  *   POST /api/dsh-agent-history/projects/open | /projects/remove -> record / forget one folder
@@ -28,9 +27,8 @@ import { runWithConcurrency } from './host/concurrency.js';
 import { loadSnapshot } from './host/scanner.js';
 import { TranscriptReaderPool } from './host/transcript-reader-pool.js';
 import { TranscriptReader, buildTimeline } from './host/transcript.js';
-import { buildLaunchPlan, copyableCommand, launchInTerminal } from './host/launch.js';
-import { EmbeddedTerminals, terminalSize } from './host/embedded-terminal.js';
-import { projectKey, projectName, snapshotSignature } from './host/model.js';
+import { buildLaunchPlan, copyableCommand, resolveExecutable } from './host/launch.js';
+import { comparablePath, normalizeProjectPath, projectKey, projectName, snapshotSignature } from './host/model.js';
 import { OpenedProjects } from './host/opened-projects.js';
 
 const SCAN_WORKER_URL = new URL('./host/scan-worker.js', import.meta.url);
@@ -42,7 +40,6 @@ const ROUTES = {
   session: '/api/dsh-agent-history/session',
   timeline: '/api/dsh-agent-history/timeline',
   launch: '/api/dsh-agent-history/launch',
-  terminal: '/api/dsh-agent-history/terminal',
   health: '/api/dsh-agent-history/health',
   projects: '/api/dsh-agent-history/projects',
   projectsOpen: '/api/dsh-agent-history/projects/open',
@@ -66,11 +63,6 @@ const JSON_HEADERS = {
   'content-type': 'application/json; charset=utf-8',
   'cache-control': 'no-store',
 };
-
-function isTerminalRequest(request) {
-  return isLoopbackRequest(request, { checkReferer: true })
-    && /^application\/json\s*(;|$)/i.test(request.headers['content-type'] || '');
-}
 
 /**
  * @param {import('node:http').ServerResponse} res
@@ -146,8 +138,10 @@ export function apply(ctx, config = {}) {
   let activeWorker = null;
 
   const logger = typeof ctx.logger?.info === 'function' ? ctx.logger : null;
+  if (config && 'terminalApp' in config && config.terminalApp !== undefined) {
+    logger?.warn?.('[agent-history] config.terminalApp is ignored because system terminal launch has been removed');
+  }
   const opened = new OpenedProjects(dataDir);
-  const terminals = new EmbeddedTerminals(logger);
 
   /** Shared guard + error envelope for the small JSON routes. */
   const jsonRoute = (path, method, run) => ({
@@ -403,13 +397,6 @@ export function apply(ctx, config = {}) {
         if (request.method !== 'POST') return writeJson(response, 405, { ok: false, error: `method not allowed: ${request.method}` });
         const body = await readJsonBody(request);
         if (!body || typeof body.sessionId !== 'string') return writeJson(response, 400, { ok: false, error: 'sessionId required' });
-        const embedded = body.terminal === 'embedded';
-        if (!embedded && body.terminal !== undefined && body.terminal !== 'system') {
-          return writeJson(response, 400, { ok: false, error: 'Unknown terminal choice' });
-        }
-        if (embedded && !isTerminalRequest(request)) {
-          return writeJson(response, 403, { ok: false, error: 'forbidden: same-origin JSON required' });
-        }
         const current = await getSnapshot();
         const session = current?.sessions.find((entry) => entry.id === body.sessionId);
         if (!session) return writeJson(response, 404, { ok: false, error: 'unknown session' });
@@ -424,47 +411,10 @@ export function apply(ctx, config = {}) {
         if (body.dryRun === true) {
           return writeJson(response, 200, { ok: true, plan, dryRun: true, copy });
         }
-        if (embedded) {
-          try {
-            const size = terminalSize(body);
-            const title = typeof body.title === 'string' && body.title.trim() !== ''
-              ? body.title.trim()
-              : (session.title || projectName(session.projectPath));
-            const { id, reused } = await terminals.start(ctx.get?.('subprocess'), plan, size, {
-              sessionId: session.id,
-              title,
-              projectPath: session.projectPath || plan.cwd || '',
-            });
-            return writeJson(response, 200, { ok: true, id, reused });
-          } catch (error) {
-            return writeJson(response, 200, { ok: false, error: String(error?.message ?? error), code: error?.code === 'cwdMissing' ? error.code : undefined, plan });
-          }
-        }
-        const result = await launchInTerminal(plan, { dataDir, config });
-        if (!result.ok) {
-          logger?.warn?.(`[agent-history] launch failed for ${session.id}: ${result.error || ''}`);
-        }
-        writeJson(response, 200, { ok: result.ok, plan, terminal: result.terminal, error: result.error, code: result.code, copy });
-      },
-    },
-    {
-      kind: 'exact',
-      path: ROUTES.terminal,
-      handler: async (request, response) => {
-        if (!isTerminalRequest(request)) return writeJson(response, 403, { ok: false, error: 'forbidden: same-origin JSON required' });
-        if (request.method !== 'POST') return writeJson(response, 405, { ok: false, error: 'method not allowed' });
-        const body = await readJsonBody(request);
-        if (body?.action === 'list') {
-          return writeJson(response, 200, { ok: true, terminals: terminals.list() });
-        }
-        if (typeof body?.id !== 'string' || body.id.length !== 36) return writeJson(response, 400, { ok: false, error: 'terminal id required' });
-        try {
-          const result = await terminals.request(body);
-          if (!result) return writeJson(response, 404, { ok: false, error: 'Terminal is no longer available' });
-          writeJson(response, 200, { ok: true, ...result });
-        } catch (error) {
-          writeJson(response, 400, { ok: false, error: String(error?.message ?? error) });
-        }
+        return writeJson(response, 400, {
+          ok: false,
+          error: 'System terminal launch has been removed; resume CLI sessions via /api/dsh-agent-workspace/resume or pass dryRun: true to copy the command.',
+        });
       },
     },
     jsonRoute(ROUTES.search, 'GET', async (_body, request) => search(requestUrl(request).searchParams.get('q') || '')),
@@ -503,7 +453,6 @@ export function apply(ctx, config = {}) {
     void activeWorker?.terminate();
     activeWorker = null;
     readerPool.dispose();
-    return terminals.dispose();
   }, 'agent-history: scan worker');
 
   ctx.effect(() => {
@@ -513,4 +462,66 @@ export function apply(ctx, config = {}) {
       for (const dispose of disposers) dispose();
     };
   }, 'agent-history: routes');
+
+  return Object.freeze({
+    getSnapshot: () => getSnapshot(),
+    buildResumePlan: async (sessionId) => {
+      const current = await getSnapshot();
+      const session = current?.sessions.find((entry) => entry.id === sessionId);
+      if (!session) return { error: 'unknown session', status: 404 };
+      const agent = current?.agents.find((entry) => entry.id === session.agentId);
+      if (!agent) return { error: 'unknown agent', status: 404 };
+      const plan = buildLaunchPlan(agent, session, config);
+      return { session, agent, plan };
+    },
+    findCreateAgent: async (agentId) => {
+      const current = await getSnapshot();
+      const agent = current?.agents.find((entry) => entry.id === agentId);
+      if (!agent || agent.resume?.kind !== 'cli' || typeof agent.resume.command !== 'string' || agent.resume.command.trim() === '') {
+        return null;
+      }
+      return { id: agent.id, name: agent.name, command: agent.resume.command };
+    },
+    listCliAgents: async () => {
+      const current = await getSnapshot();
+      return (current?.agents ?? [])
+        .filter((agent) => agent?.resume?.kind === 'cli' && typeof agent.resume.command === 'string' && agent.resume.command.trim() !== '')
+        .map((agent) => ({
+          id: agent.id,
+          name: agent.name,
+          command: agent.resume.command,
+          detected: resolveExecutable(agent.resume.command) !== null,
+        }));
+    },
+    listProjects: async () => {
+      const [openedList, current] = await Promise.all([opened.list(), getSnapshot()]);
+      const map = new Map();
+      for (const item of openedList) {
+        const path = normalizeProjectPath(item.path);
+        const key = comparablePath(path);
+        if (!key) continue;
+        map.set(key, { path, name: projectName(path), opened: true, lastActiveAt: item.openedAt || 0 });
+      }
+      for (const session of current?.sessions ?? []) {
+        const path = normalizeProjectPath(session.projectPath);
+        const key = comparablePath(path);
+        if (!key) continue;
+        const prev = map.get(key);
+        if (prev) {
+          prev.lastActiveAt = Math.max(prev.lastActiveAt, session.updatedAt || 0);
+        } else {
+          map.set(key, { path, name: projectName(path), opened: false, lastActiveAt: session.updatedAt || 0 });
+        }
+      }
+      return [...map.values()].sort((a, b) => (Number(b.opened) - Number(a.opened)) || (b.lastActiveAt - a.lastActiveAt));
+    },
+    isAllowedProject: async (rawPath) => {
+      const target = comparablePath(rawPath);
+      if (!target) return false;
+      const openedList = await opened.list();
+      if (openedList.some((item) => comparablePath(item.path) === target)) return true;
+      const current = await getSnapshot();
+      return Boolean(current?.sessions?.some((session) => comparablePath(session.projectPath) === target));
+    },
+  });
 }

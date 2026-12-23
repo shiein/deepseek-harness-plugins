@@ -17,7 +17,7 @@ before(async () => {
   bundle = join(root, 'package');
   await mkdir(bundle);
   await Promise.all(['package.json', 'index.js'].map((name) => cp(new URL(`../${name}`, import.meta.url), join(bundle, name))));
-  for (const feature of ['assets', 'usage', 'history']) {
+  for (const feature of ['assets', 'usage', 'history', 'workspace']) {
     const destination = join(bundle, 'features', feature);
     await mkdir(destination, { recursive: true });
     for (const name of ['index.js', 'host']) {
@@ -95,7 +95,7 @@ test('an isolated bundle serves all three features and reads existing data in pl
     assert.equal(usage.payload.snapshot.totalTokens, 17);
     assert.equal(history.status, 200);
     assert.equal(history.payload.snapshot.scannedAt, 5);
-    for (const feature of ['assets', 'usage', 'history']) {
+    for (const feature of ['assets', 'usage', 'history', 'workspace']) {
       const path = `/api/dsh-agent-${feature}/health`;
       const health = await host.get(path);
       assert.equal(health.payload.plugin, manifest.name);
@@ -114,7 +114,7 @@ test('an isolated bundle serves all three features and reads existing data in pl
 });
 
 test('a retired Host row already using a route blocks activation before any effects start', () => {
-  for (const feature of ['assets', 'usage', 'history']) {
+  for (const feature of ['assets', 'usage', 'history', 'workspace']) {
     const host = createHost();
     const path = `/api/dsh-agent-${feature}/health`;
     const route = { kind: 'exact', path, handler: () => {} };
@@ -195,18 +195,7 @@ test('the browser artifact registers one sidebar entry and opens each real featu
   locale.active = 'en';
   assert.equal(sidebar.label(), 'Agent Center');
   assert.equal(render().children[1].children[1].children[0][2].children[0], 'History');
-  const openTerminal = render().children[2][2].children[0].props.openTerminal;
-  openTerminal('a:1', 'First project');
-  render().children[2][2].children[0].props.openTerminal('a:2', 'Second project');
-  const page = render();
-  const terminalTabs = page.children[1].children[1].children[1].map((entry) => entry.children[0].props);
-  assert.deepEqual(Array.from(terminalTabs, (tab) => tab.title), ['Second project · Inactive', 'First project · Inactive']);
-  assert.deepEqual(Array.from(terminalTabs, (tab) => tab['aria-selected']), [true, false]);
-  const terminalPanels = page.children[3];
-  terminalPanels[0].children[0].props.onStatus('terminal-2', 'running');
-  assert.equal(render().children[1].children[1].children[1][0].children[0].props.title, 'Second project · Running');
-  terminalPanels[0].children[0].props.onStatus('terminal-2', 'closed');
-  assert.equal(render().children[1].children[1].children[1][0].children[0].props.title, 'Second project · Closed');
+  assert.equal(typeof render().children[2][2].children[0].props.openTerminal, 'function');
   for (const dispose of effects) dispose();
   assert.equal(registrations.size, 0);
 });

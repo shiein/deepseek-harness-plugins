@@ -12,11 +12,22 @@
     "./icon": "./icon.svg"
   },
   "files": [
-    "index.js", "generated/client.js", "locale/", "icon.svg", "cordis.patch.yml", "README.md",
-    "features/*/index.js", "features/*/host/**/*.js", "features/*/*.md", "features/*/docs/*.md"
+    "index.js",
+    "generated/client.js",
+    "generated/host-vt.js",
+    "locale/",
+    "icon.svg",
+    "cordis.patch.yml",
+    "README.md",
+    "features/*/index.js",
+    "features/*/host/**/*.js",
+    "features/*/*.md",
+    "features/*/docs/*.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,
@@ -36,6 +47,8 @@
   },
   "devDependencies": {
     "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-serialize": "0.14.0",
+    "@xterm/headless": "6.0.0",
     "@xterm/xterm": "6.0.0"
   }
 }

@@ -1,116 +1,19 @@
 /**
- * Resume launcher quoting and the loopback fence.
- *
- *   node --test test/
+ * Copyable command quoting, loopback fence, and system-terminal removal guard.
  */
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import { after, test } from 'node:test';
 
 import { apply } from '../index.js';
-import {
-  copyableCommand, findWindowsTerminal, launchInTerminal, posixResumeScript, windowsResumeScript, windowsTerminalArgs,
-} from '../host/launch.js';
+import { copyableCommand } from '../host/launch.js';
 
 const root = mkdtempSync(join(tmpdir(), 'agent-history-security-'));
 after(() => rmSync(root, { recursive: true, force: true }));
-
-const posixShell = process.platform !== 'win32' && existsSync('/bin/zsh');
-
-test('a session id or folder name cannot run commands in the resume script', { skip: !posixShell }, async () => {
-  const bin = join(root, 'bin');
-  mkdirSync(bin);
-  writeFileSync(join(bin, 'open'), '#!/bin/sh\nexit 0\n');
-  chmodSync(join(bin, 'open'), 0o755);
-  const marker = join(root, 'executed');
-  const payload = `$(touch ${marker})`;
-  const cwd = join(root, 'project');
-  mkdirSync(cwd);
-  const plan = {
-    kind: 'cli', command: '/usr/bin/true', args: ['--resume', `abc${payload}\`touch ${marker}\``], cwd,
-    display: `/usr/bin/true --resume abc${payload}\`touch ${marker}\``,
-  };
-  const dataDir = join(root, 'data');
-  const originalPath = process.env.PATH;
-  process.env.PATH = `${bin}:${originalPath}`;
-  try {
-    assert.equal((await launchInTerminal(plan, { dataDir, config: {} })).ok, true);
-  } finally {
-    process.env.PATH = originalPath;
-  }
-  const launchDir = join(dataDir, 'launch');
-  const script = join(launchDir, readdirSync(launchDir).find((name) => name.startsWith('resume-')));
-  const output = execFileSync('/bin/zsh', [script], { encoding: 'utf8' });
-  assert.equal(existsSync(marker), false, 'the payload must stay literal text');
-  assert.ok(output.includes(payload), 'the command line is still shown');
-
-  const missing = { ...plan, cwd: join(root, `gone${payload}`) };
-  assert.equal((await launchInTerminal(missing, { dataDir, config: {} })).code, 'cwdMissing', 'the Host refuses first');
-  // The script keeps its own guard for a folder that disappears between the check and the launch.
-  const raced = join(launchDir, 'raced.command');
-  writeFileSync(raced, posixResumeScript(missing, null, missing.display));
-  try {
-    execFileSync('/bin/zsh', [raced], { encoding: 'utf8' });
-    assert.fail('a missing folder must exit non-zero');
-  } catch (error) {
-    assert.equal(error.status, 1);
-  }
-  assert.equal(existsSync(marker), false, 'the missing-folder message must not expand it either');
-});
-
-test('launch reports what the launcher actually did', { skip: process.platform === 'win32' }, async () => {
-  const plan = { kind: 'cli', command: '/usr/bin/true', args: [], cwd: root, display: 'x' };
-  const withOpen = async (dirName, script) => {
-    const bin = join(root, dirName);
-    mkdirSync(bin);
-    if (script !== undefined) {
-      writeFileSync(join(bin, 'open'), script);
-      chmodSync(join(bin, 'open'), 0o755);
-    }
-    const originalPath = process.env.PATH;
-    process.env.PATH = bin;
-    try {
-      return await launchInTerminal(plan, { dataDir: join(root, 'launch-results'), config: {} });
-    } finally {
-      process.env.PATH = originalPath;
-    }
-  };
-  const ok = await withOpen('open-ok', '#!/bin/sh\nexit 0\n');
-  assert.equal(ok.ok, true);
-  const refused = await withOpen('open-fail', "#!/bin/sh\necho 'Unable to find application named X' >&2\nexit 1\n");
-  assert.equal(refused.ok, false);
-  assert.match(refused.error, /Unable to find application/);
-  const missing = await withOpen('open-missing');
-  assert.equal(missing.ok, false);
-  assert.match(missing.error, /cannot run open/);
-});
-
-test('Windows Terminal is found on PATH or under WindowsApps', () => {
-  const apps = join(root, 'wt-apps');
-  mkdirSync(join(apps, 'Microsoft', 'WindowsApps'), { recursive: true });
-  const alias = join(apps, 'Microsoft', 'WindowsApps', 'wt.exe');
-  writeFileSync(alias, '');
-  assert.equal(findWindowsTerminal({ PATH: join(root, 'nowhere'), LOCALAPPDATA: apps }), alias);
-  assert.equal(findWindowsTerminal({ PATH: `${join(root, 'nowhere')};${join(apps, 'Microsoft', 'WindowsApps')}` }), alias);
-  assert.equal(findWindowsTerminal({ PATH: join(root, 'nowhere') }), null);
-});
-
-test('the Windows resume script keeps paths and percent signs literal', () => {
-  const script = windowsResumeScript('C:\\My Work\\100%done', 'devin', ['--resume', 'abc%PATH%']);
-  assert.deepEqual(script.split('\r\n'), [
-    '@echo off',
-    'chcp 65001 >nul',
-    'cd /d "C:\\My Work\\100%%done"',
-    'devin --resume "abc%%PATH%%"',
-    '',
-  ]);
-  assert.ok(!windowsResumeScript('C:\\a', 'devin', ['x\r\necho injected']).includes('\r\necho injected'));
-  assert.deepEqual(windowsTerminalArgs('C:\\a;b', 'C:\\x y\\r.cmd'), ['-d', 'C:\\a\\;b', 'cmd.exe', '/k', 'C:\\x y\\r.cmd']);
-});
 
 test('the copyable command quotes only what needs quoting', { skip: process.platform === 'win32' }, () => {
   const plan = { kind: 'cli', command: 'codex', args: ['resume', 'abc$(id)', '--cd', '/a b'], cwd: '/tmp/x', display: 'x' };
@@ -142,4 +45,64 @@ test('the loopback fence accepts only this server as the request source', async 
   assert.equal(await statusFor({ 'sec-fetch-site': 'same-origin' }), 200);
   assert.equal(await statusFor({ 'content-type': 'text/plain' }, 'POST'), 403);
   assert.equal(await statusFor({}, 'POST'), 405, 'a bodyless POST (the Client scan) passes the fence');
+});
+
+test('launch route keeps dryRun and DSH sessions, refuses system terminal with 400, and warns once on terminalApp config', async () => {
+  const dataDir = join(root, 'removed-system');
+  const warnings = [];
+  const routes = new Map();
+  const agent = { id: 'demo', name: 'Demo', resume: { kind: 'cli', command: 'demo-cli', args: ['--resume', '{id}'] } };
+  const dshAgent = { id: 'dsh', name: 'DSH', resume: { kind: 'dsh' } };
+  const sessions = [
+    { id: 'demo:1', agentId: 'demo', nativeId: '1', projectPath: root },
+    { id: 'dsh:2', agentId: 'dsh', nativeId: '2', projectPath: root },
+  ];
+  const { mkdirSync } = await import('node:fs');
+  mkdirSync(dataDir, { recursive: true });
+  writeFileSync(join(dataDir, 'last-scan.json'), JSON.stringify({ format: 1, agents: [agent, dshAgent], sessions }));
+
+  apply({
+    logger: { info() {}, warn: (msg) => warnings.push(msg) },
+    webServer: { register: (route) => { routes.set(route.path, route.handler); return () => {}; } },
+    effect: (fn) => { fn(); },
+  }, { dataDir, terminalApp: 'iTerm' });
+
+  assert.equal(routes.has('/api/dsh-agent-history/terminal'), false);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /terminalApp/);
+
+  async function postLaunch(body) {
+    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+      method: 'POST',
+      url: '/api/dsh-agent-history/launch',
+      socket: { remoteAddress: '127.0.0.1' },
+      headers: { host: '127.0.0.1:3080', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin' },
+    });
+    let status = 0;
+    let json = null;
+    await routes.get('/api/dsh-agent-history/launch')(request, {
+      writeHead(code) { status = code; },
+      end(payload) { json = JSON.parse(payload); },
+    });
+    return { status, json };
+  }
+
+  const dry = await postLaunch({ sessionId: 'demo:1', dryRun: true });
+  assert.equal(dry.status, 200);
+  assert.equal(dry.json.ok, true);
+  assert.equal(dry.json.dryRun, true);
+  assert.match(dry.json.copy, /demo-cli --resume 1/);
+
+  const dsh = await postLaunch({ sessionId: 'dsh:2' });
+  assert.equal(dsh.status, 200);
+  assert.equal(dsh.json.ok, true);
+  assert.equal(dsh.json.handledBy, 'client');
+
+  const systemExplicit = await postLaunch({ sessionId: 'demo:1', terminal: 'system' });
+  assert.equal(systemExplicit.status, 400);
+  assert.equal(systemExplicit.json.ok, false);
+
+  const systemOmitted = await postLaunch({ sessionId: 'demo:1' });
+  assert.equal(systemOmitted.status, 400);
+  assert.equal(systemOmitted.json.ok, false);
 });
