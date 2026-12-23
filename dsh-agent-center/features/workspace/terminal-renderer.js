@@ -10,7 +10,7 @@ export function createTerminalRendererModule() {
 
   // Build standard xterm 256-color palette (entries 16..255).
   const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
-  const PALETTE_16_255 = [];
+  const PALETTE_16_255 = new Array(256);
   for (let i = 16; i < 256; i += 1) {
     if (i < 232) {
       const idx = i - 16;
@@ -184,6 +184,45 @@ export function createTerminalRendererModule() {
   }
 
   /**
+   * Compute optically centered, DPR-snapped alphabetic text baseline offset within a cell.
+   * Uses true TextMetrics fontBoundingBoxAscent/Descent when supported, with safe fallback.
+   */
+  function computeFontBaseline(cellH, fontSize, dpr = 1, metrics = null) {
+    const safeDpr = Math.max(0.5, dpr || 1);
+    const ascent = metrics?.fontBoundingBoxAscent;
+    const descent = metrics?.fontBoundingBoxDescent;
+    let raw;
+    if (Number.isFinite(ascent) && Number.isFinite(descent) && (ascent + descent) > 0) {
+      const leading = cellH - (ascent + descent);
+      raw = leading / 2 + ascent;
+    } else {
+      raw = (cellH + fontSize * 0.78) / 2;
+    }
+    const clamped = Math.max(fontSize * 0.7, Math.min(cellH - 1 / safeDpr, raw));
+    return Math.round(clamped * safeDpr) / safeDpr;
+  }
+
+  /**
+   * Decide the maximum number of contiguous ASCII cells safe to batch in one fillText() call
+   * without drifting more than 0.30 physical pixels off the exact cellW grid.
+   */
+  function computeMaxBatchCols(measuredCharW, cellW, dpr = 1) {
+    if (!Number.isFinite(measuredCharW) || measuredCharW <= 0 || !Number.isFinite(cellW) || cellW <= 0) return 1;
+    const drift = Math.abs(measuredCharW - cellW);
+    if (drift < 1e-3) return 64;
+    const budget = 0.3 / Math.max(0.5, dpr || 1);
+    if (drift > budget) return 1;
+    return Math.max(1, Math.min(32, Math.floor(budget / drift)));
+  }
+
+  /**
+   * True for single-width printable ASCII characters safe to batch into a contiguous fillText run.
+   */
+  function canBatchAsciiCell(code, chars, cellWidth) {
+    return cellWidth === 1 && chars.length === 1 && code >= 0x20 && code <= 0x7E;
+  }
+
+  /**
    * Compute [startCol, endCol) selected columns for buffer line `bufY` given xterm's 0-based `getSelectionPosition()`.
    */
   function computeSelectionColsForRow(sel, bufY, cols) {
@@ -197,8 +236,20 @@ export function createTerminalRendererModule() {
   }
 
   /**
+   * Localized Jump-to-Bottom label with optional unread line count.
+   */
+  function formatJumpBottomLabel(locale, unreadLines = 0) {
+    const count = Math.max(0, Math.floor(Number(unreadLines) || 0));
+    if (locale === 'en') {
+      if (count > 0) return `↓ Jump to bottom · ${count} ${count === 1 ? 'line' : 'lines'}`;
+      return '↓ Jump to bottom';
+    }
+    return count > 0 ? `↓ 回到底部 · ${count} 行` : '↓ 回到底部';
+  }
+
+  /**
    * Find valid http:// and https:// URLs in a line of text.
-   * Returns 0-based [startCol, endCol) ranges and verified URLs.
+   * Returns 0-based [start, end) ranges and verified URLs.
    */
   function findHttpLinksInLine(text) {
     if (typeof text !== 'string' || !text.includes('://')) return [];
@@ -318,12 +369,90 @@ export function createTerminalRendererModule() {
     return null;
   }
 
-  function isGeometricChar(code) {
-    return code >= 0x2500 && code <= 0x259F;
+  /**
+   * Classify Unicode Braille Patterns (U+2800..U+28FF) into an 8-bit dot mask.
+   */
+  function classifyBraille(code) {
+    if (code < 0x2800 || code > 0x28FF) return null;
+    return code - 0x2800;
   }
 
-  function drawGeometricCell(ctx, code, x, y, w, h, color, dpr) {
-    // Snap cell edges to exact device pixels so neighboring box/block cells join with zero seams.
+  /**
+   * Classify common Powerline prompt separators (U+E0B0..U+E0B3).
+   */
+  function classifyPowerline(code) {
+    if (code === 0xE0B0) return { dir: 'right', filled: true };
+    if (code === 0xE0B1) return { dir: 'right', filled: false };
+    if (code === 0xE0B2) return { dir: 'left', filled: true };
+    if (code === 0xE0B3) return { dir: 'left', filled: false };
+    return null;
+  }
+
+  function isGeometricChar(code) {
+    return (code >= 0x2500 && code <= 0x259F)
+      || (code >= 0x2800 && code <= 0x28FF)
+      || (code >= 0xE0B0 && code <= 0xE0B3);
+  }
+
+  // Horizontal repeatable geometric cells that can merge across adjacent columns into 1-2 fillRects.
+  function isHorizontalBatchGeo(code) {
+    return code === 0x2500 || code === 0x2501 || code === 0x2550
+      || code === 0x2580 || code === 0x2584 || code === 0x2588;
+  }
+
+  // Standard ISO/IEC 10646 Braille dot coordinates: [bitMask, colIndex(0|1), rowIndex(0..3)]
+  const BRAILLE_DOTS = [
+    [0x01, 0, 0], [0x02, 0, 1], [0x04, 0, 2], [0x40, 0, 3],
+    [0x08, 1, 0], [0x10, 1, 1], [0x20, 1, 2], [0x80, 1, 3],
+  ];
+
+  function drawHorizontalBatchGeo(ctx, code, x, y, spanW, h, singleCellW, color, dpr, baseAlpha = 1) {
+    const snap = (v) => Math.round(v * dpr) / dpr;
+    const x0 = snap(x);
+    const y0 = snap(y);
+    const x1 = snap(x + spanW);
+    const y1 = snap(y + h);
+    const cw = x1 - x0;
+    const ch = y1 - y0;
+    const thin = Math.max(1, Math.round(dpr)) / dpr;
+    const thick = Math.max(2, Math.round(2 * dpr)) / dpr;
+    const cy = snap(y0 + ch / 2);
+
+    ctx.fillStyle = color;
+    if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
+
+    if (code === 0x2500) {
+      ctx.fillRect(x0, snap(cy - thin / 2), cw, thin);
+      return;
+    }
+    if (code === 0x2501) {
+      ctx.fillRect(x0, snap(cy - thick / 2), cw, thick);
+      return;
+    }
+    if (code === 0x2550) {
+      const gap = Math.max(2 / dpr, Math.min(singleCellW * 0.28, ch * 0.18));
+      ctx.fillRect(x0, snap(cy - gap - thin / 2), cw, thin);
+      ctx.fillRect(x0, snap(cy + gap - thin / 2), cw, thin);
+      return;
+    }
+    if (code === 0x2588) {
+      ctx.fillRect(x0, y0, cw, ch);
+      return;
+    }
+    if (code === 0x2580) {
+      ctx.fillRect(x0, y0, cw, Math.max(thin, cy - y0));
+      return;
+    }
+    if (code === 0x2584) {
+      ctx.fillRect(x0, cy, cw, Math.max(thin, y1 - cy));
+    }
+  }
+
+  /**
+   * Draw pixel-snapped geometric glyph without ctx.save()/ctx.restore() overhead.
+   * Restores globalAlpha back to baseAlpha if modified.
+   */
+  function drawGeometricCell(ctx, code, x, y, w, h, color, dpr, baseAlpha = 1) {
     const snap = (v) => Math.round(v * dpr) / dpr;
     const x0 = snap(x);
     const y0 = snap(y);
@@ -332,22 +461,82 @@ export function createTerminalRendererModule() {
     const cw = x1 - x0;
     const ch = y1 - y0;
 
+    // 1. Braille patterns (U+2800..U+28FF): crisp uniform 2x4 dot matrix
+    const braille = classifyBraille(code);
+    if (braille !== null) {
+      if (braille === 0) return true;
+      const px = 1 / dpr;
+      const dot = Math.max(px, snap(Math.min(cw * 0.28, ch * 0.14)));
+      const colX0 = snap(x0 + cw * 0.28 - dot / 2);
+      const colX1 = snap(x0 + cw * 0.72 - dot / 2);
+      const rowY = [
+        snap(y0 + ch * 0.14 - dot / 2),
+        snap(y0 + ch * 0.38 - dot / 2),
+        snap(y0 + ch * 0.62 - dot / 2),
+        snap(y0 + ch * 0.86 - dot / 2),
+      ];
+      ctx.fillStyle = color;
+      if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
+      for (let i = 0; i < 8; i += 1) {
+        const entry = BRAILLE_DOTS[i];
+        if (braille & entry[0]) {
+          ctx.fillRect(entry[1] === 0 ? colX0 : colX1, rowY[entry[2]], dot, dot);
+        }
+      }
+      return true;
+    }
+
+    // 2. Powerline prompt separators (U+E0B0..U+E0B3)
+    const pl = classifyPowerline(code);
+    if (pl) {
+      const cy = snap(y0 + ch / 2);
+      const thin = Math.max(1, Math.round(dpr)) / dpr;
+      if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
+      ctx.beginPath();
+      if (pl.dir === 'right') {
+        ctx.moveTo(x0, y0);
+        ctx.lineTo(x1, cy);
+        ctx.lineTo(x0, y1);
+      } else {
+        ctx.moveTo(x1, y0);
+        ctx.lineTo(x0, cy);
+        ctx.lineTo(x1, y1);
+      }
+      if (pl.filled) {
+        ctx.closePath();
+        ctx.fillStyle = color;
+        ctx.fill();
+      } else {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = thin;
+        ctx.stroke();
+      }
+      return true;
+    }
+
+    // 3. Block elements (U+2580..U+259F)
     const blocks = classifyBlockElement(code);
     if (blocks) {
-      ctx.save();
       ctx.fillStyle = color;
-      for (const r of blocks) {
-        ctx.globalAlpha = r.a;
+      let alphaChanged = false;
+      for (let i = 0; i < blocks.length; i += 1) {
+        const r = blocks[i];
+        const nextAlpha = baseAlpha * r.a;
+        if (ctx.globalAlpha !== nextAlpha) {
+          ctx.globalAlpha = nextAlpha;
+          alphaChanged = true;
+        }
         const bx0 = snap(x + r.x * w);
         const by0 = snap(y + r.y * h);
         const bx1 = snap(x + (r.x + r.w) * w);
         const by1 = snap(y + (r.y + r.h) * h);
         ctx.fillRect(bx0, by0, Math.max(1 / dpr, bx1 - bx0), Math.max(1 / dpr, by1 - by0));
       }
-      ctx.restore();
+      if (alphaChanged) ctx.globalAlpha = baseAlpha;
       return true;
     }
 
+    // 4. Box drawing (U+2500..U+257F)
     const box = classifyBoxDrawing(code);
     if (!box) return false;
 
@@ -357,73 +546,63 @@ export function createTerminalRendererModule() {
     const cy = snap(y0 + ch / 2);
     const gap = Math.max(2 / dpr, Math.min(cw * 0.28, ch * 0.18));
 
-    ctx.save();
     ctx.fillStyle = color;
     ctx.strokeStyle = color;
+    if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
 
     if (box.kind === 'arms') {
       const [left, right, up, down] = box.arms;
       const gx = gap;
       const gy = gap;
-      const drawH = (fromX, toX, weight, topEnd, botEnd) => {
-        if (weight === 3) {
-          ctx.fillRect(fromX, snap(cy - gy - thin / 2), (topEnd ?? toX) - fromX, thin);
-          ctx.fillRect(fromX, snap(cy + gy - thin / 2), (botEnd ?? toX) - fromX, thin);
-        } else {
-          const t = weight === 2 ? thick : thin;
-          ctx.fillRect(fromX, snap(cy - t / 2), toX - fromX, t);
-        }
-      };
-      const drawHRight = (topStart, botStart, toX, weight) => {
-        if (weight === 3) {
-          ctx.fillRect(topStart, snap(cy - gy - thin / 2), toX - topStart, thin);
-          ctx.fillRect(botStart, snap(cy + gy - thin / 2), toX - botStart, thin);
-        } else {
-          const t = weight === 2 ? thick : thin;
-          ctx.fillRect(topStart, snap(cy - t / 2), toX - topStart, t);
-        }
-      };
-      const drawV = (fromY, toY, weight, leftEnd, rightEnd) => {
-        if (weight === 3) {
-          ctx.fillRect(snap(cx - gx - thin / 2), fromY, thin, (leftEnd ?? toY) - fromY);
-          ctx.fillRect(snap(cx + gx - thin / 2), fromY, thin, (rightEnd ?? toY) - fromY);
-        } else {
-          const t = weight === 2 ? thick : thin;
-          ctx.fillRect(snap(cx - t / 2), fromY, t, toY - fromY);
-        }
-      };
-      const drawVDown = (leftStart, rightStart, toY, weight) => {
-        if (weight === 3) {
-          ctx.fillRect(snap(cx - gx - thin / 2), leftStart, thin, toY - leftStart);
-          ctx.fillRect(snap(cx + gx - thin / 2), rightStart, thin, toY - rightStart);
-        } else {
-          const t = weight === 2 ? thick : thin;
-          ctx.fillRect(snap(cx - t / 2), leftStart, t, toY - leftStart);
-        }
-      };
       const hOverlap = Math.max(up, down) === 2 ? thick / 2 : thin / 2;
       const vOverlap = Math.max(left, right) === 2 ? thick / 2 : thin / 2;
+
       if (left) {
-        const endT = left === 3 ? snap(up === 3 ? cx - gx + thin / 2 : (right ? cx : cx + (down === 3 ? gx + thin / 2 : hOverlap))) : snap(cx + hOverlap);
-        const endB = left === 3 ? snap(down === 3 ? cx - gx + thin / 2 : (right ? cx : cx + (up === 3 ? gx + thin / 2 : hOverlap))) : snap(cx + hOverlap);
-        drawH(x0, snap(cx + hOverlap), left, endT, endB);
+        if (left === 3) {
+          const endT = snap(up === 3 ? cx - gx + thin / 2 : (right ? cx : cx + (down === 3 ? gx + thin / 2 : hOverlap)));
+          const endB = snap(down === 3 ? cx - gx + thin / 2 : (right ? cx : cx + (up === 3 ? gx + thin / 2 : hOverlap)));
+          ctx.fillRect(x0, snap(cy - gy - thin / 2), endT - x0, thin);
+          ctx.fillRect(x0, snap(cy + gy - thin / 2), endB - x0, thin);
+        } else {
+          const t = left === 2 ? thick : thin;
+          ctx.fillRect(x0, snap(cy - t / 2), snap(cx + hOverlap) - x0, t);
+        }
       }
       if (right) {
-        const startT = right === 3 ? snap(up === 3 ? cx + gx - thin / 2 : (left ? cx : cx - (down === 3 ? gx + thin / 2 : hOverlap))) : snap(cx - hOverlap);
-        const startB = right === 3 ? snap(down === 3 ? cx + gx - thin / 2 : (left ? cx : cx - (up === 3 ? gx + thin / 2 : hOverlap))) : snap(cx - hOverlap);
-        drawHRight(startT, startB, x1, right);
+        if (right === 3) {
+          const startT = snap(up === 3 ? cx + gx - thin / 2 : (left ? cx : cx - (down === 3 ? gx + thin / 2 : hOverlap)));
+          const startB = snap(down === 3 ? cx + gx - thin / 2 : (left ? cx : cx - (up === 3 ? gx + thin / 2 : hOverlap)));
+          ctx.fillRect(startT, snap(cy - gy - thin / 2), x1 - startT, thin);
+          ctx.fillRect(startB, snap(cy + gy - thin / 2), x1 - startB, thin);
+        } else {
+          const t = right === 2 ? thick : thin;
+          const sx = snap(cx - hOverlap);
+          ctx.fillRect(sx, snap(cy - t / 2), x1 - sx, t);
+        }
       }
       if (up) {
-        const endL = up === 3 ? snap(left === 3 ? cy - gy + thin / 2 : (down ? cy : cy + (right === 3 ? gy + thin / 2 : vOverlap))) : snap(cy + vOverlap);
-        const endR = up === 3 ? snap(right === 3 ? cy - gy + thin / 2 : (down ? cy : cy + (left === 3 ? gy + thin / 2 : vOverlap))) : snap(cy + vOverlap);
-        drawV(y0, snap(cy + vOverlap), up, endL, endR);
+        if (up === 3) {
+          const endL = snap(left === 3 ? cy - gy + thin / 2 : (down ? cy : cy + (right === 3 ? gy + thin / 2 : vOverlap)));
+          const endR = snap(right === 3 ? cy - gy + thin / 2 : (down ? cy : cy + (left === 3 ? gy + thin / 2 : vOverlap)));
+          ctx.fillRect(snap(cx - gx - thin / 2), y0, thin, endL - y0);
+          ctx.fillRect(snap(cx + gx - thin / 2), y0, thin, endR - y0);
+        } else {
+          const t = up === 2 ? thick : thin;
+          ctx.fillRect(snap(cx - t / 2), y0, t, snap(cy + vOverlap) - y0);
+        }
       }
       if (down) {
-        const startL = down === 3 ? snap(left === 3 ? cy + gy - thin / 2 : (up ? cy : cy - (right === 3 ? gy + thin / 2 : vOverlap))) : snap(cy - vOverlap);
-        const startR = down === 3 ? snap(right === 3 ? cy + gy - thin / 2 : (up ? cy : cy - (left === 3 ? gy + thin / 2 : vOverlap))) : snap(cy - vOverlap);
-        drawVDown(startL, startR, y1, down);
+        if (down === 3) {
+          const startL = snap(left === 3 ? cy + gy - thin / 2 : (up ? cy : cy - (right === 3 ? gy + thin / 2 : vOverlap)));
+          const startR = snap(right === 3 ? cy + gy - thin / 2 : (up ? cy : cy - (left === 3 ? gy + thin / 2 : vOverlap)));
+          ctx.fillRect(snap(cx - gx - thin / 2), startL, thin, y1 - startL);
+          ctx.fillRect(snap(cx + gx - thin / 2), startR, thin, y1 - startR);
+        } else {
+          const t = down === 2 ? thick : thin;
+          const sy = snap(cy - vOverlap);
+          ctx.fillRect(snap(cx - t / 2), sy, t, y1 - sy);
+        }
       }
-      ctx.restore();
       return true;
     }
 
@@ -431,42 +610,47 @@ export function createTerminalRendererModule() {
       const t = box.weight === 2 ? thick : thin;
       if (box.dir === 'h') {
         const seg = cw / box.count;
+        const barW = Math.max(thin, snap(seg * 0.65));
+        const top = snap(cy - t / 2);
         for (let i = 0; i < box.count; i += 1) {
-          ctx.fillRect(snap(x0 + i * seg), snap(cy - t / 2), Math.max(thin, snap(seg * 0.65)), t);
+          ctx.fillRect(snap(x0 + i * seg), top, barW, t);
         }
       } else {
         const seg = ch / box.count;
+        const barH = Math.max(thin, snap(seg * 0.65));
+        const left = snap(cx - t / 2);
         for (let i = 0; i < box.count; i += 1) {
-          ctx.fillRect(snap(cx - t / 2), snap(y0 + i * seg), t, Math.max(thin, snap(seg * 0.65)));
+          ctx.fillRect(left, snap(y0 + i * seg), t, barH);
         }
       }
-      ctx.restore();
       return true;
     }
 
     if (box.kind === 'arc') {
+      // Align arc stroke centerline with the exact center of adjacent fillRect arms (zero 0.5px step/blur at 1x & 2x DPR).
+      const scx = snap(cx - thin / 2) + thin / 2;
+      const scy = snap(cy - thin / 2) + thin / 2;
       const r = Math.min(cw / 2, ch / 2);
       ctx.lineWidth = thin;
       ctx.beginPath();
       if (box.corner === 0) { // ╭ right + down
-        ctx.moveTo(x1, cy);
-        ctx.arcTo(cx, cy, cx, y1, r);
-        ctx.lineTo(cx, y1);
+        ctx.moveTo(x1, scy);
+        ctx.arcTo(scx, scy, scx, y1, r);
+        ctx.lineTo(scx, y1);
       } else if (box.corner === 1) { // ╮ left + down
-        ctx.moveTo(x0, cy);
-        ctx.arcTo(cx, cy, cx, y1, r);
-        ctx.lineTo(cx, y1);
+        ctx.moveTo(x0, scy);
+        ctx.arcTo(scx, scy, scx, y1, r);
+        ctx.lineTo(scx, y1);
       } else if (box.corner === 2) { // ╯ left + up
-        ctx.moveTo(x0, cy);
-        ctx.arcTo(cx, cy, cx, y0, r);
-        ctx.lineTo(cx, y0);
+        ctx.moveTo(x0, scy);
+        ctx.arcTo(scx, scy, scx, y0, r);
+        ctx.lineTo(scx, y0);
       } else { // ╰ right + up
-        ctx.moveTo(x1, cy);
-        ctx.arcTo(cx, cy, cx, y0, r);
-        ctx.lineTo(cx, y0);
+        ctx.moveTo(x1, scy);
+        ctx.arcTo(scx, scy, scx, y0, r);
+        ctx.lineTo(scx, y0);
       }
       ctx.stroke();
-      ctx.restore();
       return true;
     }
 
@@ -482,61 +666,64 @@ export function createTerminalRendererModule() {
         ctx.lineTo(x1, y1);
       }
       ctx.stroke();
-      ctx.restore();
       return true;
     }
 
-    ctx.restore();
     return false;
   }
 
   /**
    * Draw underline in single, double, curly, dotted, or dashed style.
-   * Note: xterm.js 6.0 IBufferCell public API only exposes boolean isUnderline(),
-   * so cells without tracked sub-style render as 'single'.
+   * Avoids save/restore for the common single/double paths.
    */
   function drawUnderline(ctx, style, x, y, width, color, dpr = 1) {
     const px = Math.max(1, Math.round(dpr)) / dpr;
+    const py = Math.round(y * dpr) / dpr;
+    if (style === 'single' || !style) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, py, width, px);
+      return;
+    }
+    if (style === 'double') {
+      ctx.fillStyle = color;
+      ctx.fillRect(x, py, width, px);
+      ctx.fillRect(x, py + 2 * px, width, px);
+      return;
+    }
     ctx.save();
     ctx.strokeStyle = color;
-    ctx.fillStyle = color;
     ctx.lineWidth = px;
-    if (style === 'double') {
-      ctx.fillRect(x, y, width, px);
-      ctx.fillRect(x, y + 2 * px, width, px);
-    } else if (style === 'curly') {
+    if (style === 'curly') {
       const amp = 1.5;
       const step = 3;
       ctx.beginPath();
-      ctx.moveTo(x, y + amp);
+      ctx.moveTo(x, py + amp);
       for (let cx = x; cx < x + width; cx += step) {
         const dir = Math.floor((cx - x) / step) % 2 === 0 ? -amp : amp;
-        ctx.quadraticCurveTo(cx + step / 2, y + amp + dir, Math.min(x + width, cx + step), y + amp);
+        ctx.quadraticCurveTo(cx + step / 2, py + amp + dir, Math.min(x + width, cx + step), py + amp);
       }
       ctx.stroke();
     } else if (style === 'dotted') {
       ctx.setLineDash([px, 2 * px]);
       ctx.beginPath();
-      ctx.moveTo(x, y + px / 2);
-      ctx.lineTo(x + width, y + px / 2);
+      ctx.moveTo(x, py + px / 2);
+      ctx.lineTo(x + width, py + px / 2);
       ctx.stroke();
     } else if (style === 'dashed') {
       ctx.setLineDash([4 * px, 2 * px]);
       ctx.beginPath();
-      ctx.moveTo(x, y + px / 2);
-      ctx.lineTo(x + width, y + px / 2);
+      ctx.moveTo(x, py + px / 2);
+      ctx.lineTo(x + width, py + px / 2);
       ctx.stroke();
-    } else {
-      ctx.fillRect(x, y, width, px);
     }
     ctx.restore();
   }
 
   /**
    * Attach a custom Canvas overlay renderer to an xterm.js instance using ONLY public APIs.
-   * Section 8.2 contract: createTerminalRenderer({ terminal, host, theme }) -> { setTheme, setFocused, refresh, dispose }
+   * Section 8.2 contract: createTerminalRenderer({ terminal, host, theme, locale }) -> { setTheme, setFocused, setLocale, refresh, dispose }
    */
-  function createTerminalRenderer({ terminal, host, theme: initialTheme }) {
+  function createTerminalRenderer({ terminal, host, theme: initialTheme, locale: initialLocale = 'zh' }) {
     let theme = initialTheme || {
       dark: true,
       background: '#151517',
@@ -548,27 +735,78 @@ export function createTerminalRendererModule() {
       fontFamily: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
       lineHeight: 1.35,
     };
+    let locale = initialLocale === 'en' ? 'en' : 'zh';
     let focused = typeof document !== 'undefined' && host.contains(document.activeElement);
     let disposed = false;
     let cursorVisible = true;
     let cursorStyle = terminal.options?.cursorStyle || 'block';
     let lastCursorRow = -1;
     let dirtyAll = true;
+    let scrollDirty = false;
     const dirtyRows = new Set();
     let rafId = 0;
+    let lastPaintedViewportY = -1;
+    let lastPaintedBaseY = -1;
+    let lastSelRange = null; // { startY, endY }
+    let unreadLines = 0;
+
+    // Color & contrast caches
     const contrastCache = new Map();
     const colorOverrides = { foreground: null, background: null, cursor: null, palette: new Map() };
+    const paletteHex = new Array(256);
+    const paletteContrastDefaultBg = new Array(256);
+    let cachedDefaultBg = '';
+    let cachedDefaultFg = '';
+    let cachedDefaultFgLifted = '';
+
+    // Font & width measurement caches
+    const fontCache = {
+      key: '',
+      fonts: ['', '', '', ''],
+      maxBatchCols: [1, 1, 1, 1],
+      baselineOffset: 12,
+      wideWidths: new Map(),
+    };
+
     let hoveredLink = null; // { bufY, startCol, endCol, url }
     let metaHeld = false;
     let scrollRevealTimer = null;
 
     const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
 
+    function rebuildColorTables() {
+      cachedDefaultBg = colorOverrides.background || theme.background || '#151517';
+      cachedDefaultFg = colorOverrides.foreground || theme.foreground || '#f1f3f7';
+      const ansi16 = theme.ansi || DEFAULT_ANSI_DARK;
+      const overrides = colorOverrides.palette;
+      for (let i = 0; i < 256; i += 1) {
+        paletteHex[i] = overrides.has(i)
+          ? overrides.get(i)
+          : (i < 16 ? (ansi16[i] || DEFAULT_ANSI_DARK[i]) : PALETTE_16_255[i]);
+        paletteContrastDefaultBg[i] = null;
+      }
+      contrastCache.clear();
+      cachedDefaultFgLifted = ensureMinContrast(cachedDefaultFg, cachedDefaultBg, 4.5, contrastCache);
+    }
+
+    function getPaletteContrastOnDefaultBg(idx) {
+      let cached = paletteContrastDefaultBg[idx];
+      if (cached === null) {
+        cached = ensureMinContrast(paletteHex[idx], cachedDefaultBg, 4.5, contrastCache);
+        paletteContrastDefaultBg[idx] = cached;
+      }
+      return cached;
+    }
+
+    rebuildColorTables();
+
     // Inject scoped styles hiding xterm's DOM text/selection while keeping IME composition visible.
     host.classList.add('dacw-custom-renderer');
+    host.classList.toggle('is-term-dark', Boolean(theme.dark));
     const styleEl = document.createElement('style');
     styleEl.textContent = `
 .dacw-custom-renderer { position: relative; }
+.dacw-custom-renderer.is-link-hover .xterm-screen { cursor: pointer !important; }
 .dacw-custom-renderer .xterm { height: 100%; }
 .dacw-custom-renderer .xterm-rows,
 .dacw-custom-renderer .xterm-selection { opacity: 0 !important; }
@@ -583,22 +821,33 @@ export function createTerminalRendererModule() {
   position: absolute; top: 0; left: 0; pointer-events: none; z-index: 3; display: block;
 }
 .dacw-scrollbar {
-  position: absolute; top: 2px; right: 2px; bottom: 2px; width: 6px; z-index: 7;
+  position: absolute; top: 4px; right: 2px; bottom: 4px; width: 6px; z-index: 7;
   opacity: 0; transition: opacity 120ms ease; border-radius: 3px;
 }
 .dacw-custom-renderer:hover .dacw-scrollbar.has-scroll,
 .dacw-scrollbar.is-active.has-scroll { opacity: 1; }
 .dacw-scrollbar-thumb {
   position: absolute; left: 0; width: 6px; border-radius: 3px; cursor: pointer;
-  background: rgba(139, 147, 161, 0.45); min-height: 24px;
+  background: rgba(36, 41, 47, 0.24); min-height: 24px; transition: background-color 120ms ease;
 }
-.dacw-scrollbar-thumb:hover { background: rgba(139, 147, 161, 0.72); }
+.dacw-scrollbar-thumb:hover { background: rgba(36, 41, 47, 0.44); }
+.dacw-custom-renderer.is-term-dark .dacw-scrollbar-thumb { background: rgba(201, 206, 216, 0.28); }
+.dacw-custom-renderer.is-term-dark .dacw-scrollbar-thumb:hover { background: rgba(201, 206, 216, 0.50); }
 .dacw-jump-bottom {
-  position: absolute; right: 14px; bottom: 10px; z-index: 8; display: none;
-  appearance: none; border: 1px solid var(--dsw-alias-border-l1, rgba(139,147,161,0.35));
-  background: var(--dsw-alias-bg-layer-1, #1e2024); color: var(--dsw-alias-label-primary, #f1f3f7);
-  height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; cursor: pointer;
+  position: absolute; right: 16px; bottom: 12px; z-index: 8; display: none;
+  appearance: none; border: 1px solid rgba(36, 41, 47, 0.16);
+  background: rgba(255, 255, 255, 0.94); color: #24292f;
+  height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 500;
+  font-variant-numeric: tabular-nums; cursor: pointer;
   font-family: var(--dsw-font-family, system-ui, sans-serif);
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+.dacw-jump-bottom:hover { background: #f3f4f6; border-color: rgba(36, 41, 47, 0.26); }
+.dacw-custom-renderer.is-term-dark .dacw-jump-bottom {
+  background: rgba(30, 32, 36, 0.94); color: #f1f3f7; border-color: rgba(241, 243, 247, 0.16);
+}
+.dacw-custom-renderer.is-term-dark .dacw-jump-bottom:hover {
+  background: #282b31; border-color: rgba(241, 243, 247, 0.28);
 }
 .dacw-jump-bottom.is-visible { display: inline-flex; align-items: center; gap: 4px; }
 `;
@@ -622,8 +871,9 @@ export function createTerminalRendererModule() {
     const jumpBtn = document.createElement('button');
     jumpBtn.type = 'button';
     jumpBtn.className = 'dacw-jump-bottom';
-    jumpBtn.textContent = '↓ 回到底部';
+    jumpBtn.textContent = formatJumpBottomLabel(locale, 0);
     jumpBtn.addEventListener('click', () => {
+      unreadLines = 0;
       terminal.scrollToBottom();
       terminal.focus();
     });
@@ -631,6 +881,41 @@ export function createTerminalRendererModule() {
 
     let layout = computeCellLayout(1, 1, terminal.cols, terminal.rows, window.devicePixelRatio || 1);
     const reusableCell = terminal.buffer.active.getNullCell();
+
+    function syncFontCache(fontFamily, fontSize) {
+      const key = `${fontFamily}|${fontSize}|${layout.cellW.toFixed(3)}|${layout.cellH.toFixed(3)}|${layout.dpr}`;
+      if (fontCache.key === key) return;
+      fontCache.key = key;
+      fontCache.fonts[0] = `${fontSize}px ${fontFamily}`;
+      fontCache.fonts[1] = `700 ${fontSize}px ${fontFamily}`;
+      fontCache.fonts[2] = `italic ${fontSize}px ${fontFamily}`;
+      fontCache.fonts[3] = `italic 700 ${fontSize}px ${fontFamily}`;
+      fontCache.wideWidths.clear();
+
+      if (ctx) {
+        ctx.font = fontCache.fonts[0];
+        const sampleMetrics = ctx.measureText('Mg');
+        fontCache.baselineOffset = computeFontBaseline(layout.cellH, fontSize, layout.dpr, sampleMetrics);
+        for (let i = 0; i < 4; i += 1) {
+          ctx.font = fontCache.fonts[i];
+          const avgW = ctx.measureText('MMMMMMMMMM').width / 10;
+          fontCache.maxBatchCols[i] = computeMaxBatchCols(avgW, layout.cellW, layout.dpr);
+        }
+      } else {
+        fontCache.baselineOffset = computeFontBaseline(layout.cellH, fontSize, layout.dpr, null);
+        fontCache.maxBatchCols.fill(1);
+      }
+    }
+
+    function measureWideGlyph(fontIdx, chars) {
+      const key = `${fontIdx}|${chars}`;
+      const hit = fontCache.wideWidths.get(key);
+      if (hit !== undefined) return hit;
+      const width = ctx.measureText(chars).width;
+      if (fontCache.wideWidths.size > 1024) fontCache.wideWidths.clear();
+      fontCache.wideWidths.set(key, width);
+      return width;
+    }
 
     function syncCanvasSize() {
       const screenEl = host.querySelector('.xterm-screen');
@@ -651,8 +936,15 @@ export function createTerminalRendererModule() {
         canvas.style.width = `${next.width}px`;
         canvas.style.height = `${next.height}px`;
         dirtyAll = true;
+        lastPaintedViewportY = -1;
+        lastPaintedBaseY = -1;
       }
       return true;
+    }
+
+    function dirtyBufRow(bufY) {
+      const row = bufY - terminal.buffer.active.viewportY;
+      if (row >= 0 && row < layout.rows) dirtyRows.add(row);
     }
 
     function updateScrollbarUi() {
@@ -660,8 +952,15 @@ export function createTerminalRendererModule() {
       const baseY = buf.baseY;
       const viewportY = buf.viewportY;
       const hasScroll = baseY > 0;
+      const scrolledUp = hasScroll && viewportY < baseY;
+      if (!scrolledUp) unreadLines = 0;
+
       scrollbar.classList.toggle('has-scroll', hasScroll);
-      jumpBtn.classList.toggle('is-visible', hasScroll && viewportY < baseY);
+      jumpBtn.classList.toggle('is-visible', scrolledUp);
+      if (scrolledUp) {
+        const nextLabel = formatJumpBottomLabel(locale, unreadLines);
+        if (jumpBtn.textContent !== nextLabel) jumpBtn.textContent = nextLabel;
+      }
       if (!hasScroll) return;
       const trackH = scrollbar.clientHeight || layout.height;
       const totalLines = baseY + terminal.rows;
@@ -703,37 +1002,83 @@ export function createTerminalRendererModule() {
     }
     thumb.addEventListener('pointerdown', onThumbPointerDown);
 
-    function paintRow(buf, row, sel, defaultBg, fontFamily, fontSize) {
+    function paintRow(buf, row, sel, fullCleared, state) {
       const { cols, cellW, cellH, dpr, width } = layout;
       const y = row * cellH;
       const bufY = buf.viewportY + row;
       const line = buf.getLine(bufY);
+      const defaultBg = cachedDefaultBg;
+      const px = Math.max(1, Math.round(dpr)) / dpr;
 
-      // 1. Background layer
-      ctx.fillStyle = defaultBg;
-      ctx.fillRect(0, y, width, Math.ceil(cellH) + 1 / dpr);
+      // 1. Background layer (skip full row clear if dirtyAll already cleared the whole canvas)
+      if (!fullCleared) {
+        if (state.fill !== defaultBg) {
+          ctx.fillStyle = defaultBg;
+          state.fill = defaultBg;
+        }
+        ctx.fillRect(0, y, width, Math.ceil(cellH) + 1 / dpr);
+      }
 
+      let lastActiveCol = -1;
       if (line) {
         let runBg = null;
         let runStart = 0;
         const flushBg = (endCol) => {
           if (runBg !== null && endCol > runStart) {
-            ctx.fillStyle = runBg;
+            if (state.fill !== runBg) {
+              ctx.fillStyle = runBg;
+              state.fill = runBg;
+            }
             ctx.fillRect(runStart * cellW, y, (endCol - runStart) * cellW + 0.5 / dpr, cellH + 0.5 / dpr);
           }
           runBg = null;
         };
+
         for (let col = 0; col < cols; col += 1) {
           const cell = line.getCell(col, reusableCell);
           if (!cell) {
             flushBg(col);
             continue;
           }
-          const resolved = resolveCellColors(cell, theme, colorOverrides);
-          if (resolved.hasExplicitBg && resolved.bg !== defaultBg) {
-            if (runBg !== resolved.bg) {
+          const isDef = typeof cell.isAttributeDefault === 'function' && cell.isAttributeDefault();
+          const code = cell.getCode();
+          if (code !== 0 && (code !== 0x20 || cell.getChars().length > 1)) lastActiveCol = col;
+
+          if (isDef) {
+            flushBg(col);
+            continue;
+          }
+
+          if (cell.isUnderline() || cell.isStrikethrough() || cell.isOverline()) {
+            lastActiveCol = col;
+          }
+
+          let cellBg = defaultBg;
+          let hasExplicitBg = false;
+          const inverse = Boolean(cell.isInverse());
+          if (inverse) {
+            if (cell.isFgRGB()) {
+              cellBg = rgbIntToHex(cell.getFgColor());
+            } else if (cell.isFgPalette()) {
+              let idx = cell.getFgColor();
+              if (cell.isBold() && idx >= 0 && idx < 8) idx += 8;
+              cellBg = paletteHex[idx] || cachedDefaultFg;
+            } else {
+              cellBg = cachedDefaultFg;
+            }
+            hasExplicitBg = true;
+          } else if (cell.isBgRGB()) {
+            cellBg = rgbIntToHex(cell.getBgColor());
+            hasExplicitBg = true;
+          } else if (cell.isBgPalette()) {
+            cellBg = paletteHex[cell.getBgColor()] || defaultBg;
+            hasExplicitBg = true;
+          }
+
+          if (hasExplicitBg && cellBg !== defaultBg) {
+            if (runBg !== cellBg) {
               flushBg(col);
-              runBg = resolved.bg;
+              runBg = cellBg;
               runStart = col;
             }
           } else {
@@ -746,77 +1091,387 @@ export function createTerminalRendererModule() {
       // 2. Selection layer
       const selCols = computeSelectionColsForRow(sel, bufY, cols);
       if (selCols) {
-        ctx.fillStyle = theme.selectionBackground || 'rgba(127, 167, 247, 0.28)';
+        const selBg = theme.selectionBackground || 'rgba(127, 167, 247, 0.28)';
+        if (state.fill !== selBg) {
+          ctx.fillStyle = selBg;
+          state.fill = selBg;
+        }
         ctx.fillRect(selCols.startCol * cellW, y, (selCols.endCol - selCols.startCol) * cellW, cellH);
       }
 
-      // 3 & 4. Text / Geometric Glyphs + Underline & Strikethrough layers
-      if (line) {
-        const baselineOffset = Math.round((cellH + fontSize * 0.78) / 2);
-        const baselineY = y + baselineOffset;
-        let activeFont = '';
+      // 3 & 4. Batched Text / Geometric Glyphs + Batched Underline, Strikethrough, Overline
+      if (line && lastActiveCol >= 0) {
+        const baselineY = y + fontCache.baselineOffset;
+        const underlineY = Math.min(y + cellH - px, baselineY + Math.max(1, Math.round(1.5 * dpr) / dpr));
+        const strikeY = Math.round((y + cellH * 0.52) * dpr) / dpr;
+        const overlineY = Math.round((y + px) * dpr) / dpr;
 
-        for (let col = 0; col < cols; col += 1) {
+        // Contiguous ASCII text batch state
+        let textStr = '';
+        let textStartCol = -1;
+        let textFontIdx = 0;
+        let textFg = '';
+        let textAlpha = 1;
+        let textSpaceRun = 0;
+
+        // Contiguous horizontal box/block batch state
+        let geoCode = 0;
+        let geoStartCol = -1;
+        let geoEndCol = -1;
+        let geoFg = '';
+        let geoAlpha = 1;
+
+        // Contiguous decoration batch states
+        let ulStart = -1;
+        let ulEnd = -1;
+        let ulFg = '';
+        let stStart = -1;
+        let stEnd = -1;
+        let stFg = '';
+        let olStart = -1;
+        let olEnd = -1;
+        let olFg = '';
+
+        const setPaintState = (fontIdx, fg, alpha) => {
+          if (fontIdx >= 0 && state.fontIdx !== fontIdx) {
+            ctx.font = fontCache.fonts[fontIdx];
+            state.fontIdx = fontIdx;
+          }
+          if (state.fill !== fg) {
+            ctx.fillStyle = fg;
+            state.fill = fg;
+          }
+          if (state.alpha !== alpha) {
+            ctx.globalAlpha = alpha;
+            state.alpha = alpha;
+          }
+        };
+
+        const flushTextRun = () => {
+          if (!textStr) return;
+          // Trim trailing spaces accumulated inside the run before drawing.
+          const trimmed = textSpaceRun > 0 ? textStr.slice(0, textStr.length - textSpaceRun) : textStr;
+          if (trimmed) {
+            setPaintState(textFontIdx, textFg, textAlpha);
+            ctx.fillText(trimmed, textStartCol * cellW, baselineY);
+          }
+          textStr = '';
+          textStartCol = -1;
+          textSpaceRun = 0;
+        };
+
+        const flushGeoRun = () => {
+          if (geoCode === 0) return;
+          drawHorizontalBatchGeo(ctx, geoCode, geoStartCol * cellW, y, (geoEndCol - geoStartCol) * cellW, cellH, cellW, geoFg, dpr, geoAlpha);
+          state.fill = geoFg;
+          state.alpha = geoAlpha;
+          geoCode = 0;
+          geoStartCol = -1;
+          geoEndCol = -1;
+        };
+
+        const flushDecorations = () => {
+          if (state.alpha !== 1) {
+            ctx.globalAlpha = 1;
+            state.alpha = 1;
+          }
+          if (ulStart >= 0) {
+            drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
+            state.fill = ulFg;
+            ulStart = -1;
+          }
+          if (stStart >= 0) {
+            if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
+            ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
+            stStart = -1;
+          }
+          if (olStart >= 0) {
+            if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
+            ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
+            olStart = -1;
+          }
+        };
+
+        const drawWideGlyph = (fontIdx, chars, x, spanW) => {
+          const measuredW = measureWideGlyph(fontIdx, chars);
+          if (measuredW > spanW + 0.5) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x, y, spanW, cellH);
+            ctx.clip();
+            const scaleX = Math.max(0.65, spanW / measuredW);
+            ctx.translate(x, baselineY);
+            ctx.scale(scaleX, 1);
+            ctx.fillText(chars, 0, 0);
+            ctx.restore();
+          } else {
+            ctx.fillText(chars, x, baselineY);
+          }
+        };
+
+        const maxCol = Math.min(cols - 1, lastActiveCol);
+        for (let col = 0; col <= maxCol; col += 1) {
           const cell = line.getCell(col, reusableCell);
-          if (!cell) continue;
+          if (!cell) {
+            flushTextRun();
+            flushGeoRun();
+            continue;
+          }
           const cellWidth = cell.getWidth();
           if (cellWidth === 0) continue; // trailing half of a wide glyph
 
-          const chars = cell.getChars();
+          const isDef = typeof cell.isAttributeDefault === 'function' && cell.isAttributeDefault();
           const code = cell.getCode();
+          const chars = cell.getChars();
+
+          if (isDef) {
+            if (ulStart >= 0 || stStart >= 0 || olStart >= 0) flushDecorations();
+            if (!chars || code === 0 || code === 0x20) {
+              flushGeoRun();
+              if (textStr && textFontIdx === 0 && textFg === cachedDefaultFgLifted && textAlpha === 1
+                && textSpaceRun < 3 && textStr.length < fontCache.maxBatchCols[0]) {
+                textStr += ' ';
+                textSpaceRun += 1;
+              } else {
+                flushTextRun();
+              }
+              continue;
+            }
+            if (canBatchAsciiCell(code, chars, cellWidth)) {
+              flushGeoRun();
+              if (textStr && textFontIdx === 0 && textFg === cachedDefaultFgLifted && textAlpha === 1
+                && textStr.length < fontCache.maxBatchCols[0]) {
+                textStr += chars;
+                textSpaceRun = 0;
+              } else {
+                flushTextRun();
+                textStr = chars;
+                textStartCol = col;
+                textFontIdx = 0;
+                textFg = cachedDefaultFgLifted;
+                textAlpha = 1;
+                textSpaceRun = 0;
+              }
+              continue;
+            }
+            // Non-ASCII default-attribute glyph (CJK, emoji, box drawing, Braille, Powerline)
+            flushTextRun();
+            const geo = chars.length === 1 && isGeometricChar(code);
+            if (geo && isHorizontalBatchGeo(code)) {
+              if (geoCode === code && geoEndCol === col && geoFg === cachedDefaultFg && geoAlpha === 1) {
+                geoEndCol = col + 1;
+              } else {
+                flushGeoRun();
+                geoCode = code;
+                geoStartCol = col;
+                geoEndCol = col + 1;
+                geoFg = cachedDefaultFg;
+                geoAlpha = 1;
+              }
+              continue;
+            }
+            flushGeoRun();
+            const x = col * cellW;
+            const spanW = cellWidth * cellW;
+            if (geo && drawGeometricCell(ctx, code, x, y, spanW, cellH, cachedDefaultFg, dpr, 1)) {
+              state.fill = cachedDefaultFg;
+              state.alpha = 1;
+              continue;
+            }
+            setPaintState(0, cachedDefaultFgLifted, 1);
+            if (cellWidth > 1) {
+              drawWideGlyph(0, chars, x, spanW);
+            } else {
+              ctx.fillText(chars, x, baselineY);
+            }
+            continue;
+          }
+
+          // Styled (non-default attribute) cell
           const hasUnderline = Boolean(cell.isUnderline());
           const hasStrike = Boolean(cell.isStrikethrough());
           const hasOverline = Boolean(cell.isOverline());
           const invisible = Boolean(cell.isInvisible());
+          const isBlank = !chars || code === 0 || code === 0x20;
 
-          if ((!chars || chars === ' ') && !hasUnderline && !hasStrike && !hasOverline) continue;
+          if (isBlank && !hasUnderline && !hasStrike && !hasOverline) {
+            flushGeoRun();
+            flushDecorations();
+            // Allow spaces inside a styled ASCII batch to avoid splitting words with the same fg/font
+            if (textStr && textSpaceRun < 3 && textStr.length < fontCache.maxBatchCols[textFontIdx]) {
+              const bold = cell.isBold() ? 1 : 0;
+              const italic = cell.isItalic() ? 2 : 0;
+              const fIdx = bold | italic;
+              const alpha = cell.isDim() ? 0.6 : 1;
+              if (fIdx === textFontIdx && alpha === textAlpha) {
+                textStr += ' ';
+                textSpaceRun += 1;
+                continue;
+              }
+            }
+            flushTextRun();
+            continue;
+          }
 
-          const { fg: rawFg, bg } = resolveCellColors(cell, theme, colorOverrides);
-          const geo = chars.length === 1 && isGeometricChar(code);
-          const fg = geo ? rawFg : ensureMinContrast(rawFg, bg, 4.5, contrastCache);
+          // Resolve styled fg & bg without allocating objects
+          const bold = Boolean(cell.isBold());
+          const italic = Boolean(cell.isItalic());
+          const inverse = Boolean(cell.isInverse());
+          let rawFg = cachedDefaultFg;
+          let fgPaletteIdx = -1;
+          if (cell.isFgRGB()) {
+            rawFg = rgbIntToHex(cell.getFgColor());
+          } else if (cell.isFgPalette()) {
+            fgPaletteIdx = cell.getFgColor();
+            if (bold && fgPaletteIdx >= 0 && fgPaletteIdx < 8) fgPaletteIdx += 8;
+            rawFg = paletteHex[fgPaletteIdx] || cachedDefaultFg;
+          }
+          let bg = defaultBg;
+          let hasExplicitBg = false;
+          if (cell.isBgRGB()) {
+            bg = rgbIntToHex(cell.getBgColor());
+            hasExplicitBg = true;
+          } else if (cell.isBgPalette()) {
+            bg = paletteHex[cell.getBgColor()] || defaultBg;
+            hasExplicitBg = true;
+          }
+          if (inverse) {
+            const tmp = rawFg;
+            rawFg = bg;
+            bg = tmp;
+            hasExplicitBg = true;
+            fgPaletteIdx = -1;
+          }
+
+          const geo = !isBlank && chars.length === 1 && isGeometricChar(code);
+          let fg;
+          if (geo) {
+            fg = rawFg;
+          } else if (!hasExplicitBg) {
+            fg = fgPaletteIdx >= 0 ? getPaletteContrastOnDefaultBg(fgPaletteIdx)
+              : (rawFg === cachedDefaultFg ? cachedDefaultFgLifted : ensureMinContrast(rawFg, defaultBg, 4.5, contrastCache));
+          } else {
+            fg = ensureMinContrast(rawFg, bg, 4.5, contrastCache);
+          }
+
+          // Update batched decoration runs
+          const spanEnd = col + cellWidth;
+          if (hasUnderline) {
+            if (ulStart >= 0 && ulEnd === col && ulFg === fg) ulEnd = spanEnd;
+            else {
+              if (ulStart >= 0) {
+                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+                drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
+                state.fill = ulFg;
+              }
+              ulStart = col; ulEnd = spanEnd; ulFg = fg;
+            }
+          } else if (ulStart >= 0) {
+            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+            drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
+            state.fill = ulFg;
+            ulStart = -1;
+          }
+
+          if (hasStrike) {
+            if (stStart >= 0 && stEnd === col && stFg === fg) stEnd = spanEnd;
+            else {
+              if (stStart >= 0) {
+                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+                if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
+                ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
+              }
+              stStart = col; stEnd = spanEnd; stFg = fg;
+            }
+          } else if (stStart >= 0) {
+            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+            if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
+            ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
+            stStart = -1;
+          }
+
+          if (hasOverline) {
+            if (olStart >= 0 && olEnd === col && olFg === fg) olEnd = spanEnd;
+            else {
+              if (olStart >= 0) {
+                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+                if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
+                ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
+              }
+              olStart = col; olEnd = spanEnd; olFg = fg;
+            }
+          } else if (olStart >= 0) {
+            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
+            if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
+            ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
+            olStart = -1;
+          }
+
+          if (invisible || isBlank) {
+            flushTextRun();
+            flushGeoRun();
+            continue;
+          }
+
+          const alpha = cell.isDim() ? 0.6 : 1;
+          const fontIdx = (bold ? 1 : 0) | (italic ? 2 : 0);
+
+          if (canBatchAsciiCell(code, chars, cellWidth)) {
+            flushGeoRun();
+            if (textStr && textFontIdx === fontIdx && textFg === fg && textAlpha === alpha
+              && textStr.length < fontCache.maxBatchCols[fontIdx]) {
+              textStr += chars;
+              textSpaceRun = 0;
+            } else {
+              flushTextRun();
+              textStr = chars;
+              textStartCol = col;
+              textFontIdx = fontIdx;
+              textFg = fg;
+              textAlpha = alpha;
+              textSpaceRun = 0;
+            }
+            continue;
+          }
+
+          flushTextRun();
+          if (geo && isHorizontalBatchGeo(code)) {
+            if (geoCode === code && geoEndCol === col && geoFg === fg && geoAlpha === alpha) {
+              geoEndCol = col + 1;
+            } else {
+              flushGeoRun();
+              geoCode = code;
+              geoStartCol = col;
+              geoEndCol = col + 1;
+              geoFg = fg;
+              geoAlpha = alpha;
+            }
+            continue;
+          }
+
+          flushGeoRun();
           const x = col * cellW;
           const spanW = cellWidth * cellW;
-
-          if (!invisible && chars && chars !== ' ') {
-            if (geo && drawGeometricCell(ctx, code, x, y, spanW, cellH, fg, dpr)) {
-              // Geometric box-drawing / block element rendered pixel-crisp.
-            } else {
-              const weight = cell.isBold() ? '700 ' : '';
-              const slant = cell.isItalic() ? 'italic ' : '';
-              const nextFont = `${slant}${weight}${fontSize}px ${fontFamily}`;
-              if (nextFont !== activeFont) {
-                ctx.font = nextFont;
-                activeFont = nextFont;
-              }
-              const dim = Boolean(cell.isDim());
-              if (dim) ctx.globalAlpha = 0.6;
-              ctx.fillStyle = fg;
-              if (cellWidth > 1) {
-                // Strictly clip wide/CJK/emoji glyphs to 2 cell widths so neighbors are never crowded.
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(x, y, spanW, cellH);
-                ctx.clip();
-                ctx.fillText(chars, x, baselineY);
-                ctx.restore();
-              } else {
-                ctx.fillText(chars, x, baselineY);
-              }
-              if (dim) ctx.globalAlpha = 1;
-            }
+          if (geo && drawGeometricCell(ctx, code, x, y, spanW, cellH, fg, dpr, alpha)) {
+            state.fill = fg;
+            state.alpha = alpha;
+            continue;
           }
 
-          if (hasUnderline) {
-            drawUnderline(ctx, 'single', x, Math.min(y + cellH - 1, baselineY + 2), spanW, fg, dpr);
+          setPaintState(fontIdx, fg, alpha);
+          if (cellWidth > 1) {
+            drawWideGlyph(fontIdx, chars, x, spanW);
+          } else {
+            ctx.fillText(chars, x, baselineY);
           }
-          if (hasStrike) {
-            ctx.fillStyle = fg;
-            ctx.fillRect(x, Math.round(y + cellH * 0.52), spanW, Math.max(1, Math.round(dpr)) / dpr);
-          }
-          if (hasOverline) {
-            ctx.fillStyle = fg;
-            ctx.fillRect(x, y + 1, spanW, Math.max(1, Math.round(dpr)) / dpr);
-          }
+        }
+
+        flushTextRun();
+        flushGeoRun();
+        flushDecorations();
+        if (state.alpha !== 1) {
+          ctx.globalAlpha = 1;
+          state.alpha = 1;
         }
       }
 
@@ -824,41 +1479,75 @@ export function createTerminalRendererModule() {
       if (metaHeld && hoveredLink && hoveredLink.bufY === bufY) {
         const linkX = hoveredLink.startCol * cellW;
         const linkW = (hoveredLink.endCol - hoveredLink.startCol) * cellW;
-        drawUnderline(ctx, 'single', linkX, y + cellH - 2, linkW, theme.blue || '#2f62d9', dpr);
+        const linkColor = theme.blue || '#2f62d9';
+        drawUnderline(ctx, 'single', linkX, y + cellH - 2, linkW, linkColor, dpr);
+        state.fill = linkColor;
       }
 
-      // 5. Cursor layer
+      // 5. Cursor layer (wide-char aware + contrast-safe inverted glyph)
       const cursorBufY = buf.baseY + buf.cursorY;
       if (cursorVisible && bufY === cursorBufY) {
         const cx = Math.min(cols - 1, Math.max(0, buf.cursorX));
+        const cursorCell = line?.getCell(cx, reusableCell);
+        const cursorCols = cursorCell?.getWidth() === 2 ? Math.min(2, cols - cx) : 1;
+        const cursorW = cursorCols * cellW;
         const x = cx * cellW;
         const cursorColor = colorOverrides.cursor || theme.cursor || theme.foreground || '#f1f3f7';
-        const px = Math.max(1, Math.round(dpr)) / dpr;
 
         if (!focused) {
-          ctx.save();
           ctx.strokeStyle = cursorColor;
           ctx.lineWidth = px;
-          ctx.strokeRect(x + px / 2, y + px / 2, cellW - px, cellH - px);
-          ctx.restore();
+          ctx.strokeRect(x + px / 2, y + px / 2, cursorW - px, cellH - px);
         } else if (cursorStyle === 'bar') {
           ctx.fillStyle = cursorColor;
+          state.fill = cursorColor;
           ctx.fillRect(x, y + 1, Math.max(2, Math.round(2 * dpr)) / dpr, cellH - 2);
         } else if (cursorStyle === 'underline') {
           const hPx = Math.max(2, Math.round(2 * dpr)) / dpr;
           ctx.fillStyle = cursorColor;
-          ctx.fillRect(x, y + cellH - hPx, cellW, hPx);
+          state.fill = cursorColor;
+          ctx.fillRect(x, y + cellH - hPx, cursorW, hPx);
         } else {
-          // Block cursor: draw solid block + inverted glyph on top so character stays readable.
+          // Block cursor: draw solid block + guaranteed-legible inverted glyph on top.
           ctx.fillStyle = cursorColor;
-          ctx.fillRect(x, y, cellW, cellH);
-          const cell = line?.getCell(cx, reusableCell);
-          const ch = cell?.getChars();
-          if (cell && ch && ch !== ' ' && !cell.isInvisible()) {
-            ctx.fillStyle = defaultBg;
-            ctx.font = `${cell.isItalic() ? 'italic ' : ''}${cell.isBold() ? '700 ' : ''}${fontSize}px ${fontFamily}`;
-            const baselineOffset = Math.round((cellH + fontSize * 0.78) / 2);
-            ctx.fillText(ch, x, y + baselineOffset);
+          state.fill = cursorColor;
+          ctx.fillRect(x, y, cursorW, cellH);
+          const ch = cursorCell?.getChars();
+          const code = cursorCell?.getCode() || 0;
+          if (cursorCell && ch && ch !== ' ' && !cursorCell.isInvisible()) {
+            const invFg = contrastRatio(defaultBg, cursorColor) >= 4.5
+              ? defaultBg
+              : (relativeLuminance(cursorColor) > 0.35 ? '#000000' : '#ffffff');
+            if (ch.length === 1 && isGeometricChar(code) && drawGeometricCell(ctx, code, x, y, cursorW, cellH, invFg, dpr, 1)) {
+              state.fill = invFg;
+            } else {
+              const fIdx = (cursorCell.isBold() ? 1 : 0) | (cursorCell.isItalic() ? 2 : 0);
+              ctx.fillStyle = invFg;
+              state.fill = invFg;
+              if (state.fontIdx !== fIdx) {
+                ctx.font = fontCache.fonts[fIdx];
+                state.fontIdx = fIdx;
+              }
+              const baselineY = y + fontCache.baselineOffset;
+              if (cursorCols > 1) {
+                const measuredW = measureWideGlyph(fIdx, ch);
+                if (measuredW > cursorW + 0.5) {
+                  ctx.save();
+                  ctx.beginPath();
+                  ctx.rect(x, y, cursorW, cellH);
+                  ctx.clip();
+                  const scaleX = Math.max(0.65, cursorW / measuredW);
+                  ctx.translate(x, baselineY);
+                  ctx.scale(scaleX, 1);
+                  ctx.fillText(ch, 0, 0);
+                  ctx.restore();
+                } else {
+                  ctx.fillText(ch, x, baselineY);
+                }
+              } else {
+                ctx.fillText(ch, x, baselineY);
+              }
+            }
           }
         }
         lastCursorRow = row;
@@ -873,31 +1562,81 @@ export function createTerminalRendererModule() {
       if (!syncCanvasSize()) return;
 
       const buf = terminal.buffer.active;
-      const defaultBg = colorOverrides.background || theme.background || '#151517';
+      const defaultBg = cachedDefaultBg;
       const fontFamily = theme.fontFamily || terminal.options?.fontFamily || 'monospace';
       const fontSize = theme.fontSize || terminal.options?.fontSize || 13;
+      syncFontCache(fontFamily, fontSize);
       const sel = terminal.getSelectionPosition();
+
+      // Try GPU-accelerated canvas blit when user scrolls scrollback history without buffer eviction.
+      if (!dirtyAll && scrollDirty) {
+        const delta = buf.viewportY - lastPaintedViewportY;
+        const rowPx = layout.cellH * layout.dpr;
+        const pixelExactRows = Math.abs(rowPx - Math.round(rowPx)) < 0.01;
+        const canBlit = pixelExactRows
+          && lastPaintedViewportY >= 0
+          && lastPaintedBaseY === buf.baseY
+          && delta !== 0
+          && Math.abs(delta) < Math.floor(layout.rows * 0.65)
+          && !sel
+          && !lastSelRange
+          && !hoveredLink;
+        if (canBlit) {
+          const shiftPx = Math.round(Math.abs(delta) * layout.cellH * layout.dpr);
+          const copyH = layout.pixelHeight - shiftPx;
+          if (copyH > 0) {
+            ctx.save();
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            if (delta > 0) {
+              // Scrolled down: move existing content UP and repaint bottom `delta` rows.
+              ctx.drawImage(canvas, 0, shiftPx, layout.pixelWidth, copyH, 0, 0, layout.pixelWidth, copyH);
+              for (let r = layout.rows - delta; r < layout.rows; r += 1) dirtyRows.add(r);
+            } else {
+              // Scrolled up: move existing content DOWN and repaint top `|delta|` rows.
+              ctx.drawImage(canvas, 0, 0, layout.pixelWidth, copyH, 0, shiftPx, layout.pixelWidth, copyH);
+              for (let r = 0; r < -delta; r += 1) dirtyRows.add(r);
+            }
+            ctx.restore();
+            // Repaint shifted old cursor row and current cursor row so cursor artifacts never linger.
+            if (lastCursorRow >= 0) {
+              const shiftedOld = lastCursorRow - delta;
+              if (shiftedOld >= 0 && shiftedOld < layout.rows) dirtyRows.add(shiftedOld);
+            }
+            dirtyBufRow(buf.baseY + buf.cursorY);
+          } else {
+            dirtyAll = true;
+          }
+        } else if (delta !== 0 || lastPaintedBaseY !== buf.baseY) {
+          dirtyAll = true;
+        }
+      }
 
       ctx.save();
       ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
       ctx.textBaseline = 'alphabetic';
+      const paintState = { fontIdx: -1, fill: '', alpha: 1 };
 
       if (dirtyAll) {
         ctx.fillStyle = defaultBg;
+        paintState.fill = defaultBg;
         ctx.fillRect(0, 0, layout.width, layout.height);
         for (let row = 0; row < layout.rows; row += 1) {
-          paintRow(buf, row, sel, defaultBg, fontFamily, fontSize);
+          paintRow(buf, row, sel, true, paintState);
         }
       } else {
         for (const row of dirtyRows) {
           if (row >= 0 && row < layout.rows) {
-            paintRow(buf, row, sel, defaultBg, fontFamily, fontSize);
+            paintRow(buf, row, sel, false, paintState);
           }
         }
       }
       ctx.restore();
 
+      lastPaintedViewportY = buf.viewportY;
+      lastPaintedBaseY = buf.baseY;
+      lastSelRange = sel ? { startY: sel.start.y, endY: sel.end.y } : null;
       dirtyAll = false;
+      scrollDirty = false;
       dirtyRows.clear();
       updateScrollbarUi();
     }
@@ -908,19 +1647,40 @@ export function createTerminalRendererModule() {
       rafId = requestAnimationFrame(paintNow);
     }
 
+    function updateLinkCursor() {
+      host.classList.toggle('is-link-hover', Boolean(metaHeld && hoveredLink));
+    }
+
     // Track xterm events using public APIs only.
     const disposers = [
       terminal.onRender(({ start, end }) => {
         for (let r = start; r <= end; r += 1) dirtyRows.add(r);
         schedulePaint();
       }),
+      terminal.onLineFeed(() => {
+        const buf = terminal.buffer.active;
+        if (buf.viewportY < buf.baseY) {
+          unreadLines += 1;
+          updateScrollbarUi();
+        }
+      }),
       terminal.onScroll(() => {
-        dirtyAll = true;
+        scrollDirty = true;
         revealScrollbarBriefly();
         schedulePaint();
       }),
       terminal.onSelectionChange(() => {
-        dirtyAll = true;
+        const buf = terminal.buffer.active;
+        const sel = terminal.getSelectionPosition();
+        const markRange = (range) => {
+          if (!range) return;
+          const startRow = Math.max(0, range.startY - buf.viewportY);
+          const endRow = Math.min(layout.rows - 1, range.endY - buf.viewportY);
+          for (let r = startRow; r <= endRow; r += 1) dirtyRows.add(r);
+        };
+        if (lastSelRange) markRange(lastSelRange);
+        if (sel) markRange({ startY: sel.start.y, endY: sel.end.y });
+        if (!lastSelRange && !sel) dirtyAll = true;
         schedulePaint();
       }),
       terminal.onCursorMove(() => {
@@ -930,6 +1690,7 @@ export function createTerminalRendererModule() {
       }),
       terminal.onResize(() => {
         dirtyAll = true;
+        lastPaintedViewportY = -1;
         schedulePaint();
       }),
       // Track DECTCEM cursor visibility (?25h / ?25l) without consuming.
@@ -973,7 +1734,7 @@ export function createTerminalRendererModule() {
           }
         }
         if (changed) {
-          contrastCache.clear();
+          rebuildColorTables();
           dirtyAll = true;
           schedulePaint();
         }
@@ -988,7 +1749,7 @@ export function createTerminalRendererModule() {
             if (Number.isInteger(idx)) colorOverrides.palette.delete(idx);
           }
         }
-        contrastCache.clear();
+        rebuildColorTables();
         dirtyAll = true;
         schedulePaint();
         return false;
@@ -999,7 +1760,7 @@ export function createTerminalRendererModule() {
           const parsed = parseOscColorValue(data);
           if (parsed) {
             colorOverrides[key] = parsed;
-            contrastCache.clear();
+            rebuildColorTables();
             dirtyAll = true;
             schedulePaint();
           }
@@ -1007,7 +1768,7 @@ export function createTerminalRendererModule() {
         }),
         terminal.parser.registerOscHandler(resetOsc, () => {
           colorOverrides[key] = null;
-          contrastCache.clear();
+          rebuildColorTables();
           dirtyAll = true;
           schedulePaint();
           return false;
@@ -1030,14 +1791,18 @@ export function createTerminalRendererModule() {
             text: item.url,
             decorations: { pointerCursor: metaHeld, underline: false },
             hover() {
+              const prevBufY = hoveredLink?.bufY;
               hoveredLink = { bufY, startCol: item.start, endCol: item.end, url: item.url };
-              dirtyAll = true;
+              if (prevBufY !== undefined) dirtyBufRow(prevBufY);
+              dirtyBufRow(bufY);
+              updateLinkCursor();
               schedulePaint();
             },
             leave() {
               if (hoveredLink?.bufY === bufY && hoveredLink?.startCol === item.start) {
                 hoveredLink = null;
-                dirtyAll = true;
+                dirtyBufRow(bufY);
+                updateLinkCursor();
                 schedulePaint();
               }
             },
@@ -1062,8 +1827,9 @@ export function createTerminalRendererModule() {
       const next = isMac ? event.metaKey : event.ctrlKey;
       if (next !== metaHeld) {
         metaHeld = next;
+        updateLinkCursor();
         if (hoveredLink) {
-          dirtyAll = true;
+          dirtyBufRow(hoveredLink.bufY);
           schedulePaint();
         }
       }
@@ -1088,6 +1854,7 @@ export function createTerminalRendererModule() {
     const onDprChange = () => {
       if (disposed) return;
       dirtyAll = true;
+      lastPaintedViewportY = -1;
       schedulePaint();
       armDprWatcher();
     };
@@ -1095,6 +1862,7 @@ export function createTerminalRendererModule() {
 
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
       dirtyAll = true;
+      lastPaintedViewportY = -1;
       schedulePaint();
     }) : null;
     ro?.observe(host);
@@ -1105,8 +1873,11 @@ export function createTerminalRendererModule() {
       setTheme(nextTheme) {
         if (!nextTheme) return;
         theme = nextTheme;
-        contrastCache.clear();
+        host.classList.toggle('is-term-dark', Boolean(theme.dark));
+        rebuildColorTables();
+        fontCache.key = '';
         dirtyAll = true;
+        lastPaintedViewportY = -1;
         schedulePaint();
       },
       setFocused(nextFocused) {
@@ -1116,8 +1887,17 @@ export function createTerminalRendererModule() {
         dirtyRows.add(terminal.buffer.active.cursorY);
         schedulePaint();
       },
+      setLocale(nextLocale) {
+        const normalized = nextLocale === 'en' ? 'en' : 'zh';
+        if (normalized === locale) return;
+        locale = normalized;
+        updateScrollbarUi();
+      },
       refresh() {
+        const buf = terminal.buffer.active;
+        if (buf.baseY === 0 || buf.viewportY >= buf.baseY) unreadLines = 0;
         dirtyAll = true;
+        lastPaintedViewportY = -1;
         schedulePaint();
       },
       dispose() {
@@ -1136,7 +1916,7 @@ export function createTerminalRendererModule() {
         scrollbar.remove();
         jumpBtn.remove();
         styleEl.remove();
-        host.classList.remove('dacw-custom-renderer');
+        host.classList.remove('dacw-custom-renderer', 'is-term-dark', 'is-link-hover');
       },
     };
   }
@@ -1152,10 +1932,18 @@ export function createTerminalRendererModule() {
     parseOscColorValue,
     resolveCellColors,
     computeCellLayout,
+    computeFontBaseline,
+    computeMaxBatchCols,
+    canBatchAsciiCell,
     computeSelectionColsForRow,
+    formatJumpBottomLabel,
     findHttpLinksInLine,
     classifyBoxDrawing,
     classifyBlockElement,
+    classifyBraille,
+    classifyPowerline,
+    drawGeometricCell,
+    drawHorizontalBatchGeo,
     drawUnderline,
   };
 }

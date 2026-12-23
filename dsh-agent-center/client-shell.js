@@ -195,7 +195,8 @@ export function createClient(require, factories, createTerminalView, createTermi
         );
       }
 
-      const urgentCount = terminals.filter((t) => t.status?.state === 'blocked' || t.status?.state === 'error').length;
+      const hasError = terminals.some((t) => t.status?.state === 'error');
+      const hasUrgent = hasError || terminals.some((t) => t.status?.state === 'blocked');
       const summaryText = formatWorkspaceSummary(terminals, copy);
 
       return h('div', { className: 'dac-root' },
@@ -207,10 +208,10 @@ export function createClient(require, factories, createTerminalView, createTermi
           ),
           h('button', {
             type: 'button',
-            className: `dac-ws-entry${urgentCount > 0 ? ' has-urgent' : ''}`,
+            className: `dac-ws-entry${hasUrgent ? ' has-urgent' : ''}`,
             onClick: enterWorkspace,
           },
-          urgentCount > 0 ? h('span', { className: 'dac-ws-dot', 'aria-hidden': true }) : null,
+          hasUrgent ? h('span', { className: `dac-ws-dot${hasError ? ' is-error' : ''}`, 'aria-hidden': true }) : null,
           h('span', null, summaryText)),
         ),
         features.map((id) => {
@@ -244,15 +245,16 @@ export function createClient(require, factories, createTerminalView, createTermi
 }
 .dac-top {
   display: flex; align-items: center; flex: none; min-height: 44px; min-width: 0;
-  padding-inline: 14px; gap: 14px; border-bottom: 1px solid var(--dsw-alias-border-l1);
+  padding-inline: 16px; gap: 16px; border-bottom: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1, var(--dsw-alias-bg-base));
 }
 .dac-title { flex: none; font-size: 13px; font-weight: 600; white-space: nowrap; }
 .dac-tabs { display: flex; flex: 1 1 auto; align-self: stretch; gap: 4px; min-width: 0; overflow-x: auto; }
 .dac-tabs button {
-  appearance: none; flex: none; padding: 0 10px; border: 0; border-radius: 0;
+  appearance: none; flex: none; padding: 0 12px; border: 0; border-radius: 0;
   background: transparent; color: var(--dsw-alias-label-secondary);
   cursor: pointer; font: inherit; font-size: 13px; white-space: nowrap;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .dac-tabs button[aria-selected="true"] {
   color: var(--dsw-alias-label-primary); box-shadow: inset 0 -2px currentColor; font-weight: 600;
@@ -261,13 +263,17 @@ export function createClient(require, factories, createTerminalView, createTermi
 .dac-tabs button:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -3px; }
 .dac-ws-entry {
   appearance: none; flex: none; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px;
-  background: transparent; color: var(--dsw-alias-label-primary); height: 28px; padding: 0 10px;
+  background: transparent; color: var(--dsw-alias-label-primary); height: 28px; padding: 0 12px;
   font: inherit; font-size: 12px; font-variant-numeric: tabular-nums; cursor: pointer;
   display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .dac-ws-entry:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dac-ws-entry:focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px; }
 .dac-ws-dot { width: 6px; height: 6px; border-radius: 50%; background: #8a6100; flex: none; }
+.dac-ws-dot.is-error { background: #c4322b; }
+[data-ds-dark-theme] .dac-ws-dot { background: #e3b965; }
+[data-ds-dark-theme] .dac-ws-dot.is-error { background: #f2777a; }
 .dac-panel { flex: 1 1 auto; min-height: 0; min-width: 0; }
 `;
 

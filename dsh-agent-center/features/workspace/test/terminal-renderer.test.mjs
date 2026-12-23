@@ -98,3 +98,64 @@ test('cell layout, selection row clipping, underline styles, and http/https-only
   }
   assert.ok(calls.length >= 6);
 });
+
+test('optical baseline metrics, ASCII run batching limits, Braille/Powerline geometry, and double-line corner alignment', () => {
+  // True TextMetrics optical centering + DPR snapping
+  const blExact = R.computeFontBaseline(18, 13, 2, { fontBoundingBoxAscent: 11, fontBoundingBoxDescent: 3 });
+  assert.equal(blExact, 13); // leading = 4, 2 + 11 = 13
+  const blFallback = R.computeFontBaseline(18, 13, 2, null);
+  assert.ok(blFallback >= 12 && blFallback <= 15);
+
+  // Batching limits respect sub-pixel grid budget
+  assert.equal(R.computeMaxBatchCols(8.0, 8.0, 2), 64);
+  assert.equal(R.computeMaxBatchCols(8.02, 8.0, 2), 7); // 0.15 / 0.02 = 7
+  assert.equal(R.computeMaxBatchCols(8.4, 8.0, 2), 1); // drift exceeds budget -> per-cell exact
+  assert.equal(R.canBatchAsciiCell(0x41, 'A', 1), true);
+  assert.equal(R.canBatchAsciiCell(0x4E2D, '中', 2), false);
+  assert.equal(R.canBatchAsciiCell(0x2500, '─', 1), false);
+
+  // Localized jump-to-bottom labels with unread line counts
+  assert.equal(R.formatJumpBottomLabel('zh', 0), '↓ 回到底部');
+  assert.equal(R.formatJumpBottomLabel('zh', 14), '↓ 回到底部 · 14 行');
+  assert.equal(R.formatJumpBottomLabel('en', 0), '↓ Jump to bottom');
+  assert.equal(R.formatJumpBottomLabel('en', 1), '↓ Jump to bottom · 1 line');
+  assert.equal(R.formatJumpBottomLabel('en', 9), '↓ Jump to bottom · 9 lines');
+
+  // Braille & Powerline classifiers + rendering
+  assert.equal(R.classifyBraille(0x2800), 0);
+  assert.equal(R.classifyBraille(0x28FF), 255);
+  assert.equal(R.classifyBraille(0x0041), null);
+  assert.deepEqual(R.classifyPowerline(0xE0B0), { dir: 'right', filled: true });
+  assert.deepEqual(R.classifyPowerline(0xE0B3), { dir: 'left', filled: false });
+  assert.equal(R.classifyPowerline(0x0041), null);
+
+  const rects = [];
+  const paths = [];
+  const ctx = {
+    globalAlpha: 1,
+    fillRect(x, y, w, h) { rects.push({ x, y, w, h }); },
+    beginPath() { paths.push('begin'); },
+    moveTo() {}, lineTo() {}, arcTo() {}, closePath() {},
+    fill() { paths.push('fill'); },
+    stroke() { paths.push('stroke'); },
+  };
+  // Blank Braille draws 0 dots; full Braille draws 8 dots
+  R.drawGeometricCell(ctx, 0x2800, 0, 0, 8, 18, '#fff', 2, 1);
+  assert.equal(rects.length, 0);
+  R.drawGeometricCell(ctx, 0x28FF, 0, 0, 8, 18, '#fff', 2, 1);
+  assert.equal(rects.length, 8);
+
+  // Powerline filled & stroked triangles
+  R.drawGeometricCell(ctx, 0xE0B0, 0, 0, 8, 18, '#fff', 2, 1);
+  R.drawGeometricCell(ctx, 0xE0B1, 0, 0, 8, 18, '#fff', 2, 1);
+  assert.ok(paths.includes('fill') && paths.includes('stroke'));
+
+  // Double-line corner (╔) horizontal bar Y positions must match batched ═══ bar Y positions identically
+  rects.length = 0;
+  R.drawGeometricCell(ctx, 0x2554, 0, 0, 8, 18, '#fff', 2, 1);
+  const cornerH = rects.filter((r) => r.w > r.h).map((r) => r.y).sort((a, b) => a - b);
+  rects.length = 0;
+  R.drawHorizontalBatchGeo(ctx, 0x2550, 8, 0, 80, 18, 8, '#fff', 2, 1);
+  const batchH = rects.map((r) => r.y).sort((a, b) => a - b);
+  assert.deepEqual(batchH, cornerH, 'batched ═ horizontal lines must align to exact same Y as ╔ corner');
+});

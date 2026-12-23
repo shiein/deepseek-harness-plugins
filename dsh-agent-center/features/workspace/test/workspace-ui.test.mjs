@@ -112,3 +112,14 @@ test('sortAgents orders by exact Section 5.1 priority and agentSubtitle formats 
   }, 'zh', 5000);
   assert.equal(perm, '等待授权：npm test');
 });
+
+test('workspace i18n zh/en dictionaries have exact key parity and UiIcon renders unified SVGs', () => {
+  const zhKeys = Object.keys(wsClient.DICT.zh).sort();
+  const enKeys = Object.keys(wsClient.DICT.en).sort();
+  assert.deepEqual(zhKeys, enKeys, 'zh and en DICT keys must match identically');
+  for (const name of ['plus', 'close', 'more', 'arrowLeft', 'chevronLeft', 'chevronRight', 'chevronDown', 'chevronSmallRight', 'check', 'menu']) {
+    const icon = wsClient.UiIcon({ name });
+    assert.equal(icon.type, 'svg');
+    assert.ok(icon.children[0], `UiIcon(${name}) must render SVG geometry`);
+  }
+});

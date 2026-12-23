@@ -193,7 +193,7 @@ export function createTerminalView(React, loadXterm) {
    * Single xterm instance mounted for the currently displayed terminal.
    * Switching terminals resets the emulator and attaches to receive a fresh Host snapshot.
    */
-  function TerminalView({ stream, terminalId, terminalInfo, visible, theme, onError, onShortcut, handleRef, createRenderer }) {
+  function TerminalView({ stream, terminalId, terminalInfo, visible, theme, locale, onError, onShortcut, handleRef, createRenderer }) {
     const container = React.useRef(null);
     const termRef = React.useRef(null);
     const fitRef = React.useRef(null);
@@ -205,10 +205,12 @@ export function createTerminalView(React, loadXterm) {
     const runningRef = React.useRef(false);
     const shortcutRef = React.useRef(onShortcut);
     const themeRef = React.useRef(theme);
+    const localeRef = React.useRef(locale || 'zh');
 
     runningRef.current = terminalInfo?.process === 'running';
     shortcutRef.current = onShortcut;
     themeRef.current = theme;
+    localeRef.current = locale === 'en' ? 'en' : 'zh';
 
     const sendAttach = React.useCallback((id, cols, rows) => {
       if (!stream.isConnected()) return;
@@ -366,7 +368,7 @@ export function createTerminalView(React, loadXterm) {
 
       let customRenderer = null;
       if (typeof createRenderer === 'function' && container.current) {
-        customRenderer = createRenderer({ terminal, host: container.current, theme: initialTheme });
+        customRenderer = createRenderer({ terminal, host: container.current, theme: initialTheme, locale: localeRef.current });
         rendererRef.current = customRenderer;
       }
 
@@ -401,6 +403,10 @@ export function createTerminalView(React, loadXterm) {
         fitRef.current = null;
       };
     }, [stream, createRenderer]);
+
+    React.useEffect(() => {
+      rendererRef.current?.setLocale?.(locale === 'en' ? 'en' : 'zh');
+    }, [locale]);
 
     React.useEffect(() => {
       const terminal = termRef.current;

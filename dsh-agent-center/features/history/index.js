@@ -25,6 +25,7 @@ import { isLoopbackRequest } from './host/loopback.js';
 import { runScanInWorker } from './host/scan-in-worker.js';
 import { runWithConcurrency } from './host/concurrency.js';
 import { loadSnapshot } from './host/scanner.js';
+import { loadProviders } from './host/providers/index.js';
 import { TranscriptReaderPool } from './host/transcript-reader-pool.js';
 import { TranscriptReader, buildTimeline } from './host/transcript.js';
 import { buildLaunchPlan, copyableCommand, resolveExecutable } from './host/launch.js';
@@ -463,6 +464,17 @@ export function apply(ctx, config = {}) {
     };
   }, 'agent-history: routes');
 
+  let cachedProviderMetas = null;
+  async function getAgentDefinitions() {
+    const current = await getSnapshot();
+    if (current?.agents?.length > 0) return current.agents;
+    if (!cachedProviderMetas) {
+      const loaded = await loadProviders();
+      cachedProviderMetas = loaded.filter((p) => !p.error && p.meta).map((p) => p.meta);
+    }
+    return cachedProviderMetas;
+  }
+
   return Object.freeze({
     getSnapshot: () => getSnapshot(),
     buildResumePlan: async (sessionId) => {
@@ -475,16 +487,16 @@ export function apply(ctx, config = {}) {
       return { session, agent, plan };
     },
     findCreateAgent: async (agentId) => {
-      const current = await getSnapshot();
-      const agent = current?.agents.find((entry) => entry.id === agentId);
+      const agents = await getAgentDefinitions();
+      const agent = agents.find((entry) => entry.id === agentId);
       if (!agent || agent.resume?.kind !== 'cli' || typeof agent.resume.command !== 'string' || agent.resume.command.trim() === '') {
         return null;
       }
       return { id: agent.id, name: agent.name, command: agent.resume.command };
     },
     listCliAgents: async () => {
-      const current = await getSnapshot();
-      return (current?.agents ?? [])
+      const agents = await getAgentDefinitions();
+      return agents
         .filter((agent) => agent?.resume?.kind === 'cli' && typeof agent.resume.command === 'string' && agent.resume.command.trim() !== '')
         .map((agent) => ({
           id: agent.id,

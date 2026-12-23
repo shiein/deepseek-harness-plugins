@@ -146,6 +146,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       'live.error': '{title} 出错：{detail}',
       unrecordedProject: '未记录项目',
       allSpaces: '全部 Space',
+      pathCopied: '已复制路径',
+      shortcuts: '快捷键',
+      shortcutSwitch: '切换 Agent',
+      shortcutUrgent: '待处理项',
+      shortcutSidebar: '定位侧栏',
     },
     en: {
       backToCenter: 'Agent Center',
@@ -209,6 +214,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       'live.error': '{title} error: {detail}',
       unrecordedProject: 'Unrecorded project',
       allSpaces: 'All Spaces',
+      pathCopied: 'Path copied',
+      shortcuts: 'Shortcuts',
+      shortcutSwitch: 'Switch Agent',
+      shortcutUrgent: 'Next urgent',
+      shortcutSidebar: 'Focus sidebar',
     },
   };
 
@@ -335,6 +345,39 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       s.displayName = nameCounts.get(s.name) > 1 && s.parent ? `${s.parent}/${s.name}` : s.name;
     }
     return { activeSpaces, otherSpaces };
+  }
+
+  /**
+   * Unified geometric 1.5px stroke SVG icons for all workspace controls (zero raw text symbols).
+   */
+  function UiIcon({ name, size = 16 }) {
+    let body = null;
+    if (name === 'plus') {
+      body = h('path', { d: 'M8 3.5v9M3.5 8h9', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' });
+    } else if (name === 'close') {
+      body = h('path', { d: 'M4.5 4.5l7 7m0-7-7 7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' });
+    } else if (name === 'more') {
+      body = [
+        h('circle', { key: 'a', cx: 3.5, cy: 8, r: 1.15, fill: 'currentColor' }),
+        h('circle', { key: 'b', cx: 8, cy: 8, r: 1.15, fill: 'currentColor' }),
+        h('circle', { key: 'c', cx: 12.5, cy: 8, r: 1.15, fill: 'currentColor' }),
+      ];
+    } else if (name === 'arrowLeft') {
+      body = h('path', { d: 'M12 8H4.5m0 0L8 4.5M4.5 8L8 11.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'chevronLeft') {
+      body = h('path', { d: 'M10 3.5L5.5 8 10 12.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'chevronRight') {
+      body = h('path', { d: 'M6 3.5L10.5 8 6 12.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'chevronDown') {
+      body = h('path', { d: 'M4.5 6.25L8 9.75l3.5-3.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'chevronSmallRight') {
+      body = h('path', { d: 'M6.25 4.5L9.75 8l-3.5 3.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'check') {
+      body = h('path', { d: 'M3.5 8.5l3 3 6-6.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'menu') {
+      body = h('path', { d: 'M3 4.5h10M3 8h10M3 11.5h10', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' });
+    }
+    return h('svg', { width: size, height: size, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true }, body);
   }
 
   /**
@@ -545,12 +588,16 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const [closeConfirm, setCloseConfirm] = React.useState(null); // null | { terminal, error, busy }
     const [termError, setTermError] = React.useState('');
     const [liveAnnouncement, setLiveAnnouncement] = React.useState('');
+    const [resizing, setResizing] = React.useState(false);
+    const [copiedPath, setCopiedPath] = React.useState(false);
+    const copyTimerRef = React.useRef(null);
 
     const createPresence = usePresence(createModal, 160);
     const renamePresence = usePresence(renameModal, 160);
     const closePresence = usePresence(closeConfirm, 160);
     const prevStatesRef = React.useRef(new Map());
 
+    const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
     const isNarrow = panelWidth < 720;
     const isMedium = panelWidth >= 720 && panelWidth < 960;
     const effectiveRail = !isNarrow && (sidebarCollapsed || (isMedium && sidebarCollapsed !== false));
@@ -628,6 +675,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       : themeMod.resolveTerminalTheme({ alwaysDark });
 
     const { activeSpaces, otherSpaces } = buildSpaces(terminals, catalog.projects, locale);
+    const spaceNameByKey = new Map(activeSpaces.map((s) => [s.key, s.displayName]));
     const activeTerminal = activeTerminalId ? terminals.find((t) => t.id === activeTerminalId) || null : null;
 
     // Keep Space selection synced when selecting a terminal.
@@ -708,6 +756,41 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       document.addEventListener('click', onClick);
       return () => document.removeEventListener('click', onClick);
     }, [menuOpen]);
+
+    // Dismiss active dialogs, menus, or narrow drawer on Escape without stealing Escape from the terminal.
+    React.useEffect(() => {
+      if (typeof window === 'undefined') return;
+      const hasOverlay = Boolean(menuOpen || createModal || renameModal || closeConfirm || (isNarrow && drawerOpen));
+      if (!hasOverlay) return;
+      const onEscape = (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (menuOpen) {
+          setMenuOpen(false);
+        } else if (closeConfirm && !closeConfirm.busy) {
+          setCloseConfirm(null);
+        } else if (renameModal && !renameModal.busy) {
+          setRenameModal(null);
+        } else if (createModal && !createModal.busy) {
+          setCreateModal(null);
+        } else if (isNarrow && drawerOpen) {
+          setDrawerOpen(false);
+        }
+      };
+      window.addEventListener('keydown', onEscape, true);
+      return () => window.removeEventListener('keydown', onEscape, true);
+    }, [menuOpen, createModal, renameModal, closeConfirm, isNarrow, drawerOpen]);
+
+    React.useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+
+    const copyProjectPath = React.useCallback((path) => {
+      if (!path) return;
+      navigator?.clipboard?.writeText?.(path).catch(() => {});
+      setCopiedPath(true);
+      clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedPath(false), 1800);
+    }, []);
 
     const selectAgent = React.useCallback((id) => {
       setTermError('');
@@ -908,6 +991,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       const startX = event.clientX;
       const startW = sidebarWidth;
       let lastW = startW;
+      setResizing(true);
       const onMove = (e) => {
         lastW = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + (e.clientX - startX))));
         setSidebarWidth(lastW);
@@ -915,6 +999,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       const onUp = () => {
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
+        setResizing(false);
         writeSidebarWidth(lastW);
       };
       window.addEventListener('pointermove', onMove);
@@ -968,8 +1053,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'expandSidebar'),
               'aria-label': tr(locale, 'expandSidebar'), onClick: () => setSidebarCollapsed(false),
-            }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-              h('path', { d: 'M6 4l4 4-4 4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
+            }, h(UiIcon, { name: 'chevronRight' })),
           ),
           h('div', { className: 'dacw-rail-list', ref: agentListRef },
             sortAgents(terminals).map((term, idx) => {
@@ -991,11 +1075,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'newSession'),
               'aria-label': tr(locale, 'newSession'), onClick: () => openCreateDialog(),
-            }, '+'),
+            }, h(UiIcon, { name: 'plus' })),
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'backToCenter'),
               'aria-label': tr(locale, 'backToCenter'), onClick: onBackToCenter,
-            }, '←'),
+            }, h(UiIcon, { name: 'arrowLeft' })),
           ),
         )
       : h('aside', {
@@ -1007,16 +1091,14 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             h('button', {
               type: 'button', className: 'dacw-back-btn', onClick: onBackToCenter,
             },
-            h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-              h('path', { d: 'M10 3.5L5.5 8 10 12.5', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' })),
+            h(UiIcon, { name: 'chevronLeft' }),
             h('span', null, tr(locale, 'backToCenter'))),
             h('button', {
               type: 'button', className: 'dacw-icon-btn',
               title: isNarrow ? tr(locale, 'close') : tr(locale, 'collapseSidebar'),
               'aria-label': isNarrow ? tr(locale, 'close') : tr(locale, 'collapseSidebar'),
               onClick: () => (isNarrow ? setDrawerOpen(false) : setSidebarCollapsed(true)),
-            }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-              h('path', { d: 'M10 4L6 8l4 4', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' }))),
+            }, h(UiIcon, { name: isNarrow ? 'close' : 'chevronLeft' })),
           ),
           h('div', { className: 'dacw-spaces-section' },
             h('div', { className: 'dacw-section-head' },
@@ -1024,7 +1106,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
               h('button', {
                 type: 'button', className: 'dacw-icon-btn is-sm', title: tr(locale, 'newSession'),
                 'aria-label': tr(locale, 'newSession'), onClick: () => openCreateDialog(),
-              }, '+'),
+              }, h(UiIcon, { name: 'plus', size: 14 })),
             ),
             h('div', { className: 'dacw-spaces-list' },
               activeSpaces.map((space) => {
@@ -1053,7 +1135,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                       type: 'button', className: 'dacw-other-toggle', 'aria-expanded': otherOpen,
                       onClick: () => setOtherOpen((v) => !v),
                     },
-                    h('span', null, `${otherOpen ? '▾' : '▸'} ${tr(locale, 'otherProjects')} (${otherSpaces.length})`)),
+                    h(UiIcon, { name: otherOpen ? 'chevronDown' : 'chevronSmallRight', size: 14 }),
+                    h('span', null, `${tr(locale, 'otherProjects')} (${otherSpaces.length})`)),
                     otherOpen ? otherSpaces.map((space) => h('button', {
                       key: space.key,
                       type: 'button',
@@ -1065,7 +1148,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                       },
                     },
                     h('span', { className: 'dacw-space-name' }, space.displayName),
-                    h('span', { className: 'dacw-space-add', 'aria-hidden': true }, '+'))) : null,
+                    h('span', { className: 'dacw-space-add', 'aria-hidden': true }, h(UiIcon, { name: 'plus', size: 14 })))) : null,
                   )
                 : null,
             ),
@@ -1089,6 +1172,10 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                 const st = term.status?.state || 'unknown';
                 const stLabel = tr(locale, `status.${st}`);
                 const sub = agentSubtitle(term, locale, nowMs);
+                const termSpaceName = agentScope === 'all' && activeSpaces.length > 1
+                  ? spaceNameByKey.get(comparablePath(term.projectPath) || '::unknown')
+                  : null;
+                const line2 = termSpaceName ? `${term.agentName} · ${termSpaceName} · ${sub}` : `${term.agentName} · ${sub}`;
                 return h('button', {
                   key: term.id,
                   type: 'button',
@@ -1102,9 +1189,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                   h('span', { className: 'dacw-agent-title' }, term.title),
                   h('span', { className: 'dacw-agent-state' }, stLabel),
                 ),
-                h('div', { className: 'dacw-agent-line2' },
-                  `${term.agentName} · ${sub}`,
-                ));
+                h('div', { className: 'dacw-agent-line2' }, line2));
               }),
             ),
           ),
@@ -1113,15 +1198,16 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const activeState = activeTerminal?.status?.state || 'unknown';
     const activeStateLabel = tr(locale, `status.${activeState}`);
     const activeSubtext = activeTerminal ? agentSubtitle(activeTerminal, locale, nowMs) : '';
+    const modPrefix = isMac ? '⌘⇧' : 'Ctrl+Shift+';
 
-    return h('div', { className: `dacw-root${resolvedTheme.uiDark ? ' is-dark' : ''}`, ref: rootRef },
+    return h('div', { className: `dacw-root${resolvedTheme.uiDark ? ' is-dark' : ''}${resizing ? ' is-resizing' : ''}`, ref: rootRef },
       h('style', null, sharedPanelCss('.dacw-root') + WORKSPACE_CSS),
       h('div', { className: 'dacw-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveAnnouncement),
 
       !isNarrow ? sidebarContent : null,
       !isNarrow && !effectiveRail
         ? h('div', {
-            className: 'dacw-resizer', role: 'separator', 'aria-orientation': 'vertical',
+            className: `dacw-resizer${resizing ? ' is-dragging' : ''}`, role: 'separator', 'aria-orientation': 'vertical',
             onPointerDown: startResizeSidebar,
           })
         : null,
@@ -1137,11 +1223,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             ? h('button', {
                 type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'openSidebar'),
                 'aria-label': tr(locale, 'openSidebar'), onClick: () => setDrawerOpen(true),
-              }, h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true },
-                h('path', { d: 'M3 4.5h10M3 8h10M3 11.5h10', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' })))
+              }, h(UiIcon, { name: 'menu' }))
             : null,
           h('span', { className: 'dacw-top-space', title: topBarSpace?.path || '' },
             topBarSpace?.displayName || tr(locale, 'allSpaces')),
+          h('span', { className: 'dacw-top-sep', 'aria-hidden': true }),
           h('div', { className: 'dacw-top-tabs', role: 'tablist', 'aria-label': tr(locale, 'agents') },
             topBarTabs.map((tab, idx) => {
               const st = tab.status?.state || 'unknown';
@@ -1167,20 +1253,20 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                   title: tr(locale, 'closeTerminal'),
                   'aria-label': `${tr(locale, 'closeTerminal')} · ${tab.title}`,
                   onClick: () => requestClose(tab),
-                }, '×'),
+                }, h(UiIcon, { name: 'close', size: 12 })),
               );
             }),
             h('button', {
               type: 'button', className: 'dacw-icon-btn is-sm', title: tr(locale, 'newSession'),
               'aria-label': tr(locale, 'newSession'), onClick: () => openCreateDialog(topBarSpace?.path),
-            }, '+'),
+            }, h(UiIcon, { name: 'plus', size: 14 })),
           ),
           h('div', { className: 'dacw-menu-anchor' },
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'moreActions'),
               'aria-label': tr(locale, 'moreActions'), 'aria-expanded': menuOpen,
               onClick: (e) => { e.stopPropagation(); setMenuOpen((v) => !v); },
-            }, '⋯'),
+            }, h(UiIcon, { name: 'more' })),
             menuOpen
               ? h('div', { className: 'dacw-menu', role: 'menu', onClick: (e) => e.stopPropagation() },
                   activeTerminal ? h('button', {
@@ -1193,18 +1279,31 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                   h('button', {
                     type: 'button', role: 'menuitemcheckbox', 'aria-checked': alwaysDark,
                     onClick: () => { toggleAlwaysDark(); setMenuOpen(false); },
-                  }, h('span', null, tr(locale, 'alwaysDark')), h('span', { className: 'dacw-check' }, alwaysDark ? '✓' : '')),
+                  }, h('span', null, tr(locale, 'alwaysDark')),
+                  h('span', { className: 'dacw-check' }, alwaysDark ? h(UiIcon, { name: 'check', size: 14 }) : null)),
                   activeTerminal?.projectPath ? h('button', {
                     type: 'button', role: 'menuitem',
                     onClick: () => {
                       setMenuOpen(false);
-                      navigator?.clipboard?.writeText?.(activeTerminal.projectPath).catch(() => {});
+                      copyProjectPath(activeTerminal.projectPath);
                     },
                   }, tr(locale, 'copyPath')) : null,
                   activeTerminal ? h('button', {
                     type: 'button', role: 'menuitem', className: 'is-danger',
                     onClick: () => { setMenuOpen(false); requestClose(activeTerminal); },
                   }, tr(locale, 'closeTerminal')) : null,
+                  h('div', { className: 'dacw-menu-sep', role: 'separator' }),
+                  h('div', { className: 'dacw-menu-shortcuts', 'aria-label': tr(locale, 'shortcuts') },
+                    h('div', { className: 'dacw-shortcut-row' },
+                      h('span', null, tr(locale, 'shortcutSwitch')),
+                      h('span', { className: 'dacw-keycaps' }, h('kbd', null, `${modPrefix}[`), h('kbd', null, `${modPrefix}]`))),
+                    h('div', { className: 'dacw-shortcut-row' },
+                      h('span', null, tr(locale, 'shortcutUrgent')),
+                      h('kbd', null, `${modPrefix}U`)),
+                    h('div', { className: 'dacw-shortcut-row' },
+                      h('span', null, tr(locale, 'shortcutSidebar')),
+                      h('kbd', null, `${modPrefix}E`)),
+                  ),
                 )
               : null,
           ),
@@ -1250,6 +1349,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                   terminalInfo: activeTerminal,
                   visible: Boolean(activeTerminal),
                   theme: resolvedTheme.terminal,
+                  locale,
                   onError: setTermError,
                   onShortcut: handleWorkspaceShortcut,
                   handleRef: terminalHandleRef,
@@ -1279,8 +1379,15 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                 h('span', { key: 'l', className: 'dacw-status-left' },
                   h(StatusIcon, { state: activeState, color: statusColors[activeState], label: activeStateLabel, notified: activeTerminal.notified }),
                   h('span', { className: 'dacw-status-text' }, activeSubtext || activeStateLabel)),
-                h('span', { key: 'r', className: 'dacw-status-path', title: activeTerminal.projectPath || '' },
-                  compactHomePath(activeTerminal.projectPath)),
+                activeTerminal.projectPath
+                  ? h('button', {
+                      key: 'r',
+                      type: 'button',
+                      className: `dacw-status-path-btn${copiedPath ? ' is-copied' : ''}`,
+                      title: `${activeTerminal.projectPath} (${tr(locale, 'copyPath')})`,
+                      onClick: () => copyProjectPath(activeTerminal.projectPath),
+                    }, copiedPath ? tr(locale, 'pathCopied') : compactHomePath(activeTerminal.projectPath))
+                  : null,
               ]
             : h('span', { className: 'dacw-status-text' }, tr(locale, 'noTerminalsTitle')),
         ),
@@ -1419,6 +1526,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family, system-ui, sans-serif); font-size: 13px; line-height: 1.4;
 }
+.dacw-root.is-resizing { user-select: none; cursor: col-resize; }
 .dacw-sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
   clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
@@ -1431,8 +1539,10 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-sidebar.is-drawer { width: 260px; max-width: 85vw; border-right: 1px solid var(--dsw-alias-border-l1); }
 .dacw-resizer {
   width: 4px; margin-inline: -2px; cursor: col-resize; flex: none; z-index: 4; background: transparent;
+  transition: background-color 120ms ease, opacity 120ms ease;
 }
 .dacw-resizer:hover { background: var(--dsw-alias-border-l1); }
+.dacw-resizer.is-dragging { background: var(--dsw-alias-state-business-primary); opacity: 0.45; }
 .dacw-drawer-backdrop {
   position: absolute; inset: 0; z-index: 20; background: rgba(0, 0, 0, 0.28); display: flex;
 }
@@ -1445,82 +1555,92 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-side-head.is-rail { justify-content: center; padding: 0; width: 100%; }
 .dacw-back-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: 6px;
+  display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 6px;
   font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; min-width: 0; white-space: nowrap;
-  overflow: hidden; text-overflow: ellipsis;
+  overflow: hidden; text-overflow: ellipsis; transition: background-color 120ms ease;
 }
 .dacw-back-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-back-btn:focus-visible, .dacw-icon-btn:focus-visible, .dacw-btn:focus-visible,
-.dacw-space-row:focus-visible, .dacw-agent-row:focus-visible, .dacw-tab-btn:focus-visible {
+.dacw-space-row:focus-visible, .dacw-agent-row:focus-visible, .dacw-tab-btn:focus-visible,
+.dacw-status-path-btn:focus-visible, .dacw-other-toggle:focus-visible, .dacw-scope-toggle button:focus-visible,
+.dacw-agent-opt:focus-visible, .dacw-link-btn:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: -2px;
 }
 .dacw-icon-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
   width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
-  cursor: pointer; font: inherit; font-size: 15px; flex: none;
+  cursor: pointer; font: inherit; flex: none; transition: background-color 120ms ease, color 120ms ease;
 }
-.dacw-icon-btn.is-sm { width: 24px; height: 24px; font-size: 14px; }
+.dacw-icon-btn.is-sm { width: 24px; height: 24px; }
 .dacw-icon-btn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dacw-section-head {
   display: flex; align-items: center; justify-content: space-between; flex: none;
-  padding: 8px 12px 4px; gap: 8px;
+  padding: 12px 12px 4px 16px; gap: 8px;
 }
 .dacw-section-title { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .dacw-spaces-section {
   display: flex; flex-direction: column; flex: 0 1 auto; max-height: 40%; min-height: 0;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
 }
-.dacw-spaces-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 8px; min-height: 0; }
+.dacw-spaces-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 8px; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 .dacw-space-row {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
   width: 100%; height: 32px; padding: 0 8px; border-radius: 6px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   cursor: pointer; font: inherit; font-size: 13px; text-align: left; position: relative;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 .dacw-space-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-space-row.is-selected { background: var(--dsw-alias-interactive-bg-active); font-weight: 500; }
 .dacw-space-row.is-selected::before {
-  content: ''; position: absolute; left: 0; top: 6px; bottom: 6px; width: 2px; border-radius: 1px;
+  content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; border-radius: 1px;
   background: var(--dsw-alias-state-business-primary);
 }
 .dacw-space-row.is-quiet { color: var(--dsw-alias-label-secondary); }
 .dacw-space-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 .dacw-space-meta { display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .dacw-count { font-size: 12px; color: var(--dsw-alias-label-secondary); font-variant-numeric: tabular-nums; min-width: 12px; text-align: right; }
-.dacw-space-add { font-size: 14px; color: var(--dsw-alias-label-secondary); opacity: 0; }
-.dacw-space-row:hover .dacw-space-add { opacity: 1; }
-.dacw-other-projects { margin-top: 4px; }
+.dacw-space-add {
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--dsw-alias-label-secondary); opacity: 0; transition: opacity 120ms ease;
+}
+.dacw-space-row:hover .dacw-space-add, .dacw-space-row:focus-visible .dacw-space-add { opacity: 1; }
+.dacw-other-projects { margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }
 .dacw-other-toggle {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
   width: 100%; height: 28px; padding: 0 8px; border-radius: 6px; text-align: left;
-  font: inherit; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 4px;
+  font: inherit; font-size: 12px; cursor: pointer; transition: background-color 120ms ease, color 120ms ease;
 }
 .dacw-other-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dacw-agents-section { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
 .dacw-scope-toggle {
-  display: inline-flex; background: transparent; border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px; overflow: hidden;
+  display: inline-flex; align-items: center; padding: 2px; gap: 2px;
+  background: var(--dsw-alias-bg-base); border: 1px solid var(--dsw-alias-border-l1); border-radius: 6px;
 }
 .dacw-scope-toggle button {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  padding: 2px 8px; font: inherit; font-size: 12px; cursor: pointer;
+  height: 20px; padding: 0 8px; border-radius: 4px; font: inherit; font-size: 12px; cursor: pointer;
+  display: inline-flex; align-items: center; transition: background-color 120ms ease, color 120ms ease;
 }
+.dacw-scope-toggle button:hover:not(.is-active) { color: var(--dsw-alias-label-primary); }
 .dacw-scope-toggle button.is-active {
   background: var(--dsw-alias-interactive-bg-active); color: var(--dsw-alias-label-primary); font-weight: 500;
 }
 .dacw-agents-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 8px; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 .dacw-agent-row {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  width: 100%; min-height: 48px; padding: 6px 8px; border-radius: 6px;
+  width: 100%; min-height: 48px; padding: 8px; border-radius: 6px;
   display: flex; flex-direction: column; justify-content: center; gap: 2px;
-  cursor: pointer; font: inherit; text-align: left;
+  cursor: pointer; font: inherit; text-align: left; transition: background-color 120ms ease;
 }
 .dacw-agent-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-agent-row.is-selected { background: var(--dsw-alias-interactive-bg-active); }
-.dacw-agent-line1 { display: flex; align-items: center; gap: 6px; min-width: 0; width: 100%; }
+.dacw-agent-line1 { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
 .dacw-agent-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .dacw-agent-state { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
 .dacw-agent-line2 {
-  font-size: 12px; color: var(--dsw-alias-label-secondary); padding-left: 22px;
+  font-size: 12px; color: var(--dsw-alias-label-secondary); padding-left: 24px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums;
 }
 .dacw-rail-list { flex: 1 1 auto; overflow-y: auto; padding: 8px 0; display: flex; flex-direction: column; align-items: center; gap: 4px; width: 100%; }
@@ -1542,42 +1662,70 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   flex: none; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary);
   max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.dacw-top-sep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1); }
 .dacw-top-tabs {
   display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 4px; overflow-x: auto;
 }
 .dacw-tab-wrap {
-  display: inline-flex; align-items: center; flex: none; max-width: 200px; border-radius: 6px;
+  display: inline-flex; align-items: center; flex: none; max-width: 204px; height: 28px;
+  border-radius: 6px; border: 1px solid transparent; padding-right: 2px; box-sizing: border-box;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .dacw-tab-wrap:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dacw-tab-wrap.is-selected { background: var(--dsw-alias-interactive-bg-active); }
+.dacw-tab-wrap.is-selected {
+  background: var(--dsw-alias-interactive-bg-active); border-color: var(--dsw-alias-border-l1);
+}
 .dacw-tab-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  height: 28px; padding: 0 6px 0 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px;
+  height: 26px; padding: 0 4px 0 8px; border-radius: 6px; display: inline-flex; align-items: center; gap: 6px;
   cursor: pointer; font: inherit; font-size: 13px; min-width: 0; max-width: 176px;
+  transition: color 120ms ease;
 }
-.dacw-tab-wrap.is-selected .dacw-tab-btn { color: var(--dsw-alias-label-primary); font-weight: 500; }
+.dacw-tab-wrap:hover .dacw-tab-btn,
+.dacw-tab-wrap.is-selected .dacw-tab-btn { color: var(--dsw-alias-label-primary); }
+.dacw-tab-wrap.is-selected .dacw-tab-btn { font-weight: 500; }
 .dacw-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dacw-tab-close {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  width: 22px; height: 24px; border-radius: 6px; cursor: pointer; font: inherit; font-size: 14px;
+  width: 20px; height: 20px; border-radius: 4px; cursor: pointer; font: inherit;
   display: inline-flex; align-items: center; justify-content: center; flex: none;
+  opacity: 0; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
-.dacw-tab-close:hover { color: var(--dsw-alias-label-primary); }
+.dacw-tab-wrap.is-selected .dacw-tab-close,
+.dacw-tab-wrap:hover .dacw-tab-close,
+.dacw-tab-wrap:focus-within .dacw-tab-close { opacity: 0.72; }
+.dacw-tab-close:hover { opacity: 1 !important; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-menu-anchor { position: relative; flex: none; }
 .dacw-menu {
-  position: absolute; top: 32px; right: 0; z-index: 30; min-width: 176px; padding: 4px;
+  position: absolute; top: 32px; right: 0; z-index: 30; min-width: 208px; padding: 4px;
   border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 2px;
+  animation: dacw-menu-in 120ms cubic-bezier(.2, .8, .2, 1);
 }
+@keyframes dacw-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
 .dacw-menu button {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  padding: 6px 10px; border-radius: 6px; text-align: left; font: inherit; font-size: 13px;
+  height: 32px; padding: 0 10px; border-radius: 6px; text-align: left; font: inherit; font-size: 13px;
   cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  transition: background-color 120ms ease;
 }
 .dacw-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-menu button.is-danger { color: #c4322b; }
 .dacw-root.is-dark .dacw-menu button.is-danger { color: #f2777a; }
-.dacw-check { font-size: 12px; }
+.dacw-check { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--dsw-alias-label-primary); }
+.dacw-menu-sep { height: 1px; margin: 4px 6px; background: var(--dsw-alias-border-l1); }
+.dacw-menu-shortcuts {
+  padding: 4px 10px 6px; display: flex; flex-direction: column; gap: 6px;
+  font-size: 11px; color: var(--dsw-alias-label-secondary);
+}
+.dacw-shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.dacw-keycaps { display: inline-flex; align-items: center; gap: 4px; }
+.dacw-menu-shortcuts kbd {
+  font-family: var(--dsh-font-family-terminal, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px; line-height: 16px; height: 18px; padding: 0 4px; border-radius: 4px;
+  border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary); display: inline-flex; align-items: center; box-sizing: border-box;
+}
 .dacw-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none;
   padding: 8px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1);
@@ -1603,11 +1751,22 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-status-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
 .dacw-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dacw-status-path { flex: none; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dacw-status-path-btn {
+  appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
+  flex: 0 1 auto; max-width: 48%; height: 20px; padding: 0 6px; border-radius: 4px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
+  font-family: var(--dsh-font-family-terminal, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 11px; font-variant-numeric: tabular-nums;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.dacw-status-path-btn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dacw-status-path-btn.is-copied { color: #1a7f4b; font-family: var(--dsw-font-family, system-ui, sans-serif); font-size: 12px; }
+.dacw-root.is-dark .dacw-status-path-btn.is-copied { color: #7ccf97; }
 .dacw-btn {
   appearance: none; border: 1px solid var(--dsw-alias-border-l1); background: transparent;
-  color: var(--dsw-alias-label-primary); height: 30px; padding: 0 12px; border-radius: 6px;
+  color: var(--dsw-alias-label-primary); height: 32px; padding: 0 12px; border-radius: 6px;
   font: inherit; font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+  transition: background-color 120ms ease, border-color 120ms ease, opacity 120ms ease;
 }
 .dacw-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-btn:disabled { opacity: 0.45; cursor: default; }
@@ -1615,6 +1774,10 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   background: var(--dsw-alias-state-business-primary); border-color: var(--dsw-alias-state-business-primary); color: #ffffff;
 }
 .dacw-btn.is-primary:hover:not(:disabled) { opacity: 0.9; background: var(--dsw-alias-state-business-primary); }
+.dacw-root.is-dark .dacw-btn.is-primary {
+  background: #e8ecf4; border-color: #e8ecf4; color: #151517; font-weight: 500;
+}
+.dacw-root.is-dark .dacw-btn.is-primary:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; opacity: 1; }
 .dacw-btn.is-danger { border-color: #c4322b; color: #c4322b; }
 .dacw-root.is-dark .dacw-btn.is-danger { border-color: #f2777a; color: #f2777a; }
 .dacw-modal-backdrop {
@@ -1623,32 +1786,34 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-dialog {
   width: min(440px, 100%); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
-  border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 16px;
-  display: flex; flex-direction: column; gap: 12px;
+  border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 20px;
+  display: flex; flex-direction: column; gap: 16px;
 }
 .dacw-dialog-title { font-size: 13px; font-weight: 600; }
 .dacw-dialog-body { font-size: 13px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
-.dacw-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
-.dacw-field { display: flex; flex-direction: column; gap: 6px; }
+.dacw-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
+.dacw-field { display: flex; flex-direction: column; gap: 8px; }
 .dacw-field-head { display: flex; align-items: center; justify-content: space-between; }
 .dacw-field label { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
 .dacw-field-hint { font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .dacw-link-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-state-business-primary);
-  font: inherit; font-size: 12px; cursor: pointer; padding: 2px 4px; border-radius: 4px;
+  font: inherit; font-size: 12px; cursor: pointer; padding: 2px 6px; border-radius: 4px;
+  transition: background-color 120ms ease;
 }
 .dacw-link-btn:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-select, .dacw-input {
-  width: 100%; height: 34px; padding: 0 10px; border-radius: 6px; box-sizing: border-box;
+  width: 100%; height: 36px; padding: 0 12px; border-radius: 6px; box-sizing: border-box;
   border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px;
 }
 .dacw-agent-picker { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
 .dacw-agent-opt {
   appearance: none; border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base);
-  color: var(--dsw-alias-label-primary); height: 34px; padding: 0 10px; border-radius: 6px;
+  color: var(--dsw-alias-label-primary); height: 36px; padding: 0 12px; border-radius: 6px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   cursor: pointer; font: inherit; font-size: 13px; text-align: left;
+  transition: background-color 120ms ease, border-color 120ms ease;
 }
 .dacw-agent-opt:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-agent-opt.is-selected {
@@ -1669,10 +1834,12 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   return {
     WorkspacePage,
     StatusIcon,
+    UiIcon,
     buildSpaces,
     sortAgents,
     statusRank,
     agentSubtitle,
     tr,
+    DICT,
   };
 }
