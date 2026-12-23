@@ -1,5 +1,5 @@
 // Serialized by build.mjs into a single DSH ModuleLoader factory.
-export function createClient(require, factories, createTerminalView, createTerminalThemeModule, createWorkspaceClient, createTerminalRenderer, loadXterm, terminalCss) {
+export function createClient(require, factories, createTerminalView, createTerminalThemeModule, createWorkspaceClient, createTerminalRendererModule, loadXterm, terminalCss) {
   const React = require('react');
   const h = React.createElement;
   const panelId = 'agent-center';
@@ -19,6 +19,7 @@ export function createClient(require, factories, createTerminalView, createTermi
 
   const workspace = createTerminalView(React, loadXterm);
   const themeMod = createTerminalThemeModule();
+  const rendererMod = typeof createTerminalRendererModule === 'function' ? createTerminalRendererModule() : null;
   const { createWorkspaceStream, api: workspaceApi } = workspace;
 
   function Icon({ size = 22 } = {}) {
@@ -30,7 +31,7 @@ export function createClient(require, factories, createTerminalView, createTermi
 
   function apply(ctx) {
     const panels = Object.fromEntries(features.map((id) => [id, factories[id](React, ctx)]));
-    const wsClient = createWorkspaceClient(React, ctx, workspace, themeMod, createTerminalRenderer);
+    const wsClient = createWorkspaceClient(React, ctx, workspace, themeMod, rendererMod?.createTerminalRenderer || null);
     const { WorkspacePage, sortAgents } = wsClient;
     const getLocale = () => panels.assets.props.t.currentLocale();
     const getLabels = () => labels[getLocale() === 'en' ? 'en' : 'zh'];

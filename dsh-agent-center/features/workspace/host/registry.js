@@ -170,6 +170,7 @@ export class TerminalRegistry {
       pendingOutput: '',
       pendingSeq: 0,
       pendingBytes: 0,
+      lastOutputAt: 0,
       outputTimer: null,
       dropping: false,
       closed: false,
@@ -307,11 +308,16 @@ export class TerminalRegistry {
       sub.pendingSeq = seq;
       sub.pendingBytes += bytes;
       if (!sub.outputTimer) {
-        sub.outputTimer = setTimeout(() => {
-          sub.outputTimer = null;
+        const elapsed = this.#now() - sub.lastOutputAt;
+        if (elapsed >= OUTPUT_COALESCE_MS) {
           this.#flushSubscriberOutput(sub);
-        }, OUTPUT_COALESCE_MS);
-        sub.outputTimer.unref?.();
+        } else {
+          sub.outputTimer = setTimeout(() => {
+            sub.outputTimer = null;
+            this.#flushSubscriberOutput(sub);
+          }, Math.max(1, OUTPUT_COALESCE_MS - elapsed));
+          sub.outputTimer.unref?.();
+        }
       }
     }
   }
@@ -324,6 +330,7 @@ export class TerminalRegistry {
     sub.pendingOutput = '';
     sub.pendingSeq = 0;
     sub.pendingBytes = 0;
+    sub.lastOutputAt = this.#now();
     sub.attachedSeq = Math.max(sub.attachedSeq, seq);
     this.#writeFrame(sub, sseFrame('output', { id, seq, data }));
   }
