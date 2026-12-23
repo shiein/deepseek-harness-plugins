@@ -30,7 +30,7 @@ import { TranscriptReaderPool } from './host/transcript-reader-pool.js';
 import { TranscriptReader, buildTimeline } from './host/transcript.js';
 import { buildLaunchPlan, copyableCommand, launchInTerminal } from './host/launch.js';
 import { EmbeddedTerminals, terminalSize } from './host/embedded-terminal.js';
-import { projectKey, snapshotSignature } from './host/model.js';
+import { projectKey, projectName, snapshotSignature } from './host/model.js';
 import { OpenedProjects } from './host/opened-projects.js';
 
 const SCAN_WORKER_URL = new URL('./host/scan-worker.js', import.meta.url);
@@ -427,8 +427,15 @@ export function apply(ctx, config = {}) {
         if (embedded) {
           try {
             const size = terminalSize(body);
-            const id = await terminals.start(ctx.get?.('subprocess'), plan, size);
-            return writeJson(response, 200, { ok: true, id });
+            const title = typeof body.title === 'string' && body.title.trim() !== ''
+              ? body.title.trim()
+              : (session.title || projectName(session.projectPath));
+            const { id, reused } = await terminals.start(ctx.get?.('subprocess'), plan, size, {
+              sessionId: session.id,
+              title,
+              projectPath: session.projectPath || plan.cwd || '',
+            });
+            return writeJson(response, 200, { ok: true, id, reused });
           } catch (error) {
             return writeJson(response, 200, { ok: false, error: String(error?.message ?? error), code: error?.code === 'cwdMissing' ? error.code : undefined, plan });
           }
@@ -447,6 +454,9 @@ export function apply(ctx, config = {}) {
         if (!isTerminalRequest(request)) return writeJson(response, 403, { ok: false, error: 'forbidden: same-origin JSON required' });
         if (request.method !== 'POST') return writeJson(response, 405, { ok: false, error: 'method not allowed' });
         const body = await readJsonBody(request);
+        if (body?.action === 'list') {
+          return writeJson(response, 200, { ok: true, terminals: terminals.list() });
+        }
         if (typeof body?.id !== 'string' || body.id.length !== 36) return writeJson(response, 400, { ok: false, error: 'terminal id required' });
         try {
           const result = await terminals.request(body);

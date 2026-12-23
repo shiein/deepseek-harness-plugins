@@ -34,42 +34,154 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
   function apply(ctx) {
     const panels = Object.fromEntries(features.map((id) => [id, factories[id](React, ctx)]));
     const getLabels = () => labels[panels.assets.props.t.currentLocale()];
+    const activeStorageKey = 'dsh-agent-center:active';
+    let rememberedActive = null;
+    const readRememberedActive = () => {
+      if (rememberedActive !== null) return rememberedActive;
+      try {
+        rememberedActive = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem(activeStorageKey) : null;
+      } catch {
+        rememberedActive = null;
+      }
+      return rememberedActive;
+    };
+    const writeRememberedActive = (value) => {
+      rememberedActive = value;
+      try {
+        if (typeof sessionStorage !== 'undefined') {
+          if (value) sessionStorage.setItem(activeStorageKey, value);
+          else sessionStorage.removeItem(activeStorageKey);
+        }
+      } catch {
+        // ignore storage errors
+      }
+    };
 
     function AgentCenterPage({ useSessions } = {}) {
       const [, refreshLocale] = React.useReducer((revision) => revision + 1, 0);
-      const [active, setActive] = React.useState(features[0]);
+      const initialSaved = readRememberedActive();
+      const [active, setActiveState] = React.useState(features.includes(initialSaved) ? initialSaved : features[0]);
       const [terminals, setTerminals] = React.useState([]);
       const tablist = React.useRef(null);
       const sequence = React.useRef(0);
+      const handles = React.useRef(new Map());
+      const userSwitched = React.useRef(false);
+      const pendingRestore = React.useRef(
+        typeof initialSaved === 'string' && initialSaved.startsWith('terminal:')
+          ? initialSaved.slice('terminal:'.length)
+          : null,
+      );
       React.useEffect(() => panels.assets.props.subscribeLocale(refreshLocale), []);
       React.useEffect(() => {
         tablist.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       }, [active]);
+      React.useEffect(() => {
+        if (features.includes(active)) {
+          if (!pendingRestore.current) writeRememberedActive(active);
+          return;
+        }
+        const current = terminals.find((entry) => entry.id === active);
+        if (current?.terminalId) {
+          pendingRestore.current = null;
+          writeRememberedActive(`terminal:${current.terminalId}`);
+        }
+      }, [active, terminals]);
+      React.useEffect(() => {
+        let cancelled = false;
+        const wantedTerminalId = pendingRestore.current;
+        TerminalPanel.list().then((result) => {
+          if (cancelled) return;
+          pendingRestore.current = null;
+          const listed = Array.isArray(result?.terminals) ? result.terminals : [];
+          if (listed.length === 0) {
+            if (wantedTerminalId && !userSwitched.current) writeRememberedActive(features[0]);
+            return;
+          }
+          setTerminals((tabs) => {
+            const next = [...tabs];
+            for (const item of listed) {
+              if (next.some((entry) => entry.terminalId === item.id)) continue;
+              if (item.status !== 'closed' && next.some((entry) => !entry.terminalId && entry.sessionId === item.sessionId)) {
+                continue;
+              }
+              next.push({
+                id: `terminal-${item.id}`,
+                terminalId: item.id,
+                sessionId: item.sessionId || '',
+                title: item.title || item.projectPath || item.sessionId || getLabels().title,
+                projectPath: item.projectPath || '',
+                cols: item.cols,
+                rows: item.rows,
+                status: item.status || 'idle',
+              });
+            }
+            return next;
+          });
+          if (wantedTerminalId && !userSwitched.current) {
+            if (listed.some((item) => item.id === wantedTerminalId)) {
+              setActiveState(`terminal-${wantedTerminalId}`);
+            } else {
+              writeRememberedActive(features[0]);
+            }
+          }
+        }).catch((error) => {
+          pendingRestore.current = null;
+          if (!cancelled) console.warn('[agent-center] terminal list failed', error);
+        });
+        return () => { cancelled = true; };
+      }, []);
       const copy = getLabels();
+      const setActive = React.useCallback((nextId) => {
+        pendingRestore.current = null;
+        userSwitched.current = true;
+        setActiveState(nextId);
+      }, []);
       const updateStatus = React.useCallback((id, status) => {
         setTerminals((tabs) => {
           const tab = tabs.find((entry) => entry.id === id);
           return tab && tab.status !== status ? tabs.map((entry) => entry === tab ? { ...tab, status } : entry) : tabs;
         });
       }, []);
+      const attachTerminal = React.useCallback((id, terminalId) => {
+        setTerminals((tabs) => {
+          const duplicate = tabs.find((entry) => entry.id !== id && entry.terminalId === terminalId);
+          if (duplicate) return tabs.filter((entry) => entry.id !== id);
+          const tab = tabs.find((entry) => entry.id === id);
+          return tab && tab.terminalId !== terminalId
+            ? tabs.map((entry) => (entry === tab ? { ...tab, terminalId } : entry))
+            : tabs;
+        });
+      }, []);
+      const registerHandle = React.useCallback((id, handle) => {
+        if (handle) handles.current.set(id, handle);
+        else handles.current.delete(id);
+      }, []);
 
       function openTerminal(sessionId, title) {
-        const existing = terminals.find((tab) => tab.sessionId === sessionId && tab.status !== 'closed' && tab.status !== 'idle');
+        const existing = terminals.find((tab) => tab.sessionId === sessionId && tab.status !== 'closed' && (tab.terminalId || tab.status !== 'idle'));
         if (existing) {
           setActive(existing.id);
           return;
         }
         const id = `terminal-${++sequence.current}`;
-        setTerminals((tabs) => [{ id, sessionId, title, status: 'starting' }, ...tabs]);
+        setTerminals((tabs) => [{ id, terminalId: null, sessionId, title, status: 'starting' }, ...tabs]);
         setActive(id);
       }
 
       function closeTerminal(id) {
+        const target = terminals.find((tab) => tab.id === id);
+        const handle = handles.current.get(id);
+        handles.current.delete(id);
         setTerminals((tabs) => tabs.filter((tab) => tab.id !== id));
         if (active === id) {
           setActive('history');
-          tablist.current.querySelector('#agent-center-tab-history')?.focus();
+          tablist.current?.querySelector('#agent-center-tab-history')?.focus();
         }
+        Promise.resolve(target?.terminalId || handle?.terminalId || handle?.started)
+          .then((hostId) => hostId && TerminalPanel.close(hostId))
+          .catch((error) => {
+            console.warn('[agent-history] terminal close failed', error);
+          });
       }
 
       function onTabKey(event, index) {
@@ -153,7 +265,9 @@ export function createClient(require, factories, createTerminalPanel, loadXterm,
           id: `${panelId}-panel-${tab.id}`,
           'aria-labelledby': `${panelId}-tab-${tab.id}`,
           hidden: active !== tab.id,
-        }, h(TerminalPanel, { tab, visible: active === tab.id, onStatus: updateStatus, copy }))),
+        }, h(TerminalPanel, {
+          tab, visible: active === tab.id, onStatus: updateStatus, onAttach: attachTerminal, registerHandle, copy,
+        }))),
       );
     }
 

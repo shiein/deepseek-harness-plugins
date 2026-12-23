@@ -95,3 +95,177 @@ test('embedded resume runs only the saved launch plan, streams the final output,
   assert.equal(terminated, 1);
   assert.equal((await send('read', { offset: closed.offset })).status, 404);
 });
+
+async function createHistoryHarness(t, sessions, spawnImpl) {
+  const dataDir = await mkdtemp(join(tmpdir(), 'agent-history-pty-'));
+  t.after(() => rm(dataDir, { recursive: true, force: true }));
+  const agent = { id: 'demo', name: 'Demo', resume: { kind: 'cli', command: 'demo-cli', args: ['--resume', '{id}'] } };
+  const normalized = sessions.map((session) => ({ agentId: agent.id, projectPath: dataDir, ...session }));
+  await writeFile(join(dataDir, 'last-scan.json'), JSON.stringify({ format: 1, agents: [agent], sessions: normalized }));
+  const routes = new Map();
+  const disposers = [];
+  const subprocess = { spawnTerminal: spawnImpl };
+  apply({
+    get(name) { assert.equal(name, 'subprocess'); return subprocess; },
+    webServer: { register(route) { routes.set(route.path, route.handler); return () => routes.delete(route.path); } },
+    effect(start) { disposers.push(start()); },
+  }, { dataDir });
+  let disposed = false;
+  async function dispose() {
+    if (disposed) return;
+    disposed = true;
+    for (const fn of [...disposers].reverse()) await fn?.();
+  }
+  t.after(dispose);
+
+  async function post(route, body, extraHeaders = {}, remoteAddress = '127.0.0.1') {
+    const url = `/api/dsh-agent-history/${route}`;
+    const request = Object.assign(Readable.from([Buffer.from(JSON.stringify(body))]), {
+      method: 'POST', url, socket: { remoteAddress },
+      headers: { host: '127.0.0.1:3080', 'content-type': 'application/json', 'sec-fetch-site': 'same-origin', ...extraHeaders },
+    });
+    let status;
+    let json;
+    await routes.get(url)(request, {
+      writeHead(code) { status = code; },
+      end(payload) { json = JSON.parse(payload); },
+    });
+    return { status, json };
+  }
+
+  return { dataDir, post, dispose };
+}
+
+test('a running terminal stays alive for an hour without any client requests', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'Date'] });
+  const output = new PassThrough();
+  const exit = Promise.withResolvers();
+  let terminated = 0;
+  const harness = await createHistoryHarness(t, [
+    { id: 'demo:long', nativeId: 'long', title: 'Long task' },
+  ], async () => ({
+    output,
+    done: exit.promise,
+    async write() {},
+    async resize() {},
+    async terminate() { terminated += 1; },
+  }));
+
+  const launched = await harness.post('launch', { sessionId: 'demo:long', terminal: 'embedded', cols: 80, rows: 24 });
+  assert.equal(launched.status, 200);
+  assert.equal(launched.json.ok, true);
+  output.write('before idle\n');
+  await setImmediate();
+
+  // Advance wall clock and interval timers by 1 hour with zero requests.
+  t.mock.timers.tick(60 * 60 * 1000);
+  await setImmediate();
+
+  assert.equal(terminated, 0);
+  const listed = await harness.post('terminal', { action: 'list' });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.json.terminals.length, 1);
+  assert.equal(listed.json.terminals[0].id, launched.json.id);
+  assert.equal(listed.json.terminals[0].sessionId, 'demo:long');
+  assert.equal(listed.json.terminals[0].projectPath, harness.dataDir);
+  assert.equal(listed.json.terminals[0].status, 'running');
+
+  const replay = await harness.post('terminal', { id: launched.json.id, action: 'read', offset: 0 });
+  assert.equal(replay.status, 200);
+  assert.equal(replay.json.status, 'running');
+  assert.equal(replay.json.output, 'before idle\n');
+});
+
+test('closing a terminal terminates it once and plugin dispose releases every remaining terminal', async (t) => {
+  const handles = [];
+  const harness = await createHistoryHarness(t, [
+    { id: 'demo:1', nativeId: '1', title: 'First task' },
+    { id: 'demo:2', nativeId: '2', title: 'Second task' },
+  ], async () => {
+    const entry = {
+      output: new PassThrough(),
+      exit: Promise.withResolvers(),
+      terminated: 0,
+    };
+    handles.push(entry);
+    return {
+      output: entry.output,
+      done: entry.exit.promise,
+      async write() {},
+      async resize() {},
+      async terminate() { entry.terminated += 1; },
+    };
+  });
+
+  const first = await harness.post('launch', { sessionId: 'demo:1', title: 'First tab', terminal: 'embedded', cols: 80, rows: 24 });
+  const second = await harness.post('launch', { sessionId: 'demo:2', title: 'Second tab', terminal: 'embedded', cols: 80, rows: 24 });
+  assert.equal(first.json.ok, true);
+  assert.equal(second.json.ok, true);
+
+  const listed = await harness.post('terminal', { action: 'list' });
+  assert.equal(listed.status, 200);
+  assert.deepEqual(listed.json.terminals.map((item) => ({
+    id: item.id, sessionId: item.sessionId, title: item.title, projectPath: item.projectPath, status: item.status,
+  })), [
+    { id: second.json.id, sessionId: 'demo:2', title: 'Second tab', projectPath: harness.dataDir, status: 'running' },
+    { id: first.json.id, sessionId: 'demo:1', title: 'First tab', projectPath: harness.dataDir, status: 'running' },
+  ]);
+
+  const closed = await harness.post('terminal', { id: first.json.id, action: 'close' });
+  assert.equal(closed.status, 200);
+  assert.equal(handles[0].terminated, 1);
+  assert.equal(handles[1].terminated, 0);
+
+  const afterClose = await harness.post('terminal', { action: 'list' });
+  assert.deepEqual(afterClose.json.terminals.map((item) => item.id), [second.json.id]);
+
+  await harness.dispose();
+  assert.equal(handles[0].terminated, 1);
+  assert.equal(handles[1].terminated, 1);
+});
+
+test('re-launching an already running or concurrently starting sessionId reuses one PTY', async (t) => {
+  const firstSpawnGate = Promise.withResolvers();
+  const handles = [];
+  let spawnCount = 0;
+  const harness = await createHistoryHarness(t, [
+    { id: 'demo:dup', nativeId: 'dup', title: 'Dedup task' },
+  ], async () => {
+    spawnCount += 1;
+    const index = spawnCount;
+    if (index === 1) await firstSpawnGate.promise;
+    const entry = { output: new PassThrough(), exit: Promise.withResolvers(), terminated: 0 };
+    handles.push(entry);
+    return {
+      output: entry.output,
+      done: entry.exit.promise,
+      async write() {},
+      async resize() {},
+      async terminate() { entry.terminated += 1; },
+    };
+  });
+
+  const reqA = harness.post('launch', { sessionId: 'demo:dup', terminal: 'embedded', cols: 80, rows: 24 });
+  const reqB = harness.post('launch', { sessionId: 'demo:dup', terminal: 'embedded', cols: 80, rows: 24 });
+  await setImmediate();
+  firstSpawnGate.resolve();
+  const [resA, resB] = await Promise.all([reqA, reqB]);
+
+  assert.equal(spawnCount, 1);
+  assert.equal(resA.json.ok, true);
+  assert.equal(resB.json.ok, true);
+  assert.equal(resA.json.id, resB.json.id);
+
+  const resC = await harness.post('launch', { sessionId: 'demo:dup', terminal: 'embedded', cols: 80, rows: 24 });
+  assert.equal(spawnCount, 1);
+  assert.equal(resC.json.id, resA.json.id);
+
+  // Once the process exits, launching the same sessionId starts a fresh PTY.
+  handles[0].exit.resolve({ exitCode: 0 });
+  handles[0].output.end();
+  await setImmediate();
+
+  const resD = await harness.post('launch', { sessionId: 'demo:dup', terminal: 'embedded', cols: 80, rows: 24 });
+  assert.equal(spawnCount, 2);
+  assert.notEqual(resD.json.id, resA.json.id);
+});

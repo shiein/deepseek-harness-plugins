@@ -5,7 +5,6 @@ import { cmdQuote, resolveExecutable, resumeDirectory } from './launch.js';
 
 const MAX_TERMINALS = 8;
 const MAX_OUTPUT = 512 * 1024;
-const LEASE_MS = 5 * 60_000;
 
 export function terminalSize({ cols, rows }) {
   if (!Number.isInteger(cols) || cols < 2 || cols > 500 || !Number.isInteger(rows) || rows < 1 || rows > 200) {
@@ -39,34 +38,93 @@ export function terminalCommand(plan, cwd, platform = process.platform) {
 
 export class EmbeddedTerminals {
   #terminals = new Map();
-  #timer;
   #disposed = false;
 
   constructor(logger) {
     this.logger = logger;
   }
 
-  async start(subprocess, plan, size) {
+  #findActiveBySession(sessionId) {
+    if (!sessionId) return null;
+    for (const [id, entry] of this.#terminals) {
+      if (entry.sessionId === sessionId && !entry.abort.signal.aborted && entry.status !== 'closed') {
+        return { id, entry };
+      }
+    }
+    return null;
+  }
+
+  #activeCount() {
+    let count = 0;
+    for (const entry of this.#terminals.values()) {
+      if (!entry.abort.signal.aborted && entry.status !== 'closed') count += 1;
+    }
+    return count;
+  }
+
+  async start(subprocess, plan, size, meta = {}) {
     if (typeof subprocess?.spawnTerminal !== 'function') {
       throw new Error('This DSH profile does not provide an interactive terminal');
     }
-    if (this.#disposed || this.#terminals.size >= MAX_TERMINALS) {
+    if (this.#disposed) {
+      throw new Error('No terminal slot available. Close an existing terminal and try again.');
+    }
+    const sessionId = typeof meta.sessionId === 'string' && meta.sessionId !== '' ? meta.sessionId : null;
+    const existing = this.#findActiveBySession(sessionId);
+    if (existing) {
+      await existing.entry.ready;
+      existing.entry.abort.signal.throwIfAborted();
+      return { id: existing.id, reused: true };
+    }
+    if (this.#activeCount() >= MAX_TERMINALS) {
       throw new Error('No terminal slot available. Close an existing terminal and try again.');
     }
     const id = randomUUID();
     const abort = new AbortController();
-    const entry = { abort, status: 'idle', output: '', offset: 0, touched: Date.now() };
+    const title = typeof meta.title === 'string' && meta.title.trim() !== '' ? meta.title.trim().slice(0, 80) : '';
+    const projectPath = typeof meta.projectPath === 'string' ? meta.projectPath : (plan.cwd || '');
+    const entry = {
+      abort,
+      sessionId,
+      title,
+      projectPath,
+      cols: size.cols,
+      rows: size.rows,
+      startedAt: Date.now(),
+      status: 'idle',
+      output: '',
+      offset: 0,
+    };
     this.#terminals.set(id, entry);
-    this.#timer ??= setInterval(() => this.#reap(), 30_000).unref();
     entry.ready = this.#spawn(entry, subprocess, plan, size);
     try {
       await entry.ready;
       abort.signal.throwIfAborted();
-      return id;
+      return { id, reused: false };
     } catch (error) {
       if (!entry.handle) this.#terminals.delete(id);
       throw error;
     }
+  }
+
+  list() {
+    const items = [];
+    for (const [id, entry] of this.#terminals) {
+      if (entry.abort.signal.aborted) continue;
+      items.push({
+        id,
+        sessionId: entry.sessionId,
+        title: entry.title,
+        projectPath: entry.projectPath,
+        cols: entry.cols,
+        rows: entry.rows,
+        status: entry.status,
+        exitCode: entry.exitCode ?? null,
+        error: entry.error ?? null,
+        startedAt: entry.startedAt,
+      });
+    }
+    return items.reverse();
   }
 
   async #spawn(entry, subprocess, plan, size) {
@@ -98,13 +156,15 @@ export class EmbeddedTerminals {
   }
 
   async request({ id, action, offset, data, cols, rows }) {
+    if (action === 'list') {
+      return { terminals: this.list() };
+    }
     if (action === 'close') {
       await this.close(id);
       return {};
     }
     const entry = this.#terminals.get(id);
     if (!entry || entry.abort.signal.aborted) return null;
-    entry.touched = Date.now();
     if (action === 'read') {
       if (!Number.isSafeInteger(offset) || offset < 0 || offset > entry.offset + entry.output.length) {
         throw new Error('Invalid terminal output offset');
@@ -122,6 +182,8 @@ export class EmbeddedTerminals {
       await entry.handle.write(data);
     } else {
       const size = terminalSize({ cols, rows });
+      entry.cols = size.cols;
+      entry.rows = size.rows;
       await entry.handle.resize(size.cols, size.rows);
     }
     return { status: entry.status };
@@ -130,10 +192,11 @@ export class EmbeddedTerminals {
   async close(id) {
     const entry = this.#terminals.get(id);
     if (!entry) return;
-    entry.abort.abort();
+    if (!entry.handle) entry.abort.abort();
     entry.closing ??= (async () => {
       await Promise.allSettled([entry.ready]);
-      await entry.handle?.terminate();
+      if (entry.handle) await entry.handle.terminate();
+      entry.abort.abort();
       this.#terminals.delete(id);
     })();
     try {
@@ -143,16 +206,8 @@ export class EmbeddedTerminals {
     }
   }
 
-  #reap() {
-    for (const [id, entry] of this.#terminals) {
-      if (Date.now() - entry.touched < LEASE_MS) continue;
-      void this.close(id).catch((error) => this.logger?.warn?.('[agent-history] terminal cleanup failed', error));
-    }
-  }
-
   async dispose() {
     this.#disposed = true;
-    clearInterval(this.#timer);
     await Promise.allSettled([...this.#terminals.keys()].map((id) => this.close(id).catch((error) => {
       this.logger?.warn?.('[agent-history] terminal cleanup failed', error);
     })));
