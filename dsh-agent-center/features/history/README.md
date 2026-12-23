@@ -35,10 +35,11 @@ There is no timer or file watcher while the panel is closed.
   single chronological stream, each row labelled with the agent and the session it came from.
 - **Readable transcripts** — a session card expands into the real conversation (user prompts,
   assistant replies, tool calls folded behind a toggle), with the source file shown.
-- **Continue the conversation** — choose the system terminal or an embedded Agent Center tab for
-  Claude Code, Codex, OpenCode, Pi, Grok Build and other supported CLIs. Both use the session's original
-  project folder. Embedded tabs use the project name and show the process state, retaining the screen
-  after exit until the tab is closed. DeepSeek Harness sessions reopen in the DSH conversation view.
+- **Continue the conversation** — clicking **Continue** opens the session directly inside the
+  Agent Center **Workspace** embedded terminal (in the session's original project folder), where
+  the process stays alive on the Host across view switches and page reloads. **Copy command**
+  remains available for manual terminal use. DeepSeek Harness sessions reopen in the DSH
+  conversation view. System terminal launch has been removed.
 - **Honest coverage** — agents that keep history server-side or encrypted are listed with their
   exact path and a reason instead of being hidden. No conversation is ever invented.
 - **Cheap refresh** — a per-file `size+mtime` fingerprint cache means a refresh after the first one
@@ -91,10 +92,10 @@ project list  →  project timeline (sessions / merged messages)
       │  expand a session / load more messages
       ▼
 GET /api/dsh-agent-history/session | /timeline  → lazy transcript reads
-      │  "继续对话"
+      │  "继续对话" / "复制命令"
       ▼
-POST /api/dsh-agent-history/launch → system or embedded terminal with the agent's resume command
-POST /api/dsh-agent-history/terminal → embedded terminal screen, input, resize and close
+POST /api/dsh-agent-workspace/resume → Host-owned embedded terminal in Agent Workspace (SSE + snapshots)
+POST /api/dsh-agent-history/launch   → DSH native session open or copyable command (`dryRun: true`)
 ```
 
 The first scan reads the transcripts once (tens of seconds on a busy machine); every later refresh
@@ -124,10 +125,13 @@ Follow the [Agent Center installation guide](../../README.md) and open **History
   config:
     history:
       dataDir: /Users/me/.dsh/agent-history
-      terminalApp: auto
       commands:
         claude-code: ['claude', '--resume', '{id}']
 ```
+
+> `terminalApp` has been removed along with system terminal launch; if present in an existing
+> profile config it logs one warning and is ignored. Legacy launcher scripts under
+> `~/.dsh/agent-history/launch/` are not deleted automatically and may be cleaned up manually.
 
 ## Project layout
 
@@ -143,7 +147,7 @@ features/history/
     ├── context.js           ScanContext factory
     ├── model.js             Normalization / project grouping / preview cleaning
     ├── transcript.js        Lazy transcript reads + merged project timeline
-    ├── launch.js            Resume commands and native-terminal launching
+    ├── launch.js            Resume launch plans and copyable shell command formatting
     ├── scan-utils.js        fs/JSONL/zstd/SQLite helpers
     ├── fs-extra.js          Atomic write helpers
     ├── providers/index.js   Provider registry (drops in new provider files)
