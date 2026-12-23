@@ -193,17 +193,22 @@ export function createTerminalView(React, loadXterm) {
    * Single xterm instance mounted for the currently displayed terminal.
    * Switching terminals resets the emulator and attaches to receive a fresh Host snapshot.
    */
-  function TerminalView({ stream, terminalId, terminalInfo, visible, theme, onError, onRendererReady }) {
+  function TerminalView({ stream, terminalId, terminalInfo, visible, theme, onError, onShortcut, handleRef, createRenderer }) {
     const container = React.useRef(null);
     const termRef = React.useRef(null);
     const fitRef = React.useRef(null);
+    const rendererRef = React.useRef(null);
     const seqRef = React.useRef(0);
     const attachedIdRef = React.useRef(null);
     const reattachingRef = React.useRef(false);
     const writesRef = React.useRef(Promise.resolve());
     const runningRef = React.useRef(false);
+    const shortcutRef = React.useRef(onShortcut);
+    const themeRef = React.useRef(theme);
 
     runningRef.current = terminalInfo?.process === 'running';
+    shortcutRef.current = onShortcut;
+    themeRef.current = theme;
 
     const sendAttach = React.useCallback((id, cols, rows) => {
       if (!stream.isConnected()) return;
@@ -214,11 +219,12 @@ export function createTerminalView(React, loadXterm) {
         body.cols = cols;
         body.rows = rows;
       }
-      if (theme) {
+      const activeTheme = themeRef.current;
+      if (activeTheme) {
         body.colors = {
-          background: theme.background,
-          foreground: theme.foreground,
-          cursor: theme.cursor,
+          background: activeTheme.background,
+          foreground: activeTheme.foreground,
+          cursor: activeTheme.cursor,
         };
       }
       post('attach', body).catch((error) => {
@@ -226,18 +232,19 @@ export function createTerminalView(React, loadXterm) {
           onError?.(error.message);
         }
       });
-    }, [stream, theme, onError]);
+    }, [stream, onError]);
 
     React.useEffect(() => {
       const { Terminal, FitAddon } = loadXterm();
+      const initialTheme = themeRef.current || { background: '#151517', foreground: '#f1f3f7', cursor: '#f1f3f7' };
       const terminal = new Terminal({
-        fontFamily: theme?.fontFamily || 'ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace',
-        fontSize: theme?.fontSize || 13,
-        lineHeight: 1.35,
+        fontFamily: initialTheme.fontFamily || 'ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace',
+        fontSize: initialTheme.fontSize || 13,
+        lineHeight: initialTheme.lineHeight || 1.35,
         scrollback: 2000,
         disableStdin: !runningRef.current,
         cursorBlink: false,
-        theme: theme || { background: '#151517', foreground: '#f1f3f7', cursor: '#f1f3f7' },
+        theme: initialTheme,
         allowProposedApi: true,
       });
       const fit = new FitAddon();
@@ -246,6 +253,49 @@ export function createTerminalView(React, loadXterm) {
       const stopSuppress = suppressClientQueries(terminal);
       termRef.current = terminal;
       fitRef.current = fit;
+
+      // Keyboard contract (Section 6.6):
+      // Ctrl+C, Esc, Tab always go to terminal; Cmd+C copies only with selection; Cmd+V pastes with bracketed paste;
+      // Cmd+Shift+[ / ] / U / E bubble to Workspace navigation.
+      terminal.attachCustomKeyEventHandler((event) => {
+        if (event.type !== 'keydown') return true;
+        const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+        // Always pass Ctrl+C, Esc, Tab directly to terminal.
+        if (event.key === 'Escape' || event.key === 'Tab') return true;
+        if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && (event.code === 'KeyC' || event.key === 'c' || event.key === 'C')) {
+          return true;
+        }
+        // Workspace navigation shortcuts (Cmd+Shift on macOS, Ctrl+Shift on Windows/Linux).
+        const navMod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+        if (navMod && event.shiftKey && !event.altKey) {
+          if (event.code === 'BracketLeft' || event.code === 'BracketRight' || event.code === 'KeyU' || event.code === 'KeyE') {
+            shortcutRef.current?.(event);
+            return false;
+          }
+        }
+        // Copy: Cmd+C (macOS) or Ctrl+Shift+C (Windows/Linux) ONLY when selection exists.
+        const isCopy = isMac
+          ? (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.code === 'KeyC')
+          : (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === 'KeyC');
+        if (isCopy && terminal.hasSelection()) {
+          const text = terminal.getSelection();
+          if (text) navigator?.clipboard?.writeText?.(text).catch(() => {});
+          event.preventDefault();
+          return false;
+        }
+        // Paste: Cmd+V (macOS) or Ctrl+Shift+V (Windows/Linux) using terminal.paste() (respects bracketed paste).
+        const isPaste = isMac
+          ? (event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey && event.code === 'KeyV')
+          : (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey && event.code === 'KeyV');
+        if (isPaste && navigator?.clipboard?.readText) {
+          event.preventDefault();
+          navigator.clipboard.readText().then((text) => {
+            if (text && runningRef.current) terminal.paste(text);
+          }).catch(() => {});
+          return false;
+        }
+        return true;
+      });
 
       const sendResize = (cols, rows) => {
         const id = attachedIdRef.current;
@@ -264,6 +314,7 @@ export function createTerminalView(React, loadXterm) {
         if (cols !== terminal.cols || rows !== terminal.rows) {
           terminal.resize(cols, rows);
         }
+        rendererRef.current?.refresh?.();
       };
 
       const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
@@ -288,7 +339,7 @@ export function createTerminalView(React, loadXterm) {
         if (snap.cols && snap.rows && (snap.cols !== terminal.cols || snap.rows !== terminal.rows)) {
           terminal.resize(snap.cols, snap.rows);
         }
-        if (snap.screen) terminal.write(snap.screen);
+        if (snap.screen) terminal.write(snap.screen, () => rendererRef.current?.refresh?.());
         doFit();
       });
 
@@ -296,7 +347,6 @@ export function createTerminalView(React, loadXterm) {
         if (chunk.id !== attachedIdRef.current) return;
         if (chunk.seq <= seqRef.current) return;
         if (seqRef.current > 0 && chunk.seq > seqRef.current + 1 && !reattachingRef.current) {
-          // Gap detected: re-attach to rebuild screen from a fresh snapshot.
           reattachingRef.current = true;
           sendAttach(attachedIdRef.current, terminal.cols, terminal.rows);
           return;
@@ -313,10 +363,32 @@ export function createTerminalView(React, loadXterm) {
       });
 
       doFit();
-      const cleanupCustom = onRendererReady?.(terminal, container.current) || null;
+
+      let customRenderer = null;
+      if (typeof createRenderer === 'function' && container.current) {
+        customRenderer = createRenderer({ terminal, host: container.current, theme: initialTheme });
+        rendererRef.current = customRenderer;
+      }
+
+      const onFocusIn = () => rendererRef.current?.setFocused?.(true);
+      const onFocusOut = () => rendererRef.current?.setFocused?.(false);
+      const hostEl = container.current;
+      hostEl?.addEventListener('focusin', onFocusIn);
+      hostEl?.addEventListener('focusout', onFocusOut);
+
+      if (handleRef) {
+        handleRef.current = {
+          focus: () => terminal.focus(),
+          getDimensions: () => ({ cols: terminal.cols, rows: terminal.rows }),
+        };
+      }
 
       return () => {
-        cleanupCustom?.();
+        if (handleRef) handleRef.current = null;
+        hostEl?.removeEventListener('focusin', onFocusIn);
+        hostEl?.removeEventListener('focusout', onFocusOut);
+        customRenderer?.dispose?.();
+        rendererRef.current = null;
         offSnap();
         offOutput();
         offConn();
@@ -328,7 +400,7 @@ export function createTerminalView(React, loadXterm) {
         termRef.current = null;
         fitRef.current = null;
       };
-    }, [stream]);
+    }, [stream, createRenderer]);
 
     React.useEffect(() => {
       const terminal = termRef.current;
@@ -342,6 +414,7 @@ export function createTerminalView(React, loadXterm) {
       terminal.options.theme = theme;
       if (theme.fontFamily) terminal.options.fontFamily = theme.fontFamily;
       if (theme.fontSize) terminal.options.fontSize = theme.fontSize;
+      rendererRef.current?.setTheme?.(theme);
       if (stream.isConnected()) {
         post('colors', {
           client: stream.clientId,
@@ -359,6 +432,7 @@ export function createTerminalView(React, loadXterm) {
       if (!terminalId) {
         attachedIdRef.current = null;
         terminal.reset();
+        rendererRef.current?.refresh?.();
         if (stream.isConnected()) post('attach', { client: stream.clientId, id: null }).catch(() => {});
         return;
       }
@@ -387,6 +461,7 @@ export function createTerminalView(React, loadXterm) {
           }
         }
       }
+      rendererRef.current?.refresh?.();
       termRef.current.focus();
     }, [visible, terminalId]);
 

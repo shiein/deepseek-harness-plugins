@@ -7,6 +7,8 @@ import { createPanel as assets } from './features/assets/client.js';
 import { createPanel as usage } from './features/usage/client.js';
 import { createPanel as history } from './features/history/client.js';
 import { createTerminalView } from './features/workspace/terminal-view.js';
+import { createTerminalThemeModule } from './features/workspace/terminal-theme.js';
+import { createWorkspaceClient } from './features/workspace/client.js';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -63,7 +65,7 @@ window.__ModuleLoader__.load({
     const features = { ${embedded} };
     let emulator;
     const loadXterm = () => emulator ??= { ...${terminal.xterm}, ...${terminal.fit} };
-    return (${createClient.toString()})(require, features, ${createTerminalView.toString()}, loadXterm, ${JSON.stringify(terminal.css)});
+    return (${createClient.toString()})(require, features, ${createTerminalView.toString()}, ${createTerminalThemeModule.toString()}, ${createWorkspaceClient.toString()}, null, loadXterm, ${JSON.stringify(terminal.css)});
   },
 });\n`;
 

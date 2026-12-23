@@ -51,7 +51,7 @@ for (const [name, plugins] of Object.entries(TARGETS)) {
 // Client pieces: inlined into each client.js between `// <shared-client:NAME>` markers, indented to
 // sit inside the module factory.
 const CLIENT_TARGETS = {
-  'ui-kit.js': ['dsh-business-flow', AGENT_ASSETS, ...SCANNERS],
+  'ui-kit.js': ['dsh-business-flow', AGENT_ASSETS, AGENT_WORKSPACE, ...SCANNERS],
 };
 for (const [name, plugins] of Object.entries(CLIENT_TARGETS)) {
   const id = name.replace(/\.js$/, '');
