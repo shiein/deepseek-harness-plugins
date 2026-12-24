@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { createRequire } from 'node:module';
@@ -106,4 +107,18 @@ export const SerializeAddon = serialize.SerializeAddon;
   ]);
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await build();
+function isMainModule() {
+  if (!process.argv[1]) return false;
+  const normalize = (filePath) => {
+    let resolved = resolve(filePath);
+    try {
+      resolved = realpathSync(resolved);
+    } catch {
+      // Fall back to lexical resolution when the path cannot be canonicalized.
+    }
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalize(process.argv[1]) === normalize(fileURLToPath(import.meta.url));
+}
+
+if (isMainModule()) await build();

@@ -27,10 +27,11 @@ const TARGETS = {
 };
 
 const check = process.argv.includes('--check');
+const normalizeEol = (value) => value.replace(/\r\n/g, '\n');
 const stale = [];
 for (const [name, plugins] of Object.entries(TARGETS)) {
   const header = `// GENERATED from shared/host/${name}. Edit that file, then run: node scripts/sync-shared.mjs\n`;
-  const text = header + readFileSync(join(root, 'shared', 'host', name), 'utf8');
+  const text = header + normalizeEol(readFileSync(join(root, 'shared', 'host', name), 'utf8'));
   for (const plugin of plugins) {
     const target = join(root, plugin, 'host', name);
     let current = null;
@@ -39,7 +40,7 @@ for (const [name, plugins] of Object.entries(TARGETS)) {
     } catch {
       // missing counts as stale
     }
-    if (current === text) continue;
+    if (current !== null && normalizeEol(current) === text) continue;
     if (check) {
       stale.push(`${plugin}/host/${name}`);
     } else {
@@ -55,10 +56,11 @@ const CLIENT_TARGETS = {
 };
 for (const [name, plugins] of Object.entries(CLIENT_TARGETS)) {
   const id = name.replace(/\.js$/, '');
-  const source = readFileSync(join(root, 'shared', 'client', name), 'utf8').trimEnd();
+  const source = normalizeEol(readFileSync(join(root, 'shared', 'client', name), 'utf8')).trimEnd();
   for (const plugin of plugins) {
     const target = join(root, plugin, 'client.js');
-    const text = readFileSync(target, 'utf8');
+    const raw = readFileSync(target, 'utf8');
+    const text = normalizeEol(raw);
     const open = `// <shared-client:${id}>`;
     const close = `// </shared-client:${id}>`;
     const start = text.indexOf(open);
@@ -76,7 +78,7 @@ for (const [name, plugins] of Object.entries(CLIENT_TARGETS)) {
     const next = `${text.slice(0, start)}${open}\n${body}\n${indent}${text.slice(end)}`;
     if (next === text) continue;
     if (check) stale.push(`${plugin}/client.js (<shared-client:${id}>)`);
-    else writeFileSync(target, next);
+    else writeFileSync(target, raw.includes('\r\n') ? next.replace(/\n/g, '\r\n') : next);
   }
 }
 
