@@ -127,13 +127,15 @@ function addOpenCodeMessage(map, data, fallbackTs, utils, rowType, sessionFolder
   return true;
 }
 
-/** Read the preferred message table. The older table is a fallback for an absent or empty V2 table. */
+/** Read the preferred message table. Skips copying non-assistant JSON blobs and avoids unnecessary sorting. */
 function readMessageRows(db, tables) {
   if (tables.has('session_message')) {
-    const rows = db.prepare('SELECT id, session_id, type, time_created, data FROM session_message ORDER BY time_created').all();
+    const rows = db.prepare(
+      "SELECT id, session_id, type, time_created, CASE WHEN type = 'assistant' THEN data ELSE NULL END AS data FROM session_message",
+    ).all();
     if (rows.length > 0 || !tables.has('message')) return rows;
   }
-  return db.prepare('SELECT id, session_id, time_created, data FROM message ORDER BY time_created').all();
+  return db.prepare('SELECT id, session_id, time_created, data FROM message').all();
 }
 
 const MISSING_SESSION_FOLDERS = 'OpenCode: session directories are unavailable in this schema; using paths recorded on individual messages';
@@ -169,7 +171,7 @@ async function scanDatabase(ctx, dbPath, fingerprint, seenMessageIds) {
     const rows = readMessageRows(db, tables);
     const folders = rows.length === 0 ? new Map() : readSessionFolders(db, tables);
     return { rows, folders };
-  }, { timeout: 100 });
+  }, { timeout: 5000 });
   const missingSessionFolders = bundle.folders === undefined;
   if (missingSessionFolders) ctx.warn(MISSING_SESSION_FOLDERS);
   const messageIds = [];
@@ -240,14 +242,23 @@ export async function scan(ctx) {
     const storageDir = join(root, 'storage', 'message');
     const storageStat = await utils.statSafe(storageDir);
     if (storageStat !== null && storageStat.isDirectory) {
+      let skippedMigrated = 0;
+      // Filter migrated message IDs BEFORE statSafe (eliminates up to 50,000 NTFS stats on Windows).
       const files = await utils.listFilesRecursive(storageDir, {
         exts: ['.json'],
+        nameFilter: (name) => {
+          const messageId = name.replace(/\.json$/i, '');
+          if (seenMessageIds.has(messageId)) {
+            skippedMigrated += 1;
+            return false;
+          }
+          return true;
+        },
         maxDepth: 4,
         maxFiles: 50000,
         signal: ctx.signal,
       });
       let bytes = 0;
-      let skippedMigrated = 0;
       let contributedFiles = 0;
       for (const file of files) {
         bytes += file.size;
@@ -276,7 +287,7 @@ export async function scan(ctx) {
         label: 'OpenCode legacy JSON storage',
         path: storageDir,
         exists: true,
-        files: files.length,
+        files: files.length + skippedMigrated,
         bytes,
         note:
           contributedFiles > 0

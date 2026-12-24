@@ -560,12 +560,21 @@ export function createPanel(React, ctx) {
     // Data access
     // ---------------------------------------------------------------------------------------
 
+    // Closure-scoped panel cache so switching Agent Center tabs restores History in 0ms without
+    // re-downloading megabytes of snapshot JSON or firing redundant back-to-back scans.
+    let cachedSnapshot = null;
+    let cachedScannedAt = 0;
+    let cachedSignature = '';
+    let cachedLastAutoScanAt = 0;
+    let cachedOpenedProjects = null;
+
     async function requestJson(path, options) {
       const response = await fetch(path, {
         method: options?.method || 'GET',
         headers: { accept: 'application/json', ...(options?.body ? { 'content-type': 'application/json' } : {}) },
         credentials: 'same-origin',
         body: options?.body ? JSON.stringify(options.body) : undefined,
+        signal: options?.signal,
       });
       let payload = null;
       try {
@@ -581,27 +590,31 @@ export function createPanel(React, ctx) {
     }
 
     function useSnapshot() {
-      const [snapshot, setSnapshot] = useState(null);
-      const [phase, setPhase] = useState('loading');
+      const [snapshot, setSnapshot] = useState(() => cachedSnapshot);
+      const [phase, setPhase] = useState(() => (cachedSnapshot ? 'ready' : 'loading'));
       const [error, setError] = useState('');
       const [scanning, setScanning] = useState(false);
       const [scanStartedAt, setScanStartedAt] = useState(0);
       const [generation, setGeneration] = useState(0);
       /** Time of the latest scan, also when it found nothing new (the snapshot object is kept then). */
-      const [scannedAt, setScannedAt] = useState(0);
+      const [scannedAt, setScannedAt] = useState(() => cachedScannedAt);
       const mounted = useRef(true);
       const inFlight = useRef(null);
-      const signature = useRef('');
+      const signature = useRef(cachedSignature);
       /** Apply a snapshot payload; an `unchanged` one keeps the data (and every derived view) as is. */
       const accept = (payload) => {
         if (payload.unchanged) {
-          setScannedAt(payload.scannedAt || 0);
+          cachedScannedAt = payload.scannedAt || cachedScannedAt;
+          setScannedAt(cachedScannedAt);
           return false;
         }
         const next = payload.snapshot || null;
         signature.current = typeof next?.signature === 'string' ? next.signature : '';
+        cachedSnapshot = next;
+        cachedSignature = signature.current;
+        cachedScannedAt = next?.scannedAt || 0;
         setSnapshot(next);
-        setScannedAt(next?.scannedAt || 0);
+        setScannedAt(cachedScannedAt);
         return true;
       };
       const since = () => (signature.current ? `?since=${encodeURIComponent(signature.current)}` : '');
@@ -630,6 +643,7 @@ export function createPanel(React, ctx) {
       /** Run (or join) one scan; resolves `true` on success or the error message. */
       const scan = useCallback(() => {
         if (inFlight.current) return inFlight.current;
+        cachedLastAutoScanAt = Date.now();
         setScanning(true);
         setScanStartedAt(Date.now());
         const run = (async () => {
@@ -658,9 +672,13 @@ export function createPanel(React, ctx) {
       }, []);
 
       useEffect(() => {
-        // Show the last saved scan immediately, then refresh it: every time the panel is opened the
-        // data is current (incremental scans only re-read changed files).
-        load().then(() => scan());
+        // Show the last saved scan immediately, then refresh when stale (>= 15s since last scan).
+        load().then(() => {
+          if (!mounted.current) return;
+          if (!cachedSnapshot || Date.now() - cachedLastAutoScanAt >= AUTO_REFRESH_GAP_MS) {
+            scan();
+          }
+        });
       }, [load, scan]);
 
       return { snapshot, scannedAt, phase, error, scanning, scanStartedAt, generation, load, scan, setError };
@@ -668,11 +686,13 @@ export function createPanel(React, ctx) {
 
     /** Folders the user opened in this panel (Host-persisted, newest first). */
     function useOpenedProjects() {
-      const [projects, setProjects] = useState([]);
-      const [loaded, setLoaded] = useState(false);
+      const [projects, setProjects] = useState(() => cachedOpenedProjects || []);
+      const [loaded, setLoaded] = useState(() => cachedOpenedProjects !== null);
       const [error, setError] = useState('');
       const apply = (payload) => {
-        setProjects(Array.isArray(payload?.projects) ? payload.projects : []);
+        const next = Array.isArray(payload?.projects) ? payload.projects : [];
+        cachedOpenedProjects = next;
+        setProjects(next);
         setLoaded(true);
         setError('');
       };
@@ -976,8 +996,10 @@ export function createPanel(React, ctx) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
-    function MessageRow(props) {
+    function MessageRowInner(props) {
       const { message, agents, showTools, compact } = props;
+      const isPlain = message.kind === 'tool-call' || message.kind === 'tool-result' || message.role === 'system';
+      const renderedMd = useMemo(() => (isPlain ? null : renderMarkdown(message.text)), [isPlain, message.text]);
       const agent = agents.get(message.agentId);
       if (message.kind === 'tool-call' || message.kind === 'tool-result') {
         if (!showTools) return null;
@@ -995,10 +1017,26 @@ export function createPanel(React, ctx) {
           message.ts ? h('span', { className: 'ah-msg-time' }, fullTime(message.ts)) : null,
           agent && compact ? h(AgentBadge, { agent, compact: true }) : null,
         ),
-        message.kind === 'tool-call' || message.kind === 'tool-result' || message.role === 'system'
+        isPlain
           ? h('div', { className: 'ah-msg-text' }, message.text)
-          : h('div', { className: 'ah-msg-text is-md' }, renderMarkdown(message.text)),
+          : h('div', { className: 'ah-msg-text is-md' }, renderedMd),
       );
+    }
+    const MessageRow = typeof React.memo === 'function' ? React.memo(MessageRowInner) : MessageRowInner;
+
+    /** Isolated 1s timer leaf so scanning never re-renders the entire History page every second. */
+    function ScanElapsed({ t, scanStartedAt }) {
+      const [seconds, setSeconds] = useState(() => (scanStartedAt ? Math.max(0, Math.round((Date.now() - scanStartedAt) / 1000)) : 0));
+      useEffect(() => {
+        if (!scanStartedAt) {
+          setSeconds(0);
+          return undefined;
+        }
+        setSeconds(Math.max(0, Math.round((Date.now() - scanStartedAt) / 1000)));
+        const timer = setInterval(() => setSeconds(Math.max(0, Math.round((Date.now() - scanStartedAt) / 1000))), 1000);
+        return () => clearInterval(timer);
+      }, [scanStartedAt]);
+      return t('scan.running', { seconds });
     }
 
     function Transcript(props) {
@@ -1371,14 +1409,19 @@ export function createPanel(React, ctx) {
      * Folder chooser: the native picker first, plus every project folder that the scan found
      * conversations in, so a project can be opened without browsing the disk.
      */
+    const PICKER_PAGE = 100;
+
     function ProjectPicker(props) {
       const { t, locale, detected, agents, onPick, onBrowse, openedKeys, autoFocus } = props;
       const [query, setQuery] = useState('');
+      const [limit, setLimit] = useState(PICKER_PAGE);
       const needle = query.trim().toLowerCase();
+      useEffect(() => setLimit(PICKER_PAGE), [needle]);
       const list = useMemo(
         () => detected.filter((project) => needle === '' || `${project.name} ${project.path}`.toLowerCase().includes(needle)),
         [detected, needle],
       );
+      const shownList = list.length > limit ? list.slice(0, limit) : list;
       return h(
         'div',
         { className: 'ah-picker' },
@@ -1404,30 +1447,40 @@ export function createPanel(React, ctx) {
           { className: 'ah-picker-list' },
           list.length === 0
             ? h('div', { className: 'ah-side-empty' }, detected.length === 0 ? t('picker.none') : t('state.noMatch'))
-            : list.map((project) =>
-                h(
-                  'button',
-                  { key: project.key, type: 'button', className: 'ah-picker-item', onClick: () => onPick(project.path), title: project.path },
-                  h('span', { className: 'ah-row-icon' }, h(IconFolder, { size: 16 })),
+            : [
+                ...shownList.map((project) =>
                   h(
-                    'span',
-                    { className: 'ah-row-main' },
+                    'button',
+                    { key: project.key, type: 'button', className: 'ah-picker-item', onClick: () => onPick(project.path), title: project.path },
+                    h('span', { className: 'ah-row-icon' }, h(IconFolder, { size: 16 })),
                     h(
                       'span',
-                      { className: 'ah-row-title' },
-                      project.name,
-                      openedKeys.has(pathKey(project.path)) ? h('span', { className: 'ah-chip is-quiet is-tiny' }, t('picker.opened')) : null,
+                      { className: 'ah-row-main' },
+                      h(
+                        'span',
+                        { className: 'ah-row-title' },
+                        project.name,
+                        openedKeys.has(pathKey(project.path)) ? h('span', { className: 'ah-chip is-quiet is-tiny' }, t('picker.opened')) : null,
+                      ),
+                      h('span', { className: 'ah-row-sub' }, project.path),
                     ),
-                    h('span', { className: 'ah-row-sub' }, project.path),
-                  ),
-                  h(
-                    'span',
-                    { className: 'ah-row-side' },
-                    h(AgentDots, { agents: project.agents.map((id) => agents.get(id)).filter(Boolean), max: 5 }),
-                    h('span', { className: 'ah-row-meta' }, `${t('project.sessions', { count: formatInt(project.sessions) })} · ${relTime(project.updatedAt, locale)}`),
+                    h(
+                      'span',
+                      { className: 'ah-row-side' },
+                      h(AgentDots, { agents: project.agents.map((id) => agents.get(id)).filter(Boolean), max: 5 }),
+                      h('span', { className: 'ah-row-meta' }, `${t('project.sessions', { count: formatInt(project.sessions) })} · ${relTime(project.updatedAt, locale)}`),
+                    ),
                   ),
                 ),
-              ),
+                shownList.length < list.length
+                  ? h(
+                      'div',
+                      { key: '__more__', className: 'ah-timeline-foot' },
+                      h('span', null, `${formatInt(shownList.length)} / ${formatInt(list.length)}`),
+                      h(Button, { variant: 'default', label: t('action.loadMore'), onClick: () => setLimit((n) => n + PICKER_PAGE) }),
+                    )
+                  : null,
+              ],
         ),
       );
     }
@@ -1883,20 +1936,25 @@ export function createPanel(React, ctx) {
         const text = query.trim();
         if (text.length < 2) { setResult(null); setLoading(false); return undefined; }
         const id = (seq.current += 1);
+        const controller = typeof AbortController === 'function' ? new AbortController() : null;
         setLoading(true);
         const timer = setTimeout(async () => {
           try {
-            const payload = await requestJson(`${API.search}?q=${encodeURIComponent(text)}`);
+            const payload = await requestJson(`${API.search}?q=${encodeURIComponent(text)}`, { signal: controller?.signal });
             if (seq.current !== id) return;
             setResult(payload);
             setError('');
           } catch (searchError) {
+            if (searchError?.name === 'AbortError') return;
             if (seq.current === id) setError(searchError instanceof Error ? searchError.message : String(searchError));
           } finally {
             if (seq.current === id) setLoading(false);
           }
         }, 400);
-        return () => clearTimeout(timer);
+        return () => {
+          clearTimeout(timer);
+          controller?.abort();
+        };
       }, [query]);
       useEffect(() => {
         if (!open) return undefined;
@@ -2130,8 +2188,15 @@ export function createPanel(React, ctx) {
           map.get(key).list.push(session);
         }
         return [...map.values()]
-          .map((group) => ({ path: group.path, name: nameOfPath(group.path) || t('project.unknown'), sessions: group.list }))
-          .sort((a, b) => Math.max(...b.sessions.map(sessionStatus)) - Math.max(...a.sessions.map(sessionStatus)));
+          .map((group) => {
+            let maxStatus = 0;
+            for (const s of group.list) {
+              const st = sessionStatus(s);
+              if (st > maxStatus) maxStatus = st;
+            }
+            return { path: group.path, name: nameOfPath(group.path) || t('project.unknown'), sessions: group.list, maxStatus };
+          })
+          .sort((a, b) => b.maxStatus - a.maxStatus);
       }, [sessions, t]);
       // Groups are rendered in order until the session budget is used up.
       const [budget, showMore] = useSessionWindow(sessions, sessionOrder, `${agent.id}|${sessionOrder}`, focusId);
@@ -2208,6 +2273,11 @@ export function createPanel(React, ctx) {
     // ---------------------------------------------------------------------------------------
 
     const AUTO_REFRESH_GAP_MS = 15_000;
+    let cachedHistoryCss = '';
+    function getHistoryCss() {
+      if (!cachedHistoryCss) cachedHistoryCss = sharedPanelCss('.ah-root') + STYLES;
+      return cachedHistoryCss;
+    }
 
     function AgentHistoryPage(props) {
       const { t, subscribeLocale, actions, openTerminal } = props;
@@ -2231,7 +2301,6 @@ export function createPanel(React, ctx) {
       const [loadingIds, setLoadingIds] = useState(() => new Set());
       const [timeline, setTimeline] = useState(null);
       const [toast, setToast] = useState(null);
-      const [elapsed, setElapsed] = useState(0);
       const [pickerOpen, setPickerOpen] = useState(false);
       const [switcherOpen, setSwitcherOpen] = useState(false);
       const [confirm, setConfirm] = useState(null);
@@ -2253,15 +2322,6 @@ export function createPanel(React, ctx) {
         scan();
         opened.reload();
       });
-
-      useEffect(() => {
-        if (!scanning || !scanStartedAt) {
-          setElapsed(0);
-          return undefined;
-        }
-        const timer = setInterval(() => setElapsed(Math.round((Date.now() - scanStartedAt) / 1000)), 1000);
-        return () => clearInterval(timer);
-      }, [scanning, scanStartedAt]);
 
       const agentMap = useMemo(() => {
         const map = new Map();
@@ -2299,18 +2359,28 @@ export function createPanel(React, ctx) {
         return [...map.values()].sort((a, b) => b.updatedAt - a.updatedAt);
       }, [snapshot]);
 
-      /** Session stats per opened folder (exact folder; subfolders when the row is opened deep). */
+      /** Session stats per opened folder — pre-normalize keys once to avoid O(P*S) regex/toLowerCase work. */
       const openedStats = useMemo(() => {
         const stats = new Map();
+        if (opened.projects.length === 0) return stats;
+        const normalizedSessions = [];
+        for (const session of rangedSessions) {
+          const sk = pathKey(session.projectPath);
+          if (sk) normalizedSessions.push({ key: sk, agentId: session.agentId, updatedAt: session.updatedAt || 0 });
+        }
         for (const project of opened.projects) {
+          const pKey = pathKey(project.path);
+          const pPrefix = pKey.endsWith('/') ? pKey : `${pKey}/`;
           const entry = { sessions: 0, agents: [], updatedAt: 0 };
-          for (const session of rangedSessions) {
-            if (!isUnder(project.path, session.projectPath)) continue;
-            entry.sessions += 1;
-            if (!entry.agents.includes(session.agentId)) entry.agents.push(session.agentId);
-            entry.updatedAt = Math.max(entry.updatedAt, session.updatedAt || 0);
+          if (pKey) {
+            for (const s of normalizedSessions) {
+              if (s.key !== pKey && !s.key.startsWith(pPrefix)) continue;
+              entry.sessions += 1;
+              if (!entry.agents.includes(s.agentId)) entry.agents.push(s.agentId);
+              if (s.updatedAt > entry.updatedAt) entry.updatedAt = s.updatedAt;
+            }
           }
-          stats.set(pathKey(project.path), entry);
+          stats.set(pKey, entry);
         }
         return stats;
       }, [opened.projects, rangedSessions]);
@@ -2703,7 +2773,7 @@ export function createPanel(React, ctx) {
           if (currentSessions.length === 0) {
             return h(EmptyState, {
               title: t('state.noSessions.title'),
-              body: scanning ? t('scan.running', { seconds: elapsed }) : t('state.noSessions.body'),
+              body: scanning ? h(ScanElapsed, { t, scanStartedAt }) : t('state.noSessions.body'),
               icon: h(IconFolder, { size: 28 }),
               action: h(
                 'div',
@@ -2774,7 +2844,7 @@ export function createPanel(React, ctx) {
       return h(
         'div',
         { className: 'ah-root', ref: rootRef },
-        h('style', null, sharedPanelCss('.ah-root') + STYLES),
+        h('style', null, getHistoryCss()),
         h(
           'div',
           { className: 'ah-header', 'data-window-drag': true },
@@ -2793,7 +2863,7 @@ export function createPanel(React, ctx) {
             h(
               'div',
               { className: 'ah-header-scan' },
-              scanning ? t('scan.running', { seconds: elapsed }) : scannedAt ? t('scan.at', { time: fullTime(scannedAt) }) : t('scan.never'),
+              scanning ? h(ScanElapsed, { t, scanStartedAt }) : scannedAt ? t('scan.at', { time: fullTime(scannedAt) }) : t('scan.never'),
             ),
           ),
           h(
@@ -3381,6 +3451,7 @@ html[data-platform=darwin] .ah-header { min-height: max(var(--dshp-header-h), va
   .ah-header { gap: 8px; padding: 8px 10px; }
   .ah-subtitle { display: none; }
 }
+.ah-msg, .ah-tl, .ah-picker-item { content-visibility: auto; contain-intrinsic-size: auto 72px; }
 `;
 
     try {

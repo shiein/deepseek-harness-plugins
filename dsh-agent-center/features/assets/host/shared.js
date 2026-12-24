@@ -5,7 +5,7 @@
  * Ask the Lead for additions instead of editing this file (one writer per file).
  */
 
-import { chmod, mkdir, readFile, realpath, rename, rm, stat, writeFile, readdir } from 'node:fs/promises'
+import { chmod, lstat, mkdir, open as openFile, readFile, realpath, rename, rm, stat, writeFile, readdir } from 'node:fs/promises'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { homedir } from 'node:os'
 
@@ -126,6 +126,46 @@ export async function readTextIfExists(path) {
   }
 }
 
+/**
+ * Read only the frontmatter prefix of a SKILL.md during list scans (falls back to full read if
+ * frontmatter exceeds `maxBytes`). Avoids loading huge skill bodies just to extract metadata.
+ */
+export async function readFrontmatterIfExists(path, maxBytes = 16384) {
+  let handle = null
+  try {
+    handle = await openFile(path, 'r')
+    const info = await handle.stat()
+    if (!info.isFile()) return undefined
+    if (info.size <= maxBytes) {
+      return await handle.readFile('utf8')
+    }
+    const buf = Buffer.allocUnsafe(maxBytes)
+    const { bytesRead } = await handle.read(buf, 0, maxBytes, 0)
+    const head = buf.subarray(0, bytesRead).toString('utf8')
+    const stripped = head.charCodeAt(0) === 0xfeff ? head.slice(1) : head
+    if (!stripped.startsWith('---')) return head
+    // Check whether the closing '---' fence already sits inside our prefix slice.
+    if (/\r?\n---[ \t]*(?:\r?\n|$)/.test(stripped.slice(3))) return head
+    await handle.close()
+    handle = null
+    return await readFile(path, 'utf8')
+  } catch (error) {
+    if (error && (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EISDIR')) return undefined
+    throw error
+  } finally {
+    await handle?.close().catch(() => {})
+  }
+}
+
+/** Lstat a path without throwing on absence. */
+export async function lstatIfExists(path) {
+  try {
+    return await lstat(path)
+  } catch {
+    return undefined
+  }
+}
+
 /** Stat a path without throwing on absence. */
 export async function statIfExists(path) {
   try {
@@ -148,16 +188,27 @@ export async function ensureDir(path) {
  * `followLink` writes through it instead, so `CLAUDE.md -> AGENTS.md` stays one file; only pass it
  * after checking that the link's real path is allowed.
  */
+const WIN_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
 export async function writeTextAtomic(path, text, mode, { followLink = false } = {}) {
   const target = followLink ? await realpath(path).catch(() => path) : path
   await ensureDir(dirname(target))
   const existing = mode === undefined ? await statIfExists(target) : undefined
   const finalMode = mode ?? (existing?.isFile() ? existing.mode & 0o777 : undefined)
-  const temporary = join(dirname(target), `.${basename(target)}.${process.pid}.${Date.now()}.tmp`)
+  const suffix = `${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+  const temporary = join(dirname(target), `.${basename(target)}.${suffix}.tmp`)
   try {
     await writeFile(temporary, text, 'utf8')
     if (finalMode !== undefined) await chmod(temporary, finalMode)
-    await rename(temporary, target)
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      try {
+        await rename(temporary, target)
+        return
+      } catch (error) {
+        if (!WIN_RETRY_CODES.has(error?.code) || attempt === 4) throw error
+        await new Promise((r) => setTimeout(r, 20 * (1 << attempt)))
+      }
+    }
   } catch (error) {
     await rm(temporary, { force: true }).catch(() => {})
     throw error
@@ -195,7 +246,7 @@ export async function removeTree(path) {
   await rm(path, { recursive: true, force: true })
 }
 
-/** List a directory into `{ name, path, isDirectory }`; absence yields `[]`. */
+/** List a directory into `{ name, path, isDirectory, isFile, isSymbolicLink }`; absence yields `[]`. */
 export async function listDirSafe(path) {
   try {
     const entries = await readdir(path, { withFileTypes: true })
@@ -206,6 +257,7 @@ export async function listDirSafe(path) {
         path: join(path, entry.name),
         isDirectory: entry.isDirectory(),
         isFile: entry.isFile(),
+        isSymbolicLink: entry.isSymbolicLink(),
       }))
       .sort((a, b) => a.name.localeCompare(b.name))
   } catch (error) {

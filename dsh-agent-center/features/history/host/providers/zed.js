@@ -90,14 +90,11 @@ function cacheSet(ctx, filePath, fingerprint, rows) {
  * @returns {Promise<string>}
  */
 async function sqliteFingerprint(utils, path) {
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return '';
-    else parts.push('-');
-  }
-  return parts.join('|');
+  // Exclude -shm: read-only WAL open touches -shm mtime and would bust cache on every scan.
+  const [mainStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!mainStat || !mainStat.isFile) return '';
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  return `${mainStat.size}:${Math.round(mainStat.mtimeMs)}|${walPart}`;
 }
 
 /**
@@ -109,7 +106,11 @@ async function sqliteFingerprint(utils, path) {
  */
 function decodeThreadData(utils, dataType, raw) {
   if (raw === null || raw === undefined) return null;
-  const buffer = Buffer.isBuffer(raw) ? raw : raw instanceof Uint8Array ? Buffer.from(raw) : null;
+  const buffer = Buffer.isBuffer(raw)
+    ? raw
+    : raw instanceof Uint8Array
+      ? Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength)
+      : null;
   if (!buffer || buffer.length === 0 || buffer.length > MAX_THREAD_JSON_BYTES) return null;
   const type = String(dataType || '').trim().toLowerCase();
   if (type === 'zstd' || (type !== 'json' && utils.isZstd(buffer))) {

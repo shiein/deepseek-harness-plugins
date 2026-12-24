@@ -388,19 +388,39 @@ export function createPanel(React, ctx) {
       return parts.length > 0 ? parts[parts.length - 1] : String(path || '');
     }
 
+    function addBucket(map, key, tokens, cost, messages, input, output, cacheRead, cacheWrite) {
+      let entry = map.get(key);
+      if (!entry) {
+        entry = { key, tokens: 0, cost: 0, messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+        map.set(key, entry);
+      }
+      entry.tokens += tokens;
+      entry.cost += cost;
+      entry.messages += messages;
+      entry.input += input;
+      entry.output += output;
+      entry.cacheRead += cacheRead;
+      entry.cacheWrite += cacheWrite;
+    }
+
     function aggregate(snapshot, filters) {
       const cells = snapshot.cells || [];
-      const agentScoped = filters.agent === '' ? cells : cells.filter((cell) => cell[CELL.AGENT] === filters.agent);
-      const ranged = filters.cutoff === null ? agentScoped : agentScoped.filter((cell) => cell[CELL.DAY] >= filters.cutoff);
-      const scoped = filters.model === '' ? ranged : ranged.filter((cell) => cell[CELL.MODEL] === filters.model);
+      const fAgent = filters.agent;
+      const fCutoff = filters.cutoff;
+      const fModel = filters.model;
 
       const totals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, messages: 0, tokens: 0 };
       const byAgent = new Map();
       const byModel = new Map();
       const byDay = new Map();
       const byProject = new Map();
+      let cellsInScope = 0;
 
-      for (const cell of scoped) {
+      for (const cell of cells) {
+        if (fAgent !== '' && cell[CELL.AGENT] !== fAgent) continue;
+        if (fCutoff !== null && cell[CELL.DAY] < fCutoff) continue;
+        if (fModel !== '' && cell[CELL.MODEL] !== fModel) continue;
+        cellsInScope += 1;
         const input = cell[CELL.INPUT];
         const output = cell[CELL.OUTPUT];
         const cacheRead = cell[CELL.CACHE_READ];
@@ -417,24 +437,10 @@ export function createPanel(React, ctx) {
         totals.messages += messages;
         totals.tokens += tokens;
 
-        const add = (map, key) => {
-          let entry = map.get(key);
-          if (!entry) {
-            entry = { key, tokens: 0, cost: 0, messages: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-            map.set(key, entry);
-          }
-          entry.tokens += tokens;
-          entry.cost += cost;
-          entry.messages += messages;
-          entry.input += input;
-          entry.output += output;
-          entry.cacheRead += cacheRead;
-          entry.cacheWrite += cacheWrite;
-        };
-        add(byAgent, cell[CELL.AGENT]);
-        add(byModel, cell[CELL.MODEL]);
-        add(byDay, cell[CELL.DAY]);
-        add(byProject, cell[CELL.PROJECT] || '');
+        addBucket(byAgent, cell[CELL.AGENT], tokens, cost, messages, input, output, cacheRead, cacheWrite);
+        addBucket(byModel, cell[CELL.MODEL], tokens, cost, messages, input, output, cacheRead, cacheWrite);
+        addBucket(byDay, cell[CELL.DAY], tokens, cost, messages, input, output, cacheRead, cacheWrite);
+        addBucket(byProject, cell[CELL.PROJECT] || '', tokens, cost, messages, input, output, cacheRead, cacheWrite);
       }
 
       const agentMeta = new Map((snapshot.agents || []).map((agent) => [agent.id, agent]));
@@ -469,7 +475,7 @@ export function createPanel(React, ctx) {
         trendDays,
         activeAgents: agentRows.length,
         activeModels: modelRows.length,
-        cellsInScope: scoped.length,
+        cellsInScope,
       };
     }
 
@@ -509,18 +515,59 @@ export function createPanel(React, ctx) {
       useEffect(() => {
         const element = ref.current;
         if (!element) return undefined;
-        const update = () =>
-          setSize({
-            height: element.clientHeight || 0,
-            width: element.clientWidth || 0,
-          });
-        update();
+        let rafId = 0;
+        let pendingW = 0;
+        let pendingH = 0;
+        const commit = () => {
+          rafId = 0;
+          setSize((prev) => (prev.width === pendingW && prev.height === pendingH ? prev : { width: pendingW, height: pendingH }));
+        };
+        const schedule = (w, hVal) => {
+          pendingW = Math.round(w || 0);
+          pendingH = Math.round(hVal || 0);
+          if (rafId) return;
+          if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(commit);
+          else commit();
+        };
+        schedule(element.clientWidth, element.clientHeight);
         if (typeof ResizeObserver !== 'function') return undefined;
-        const observer = new ResizeObserver(update);
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          const cr = entry?.contentRect;
+          schedule(cr ? cr.width : element.clientWidth, cr ? cr.height : element.clientHeight);
+        });
+        observer.observe(element);
+        return () => {
+          if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+          observer.disconnect();
+        };
+      }, []);
+      return [ref, size];
+    }
+
+    /** Breakpoint-only observer for root container (zero per-pixel full-dashboard re-renders on drag). */
+    function useRootBreakpoints() {
+      const ref = useRef(null);
+      const [bp, setBp] = useState({ isShort: false, isNarrow: false });
+      useEffect(() => {
+        const element = ref.current;
+        if (!element) return undefined;
+        const apply = (w, hVal) => {
+          const isShort = hVal > 0 && hVal < 520;
+          const isNarrow = w > 0 && w < 900;
+          setBp((prev) => (prev.isShort === isShort && prev.isNarrow === isNarrow ? prev : { isShort, isNarrow }));
+        };
+        apply(element.clientWidth, element.clientHeight);
+        if (typeof ResizeObserver !== 'function') return undefined;
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          const cr = entry?.contentRect;
+          apply(cr ? cr.width : element.clientWidth, cr ? cr.height : element.clientHeight);
+        });
         observer.observe(element);
         return () => observer.disconnect();
       }, []);
-      return [ref, size];
+      return [ref, bp];
     }
 
     function useLocaleTick(subscribeLocale) {
@@ -728,9 +775,62 @@ export function createPanel(React, ctx) {
     /** Bottom-to-top stacking: cached tokens first, freshly generated tokens on top. */
     const STACK_ORDER = ['cacheRead', 'cacheWrite', 'input', 'output'];
 
+    const SERIES_COLOR = Object.fromEntries(SERIES.map((s) => [s.key, s.color]));
     function seriesColor(key) {
-      return (SERIES.find((series) => series.key === key) || {}).color || 'var(--dsw-alias-brand-primary)';
+      return SERIES_COLOR[key] || 'var(--dsw-alias-brand-primary)';
     }
+
+    const ChartBarsGrid = (typeof React.memo === 'function' ? React.memo : (fn) => fn)(function ChartBarsGrid({
+      days,
+      mode,
+      maxValue,
+      stackOrder,
+      onHoverIndex,
+    }) {
+      const handleMove = useCallback((event) => {
+        const col = event.target?.closest?.('.au-chart-col');
+        if (!col) return;
+        const idx = Number(col.dataset.idx);
+        if (Number.isInteger(idx)) onHoverIndex(idx);
+      }, [onHoverIndex]);
+      const handleLeave = useCallback(() => onHoverIndex(-1), [onHoverIndex]);
+      return h(
+        'div',
+        { className: 'au-chart-bars', onMouseMove: handleMove, onMouseLeave: handleLeave },
+        days.map((day, index) => {
+          const val = mode === 'effective'
+            ? day.input + day.output + day.cacheWrite
+            : day.input + day.output + day.cacheWrite + day.cacheRead;
+          return h(
+            'div',
+            {
+              key: day.day,
+              className: 'au-chart-col',
+              'data-idx': index,
+            },
+            h(
+              'div',
+              { className: 'au-chart-bar', style: { height: `${Math.max(2, Math.round((val / maxValue) * 100))}%` } },
+              stackOrder.map((key) =>
+                day[key] > 0
+                  ? h('span', { key, className: 'au-chart-seg', style: { flexGrow: day[key], background: SERIES_COLOR[key] || 'var(--dsw-alias-brand-primary)' } })
+                  : null,
+              ),
+            ),
+          );
+        }),
+      );
+    });
+
+    const ChartAxis = (typeof React.memo === 'function' ? React.memo : (fn) => fn)(function ChartAxis({ days, labelStep }) {
+      return h(
+        'div',
+        { className: 'au-chart-axis' },
+        days.map((day, index) =>
+          h('span', { key: day.day, className: 'au-chart-tick' }, index % labelStep === 0 ? h('span', null, day.day.slice(5)) : null),
+        ),
+      );
+    });
 
     function TrendChart({ days, t }) {
       const [mode, setMode] = useState('effective');
@@ -740,7 +840,10 @@ export function createPanel(React, ctx) {
         () => (mode === 'effective' ? SERIES.filter((series) => series.key !== 'cacheRead') : SERIES),
         [mode],
       );
-      const stackOrder = mode === 'effective' ? ['input', 'cacheWrite', 'output'] : ['cacheRead', 'input', 'cacheWrite', 'output'];
+      const stackOrder = useMemo(
+        () => (mode === 'effective' ? ['input', 'cacheWrite', 'output'] : ['cacheRead', 'input', 'cacheWrite', 'output']),
+        [mode],
+      );
       const valueOf = useCallback(
         (day) =>
           mode === 'effective'
@@ -748,12 +851,23 @@ export function createPanel(React, ctx) {
             : day.input + day.output + day.cacheWrite + day.cacheRead,
         [mode],
       );
+      const { maxValue, total, average, labelStep } = useMemo(() => {
+        let maxV = 0;
+        let sumV = 0;
+        for (const day of days) {
+          const v = valueOf(day);
+          if (v > maxV) maxV = v;
+          sumV += v;
+        }
+        return {
+          maxValue: maxV || 1,
+          total: sumV,
+          average: days.length > 0 ? sumV / days.length : 0,
+          labelStep: Math.max(1, Math.ceil(days.length / 10)),
+        };
+      }, [days, valueOf]);
 
       if (days.length === 0) return h('div', { className: 'au-chart-empty' }, t('chart.empty'));
-      const maxValue = days.reduce((max, day) => Math.max(max, valueOf(day)), 0) || 1;
-      const total = days.reduce((sum, day) => sum + valueOf(day), 0);
-      const average = days.length > 0 ? total / days.length : 0;
-      const labelStep = Math.max(1, Math.ceil(days.length / 10));
       const hovered = hover >= 0 && hover < days.length ? days[hover] : null;
 
       return h(
@@ -816,30 +930,7 @@ export function createPanel(React, ctx) {
                 style: { top: `${Math.max(2, Math.min(98, Math.round((1 - average / maxValue) * 100)))}%` },
               })
             : null,
-          h(
-            'div',
-            { className: 'au-chart-bars' },
-            days.map((day, index) =>
-              h(
-                'div',
-                {
-                  key: day.day,
-                  className: `au-chart-col${hover === index ? ' is-hover' : ''}`,
-                  onMouseEnter: () => setHover(index),
-                  onMouseLeave: () => setHover(-1),
-                },
-                h(
-                  'div',
-                  { className: 'au-chart-bar', style: { height: `${Math.max(2, Math.round((valueOf(day) / maxValue) * 100))}%` } },
-                  stackOrder.map((key) =>
-                    day[key] > 0
-                      ? h('span', { key, className: 'au-chart-seg', style: { flexGrow: day[key], background: seriesColor(key) } })
-                      : null,
-                  ),
-                ),
-              ),
-            ),
-          ),
+          h(ChartBarsGrid, { days, mode, maxValue, stackOrder, onHoverIndex: setHover }),
           hovered
             ? h(
                 'div',
@@ -869,13 +960,7 @@ export function createPanel(React, ctx) {
               )
             : null,
         ),
-        h(
-          'div',
-          { className: 'au-chart-axis' },
-          days.map((day, index) =>
-            h('span', { key: day.day, className: 'au-chart-tick' }, index % labelStep === 0 ? h('span', null, day.day.slice(5)) : null),
-          ),
-        ),
+        h(ChartAxis, { days, labelStep }),
       );
     }
 
@@ -923,6 +1008,18 @@ export function createPanel(React, ctx) {
       const [modelsRef, modelsSize] = useMeasuredSize();
       const agentRowsToShow = Math.max(2, agentsSize.height ? Math.floor((agentsSize.height - 24) / 42) : 4);
       const modelRowsToShow = Math.max(2, modelsSize.height ? Math.floor((modelsSize.height - 24) / 42) : 4);
+      const chartDays = useMemo(
+        () =>
+          data.trendDays.map((row) => ({
+            day: row.key,
+            input: row.input,
+            output: row.output,
+            cacheRead: row.cacheRead,
+            cacheWrite: row.cacheWrite,
+            total: row.tokens,
+          })),
+        [data.trendDays],
+      );
 
       return h(
         'div',
@@ -930,17 +1027,7 @@ export function createPanel(React, ctx) {
         h(
           'div',
           { className: 'au-card au-trend-card' },
-          h(TrendChart, {
-            days: data.trendDays.map((row) => ({
-              day: row.key,
-              input: row.input,
-              output: row.output,
-              cacheRead: row.cacheRead,
-              cacheWrite: row.cacheWrite,
-              total: row.tokens,
-            })),
-            t,
-          }),
+          h(TrendChart, { days: chartDays, t }),
         ),
         h(
           'div',
@@ -1263,6 +1350,16 @@ export function createPanel(React, ctx) {
     ];
 
     const STALE_MS = 10 * 60 * 1000;
+    const VISIBILITY_BACKOFF_MS = 30_000;
+    let cachedUsageCss = '';
+    function getUsageCss() {
+      if (!cachedUsageCss) cachedUsageCss = sharedPanelCss('.au-root') + CSS;
+      return cachedUsageCss;
+    }
+    // Closure-scoped panel cache so switching Agent Center tabs restores Usage in 0ms.
+    let cachedUsageSnapshot = null;
+    let cachedUsageDataDir = '';
+    let lastScanAttemptAt = 0;
 
     function isStale(snapshot) {
       return !snapshot || !snapshot.scannedAt || Date.now() - snapshot.scannedAt > STALE_MS;
@@ -1271,17 +1368,17 @@ export function createPanel(React, ctx) {
     function AgentUsagePage({ t, subscribeLocale }) {
       const localeTick = useLocaleTick(subscribeLocale);
 
-      const [loading, setLoading] = useState(true);
+      const [loading, setLoading] = useState(() => cachedUsageSnapshot === null);
       const [scanning, setScanning] = useState(false);
-      const [snapshot, setSnapshot] = useState(null);
+      const [snapshot, setSnapshot] = useState(() => cachedUsageSnapshot);
       const [error, setError] = useState(null);
-      const [dataDir, setDataDir] = useState('');
+      const [dataDir, setDataDir] = useState(() => cachedUsageDataDir);
       const [range, setRange] = useState('30');
       const [agentFilter, setAgentFilter] = useState('');
       const [modelFilter, setModelFilter] = useState('');
       const [tab, setTab] = useState('trend');
       const mountedRef = useRef(true);
-      const [rootRef, rootSize] = useMeasuredSize();
+      const [rootRef, { isShort, isNarrow }] = useRootBreakpoints();
 
       useEffect(() => {
         mountedRef.current = true;
@@ -1293,29 +1390,32 @@ export function createPanel(React, ctx) {
       const runScanRef = useRef(null);
       const snapshotRef = useRef(null);
       snapshotRef.current = snapshot;
-      // Coming back to the window refreshes a stale snapshot too.
+      // Coming back to the window refreshes a stale snapshot, with 30s backoff when snapshot is null.
       useEffect(() => {
         const onVisible = () => {
-          if (document.visibilityState === 'visible' && isStale(snapshotRef.current)) runScanRef.current?.();
+          if (document.visibilityState !== 'visible') return;
+          if (!isStale(snapshotRef.current)) return;
+          if (Date.now() - lastScanAttemptAt < VISIBILITY_BACKOFF_MS) return;
+          runScanRef.current?.();
         };
         document.addEventListener('visibilitychange', onVisible);
         return () => document.removeEventListener('visibilitychange', onVisible);
       }, []);
       const loadSnapshot = useCallback(() => {
-        setLoading(true);
+        if (cachedUsageSnapshot === null) setLoading(true);
         setError(null);
         requestJson(API.snapshot)
           .then((payload) => {
             if (!mountedRef.current) return;
-            setSnapshot(payload.snapshot || null);
-            setDataDir(payload.dataDir || '');
+            cachedUsageSnapshot = payload.snapshot || null;
+            cachedUsageDataDir = payload.dataDir || '';
+            setSnapshot(cachedUsageSnapshot);
+            setDataDir(cachedUsageDataDir);
             setLoading(false);
-            // A scan started elsewhere (another window, an earlier visit) is still running: join it
-            // (the Host shares one scan between callers) so this page gets its result and its
-            // refresh button comes back.
             if (payload.scanning) runScanRef.current?.();
-            // A snapshot older than STALE_MS (or none yet) is refreshed on open; scans are incremental.
-            else if (isStale(payload.snapshot)) runScanRef.current?.();
+            else if (isStale(payload.snapshot) && Date.now() - lastScanAttemptAt >= VISIBILITY_BACKOFF_MS) {
+              runScanRef.current?.();
+            }
           })
           .catch((requestError) => {
             if (!mountedRef.current) return;
@@ -1332,13 +1432,16 @@ export function createPanel(React, ctx) {
       const runScan = useCallback(() => {
         if (scanningRef.current) return;
         scanningRef.current = true;
+        lastScanAttemptAt = Date.now();
         setScanning(true);
         setError(null);
         requestJson(API.scan, { method: 'POST' })
           .then((payload) => {
             if (!mountedRef.current) return;
-            setSnapshot(payload.snapshot || null);
-            setDataDir(payload.dataDir || '');
+            cachedUsageSnapshot = payload.snapshot || null;
+            cachedUsageDataDir = payload.dataDir || '';
+            setSnapshot(cachedUsageSnapshot);
+            setDataDir(cachedUsageDataDir);
             setScanning(false);
           })
           .catch((scanError) => {
@@ -1383,8 +1486,6 @@ export function createPanel(React, ctx) {
       const totals = data.totals;
       const cacheHit = totals.input + totals.cacheRead > 0 ? totals.cacheRead / (totals.input + totals.cacheRead) : NaN;
       const hasData = (snapshot?.cells || []).length > 0;
-      const isShort = rootSize.height > 0 && rootSize.height < 520;
-      const isNarrow = rootSize.width > 0 && rootSize.width < 900;
 
       const staleNotice = error && snapshot ? error : null;
       const fatalError = error && !snapshot ? error : null;
@@ -1392,7 +1493,7 @@ export function createPanel(React, ctx) {
       return h(
         'div',
         { className: `au-root${isShort ? ' is-short' : ''}${isNarrow ? ' is-narrow' : ''}`, ref: rootRef },
-        h('style', null, sharedPanelCss('.au-root') + CSS),
+        h('style', null, getUsageCss()),
         h(
           'div',
           { className: 'au-panel' },

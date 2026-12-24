@@ -33,6 +33,7 @@
  * and `inputTokens` INCLUSIVE of both cache buckets (uncached = input - read - write).
  */
 
+import { open as openFile } from 'node:fs/promises';
 import { addUsage, mergeCells } from '../cells.js';
 
 /** @type {import('../scanner-types.js').ProviderMeta} */
@@ -142,15 +143,27 @@ async function extensionFolders(utils, globalStorage) {
  */
 async function readHistoryModel(utils, uiMessagesPath) {
   const historyPath = utils.joinPath(utils.dirnameOf(uiMessagesPath), 'api_conversation_history.json');
-  const stat = await utils.statSafe(historyPath);
-  if (!stat || !stat.isFile) return null;
-  let raw = await utils.readText(historyPath);
-  if (!raw) return null;
-  if (raw.length > 1_048_576) {
-    const tail = raw.slice(raw.length - 1_048_576);
-    const start = tail.indexOf('<environment_details>');
-    raw = start >= 0 ? tail.slice(start) : tail;
+  let handle = null;
+  let raw = null;
+  try {
+    handle = await openFile(historyPath, 'r');
+    const st = await handle.stat();
+    if (!st.isFile() || st.size === 0) return null;
+    // Read ONLY the last 1 MiB from disk by offset instead of loading a 100 MB file into RAM.
+    const len = Math.min(st.size, 1_048_576);
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await handle.read(buf, 0, len, st.size - len);
+    raw = buf.subarray(0, bytesRead).toString('utf8');
+    if (st.size > 1_048_576) {
+      const start = raw.indexOf('<environment_details>');
+      if (start >= 0) raw = raw.slice(start);
+    }
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
   }
+  if (!raw) return null;
   const matches = raw.match(/<model>\s*([^<\s][^<]*?)\s*<\/model>/g) || [];
   if (matches.length === 0) return null;
   const last = matches[matches.length - 1].replace(/<\/?model>/g, '').trim();
@@ -200,12 +213,12 @@ async function scanTaskFile(ctx, taskFile) {
   const { utils, cache } = ctx;
   const historyPath = utils.joinPath(taskFile.taskDir, 'api_conversation_history.json');
   const metadataPath = utils.joinPath(taskFile.taskDir, 'task_metadata.json');
-  const fingerprint = [
-    taskFile.path,
-    await statFingerprint(utils, taskFile.path),
-    await statFingerprint(utils, historyPath),
-    await statFingerprint(utils, metadataPath),
-  ].join('|');
+  const [uiFp, histFp, metaFp] = await Promise.all([
+    statFingerprint(utils, taskFile.path),
+    statFingerprint(utils, historyPath),
+    statFingerprint(utils, metadataPath),
+  ]);
+  const fingerprint = `${taskFile.path}|${uiFp}|${histFp}|${metaFp}`;
   const cached = cache.get(taskFile.path, fingerprint);
   if (cached) return cached;
 
@@ -214,8 +227,20 @@ async function scanTaskFile(ctx, taskFile) {
   const messages = utils.safeJsonParse(raw);
   if (!Array.isArray(messages)) return [];
 
-  const historyModel = await readHistoryModel(utils, taskFile.path);
-  const metadataModel = await readTaskMetadataModel(utils, taskFile.taskDir);
+  // Lazily probe api_conversation_history.json / task_metadata.json ONLY if a usage record lacks a modelId.
+  let fallbackLoaded = false;
+  let fallbackModel = null;
+  const getFallbackModel = async () => {
+    if (!fallbackLoaded) {
+      fallbackLoaded = true;
+      const [historyModel, metadataModel] = await Promise.all([
+        readHistoryModel(utils, taskFile.path),
+        readTaskMetadataModel(utils, taskFile.taskDir),
+      ]);
+      fallbackModel = historyModel || metadataModel || 'unknown';
+    }
+    return fallbackModel;
+  };
 
   /** @type {Map<string, import('../scanner-types.js').Cell>} */
   const byKey = new Map();
@@ -236,7 +261,7 @@ async function scanTaskFile(ctx, taskFile) {
     const dedupKey = `${taskFile.taskId}:${timestamp}`;
     if (seen.has(dedupKey)) continue;
     seen.add(dedupKey);
-    const model = payloadModel(payload) || historyModel || metadataModel || 'unknown';
+    const model = payloadModel(payload) || (await getFallbackModel());
     const cost = toCost(payload.cost);
     addUsage(byKey, {
       model, day: utils.localDay(timestamp), ts: timestamp, input: tokensIn, output: tokensOut,

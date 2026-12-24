@@ -140,6 +140,7 @@ const BATCH_SQL = `
       ) AS observed_at
     FROM message_nodes
     WHERE row_id > ? AND row_id <= ?
+      AND chat_message LIKE '%"metrics"%'
       AND json_extract(chat_message, '$.metadata.metrics') IS NOT NULL
   )
   GROUP BY message_id
@@ -286,45 +287,54 @@ function cellsFromState(utils, state) {
  * @param {AbortSignal} signal
  * @returns {Promise<{cells: any[], files: number, bytes: number}>}
  */
-async function scanTranscripts(utils, directory, signal) {
+async function scanTranscripts(utils, cache, directory, signal) {
   const files = await utils.listFilesRecursive(directory, { exts: ['.json'], signal, maxDepth: 2 });
-  /** @type {Map<string, any>} */
-  const byKey = new Map();
+  /** @type {any[]} */
+  const allCells = [];
   let bytes = 0;
   let parsed = 0;
   for (const file of files) {
     bytes += file.size;
-    const raw = await utils.readText(file.path);
-    if (!raw) continue;
-    const document = utils.safeJsonParse(raw);
-    if (!document || typeof document !== 'object') continue;
-    const metrics = document.final_metrics;
-    if (!metrics || typeof metrics !== 'object') continue;
-    const model =
-      typeof document.agent?.model_name === 'string' && document.agent.model_name !== ''
-        ? document.agent.model_name
-        : 'unknown';
-    const steps = Array.isArray(document.steps) ? document.steps : [];
-    const first = steps.find((step) => step && typeof step.timestamp === 'string');
-    let ts = first ? Date.parse(first.timestamp) : 0;
-    if (!Number.isFinite(ts) || ts <= 0) {
-      const stat = await utils.statSafe(file.path);
-      ts = stat ? stat.mtimeMs : Date.now();
+    const fp = `${file.size}:${Math.round(file.mtimeMs)}`;
+    let fileCells = cache.get(file.path, fp);
+    if (!fileCells) {
+      /** @type {Map<string, any>} */
+      const byKey = new Map();
+      const raw = await utils.readText(file.path);
+      const document = raw ? utils.safeJsonParse(raw) : null;
+      const metrics = document && typeof document === 'object' && document.final_metrics && typeof document.final_metrics === 'object'
+        ? document.final_metrics
+        : null;
+      if (metrics) {
+        const model =
+          typeof document.agent?.model_name === 'string' && document.agent.model_name !== ''
+            ? document.agent.model_name
+            : 'unknown';
+        const steps = Array.isArray(document.steps) ? document.steps : [];
+        const first = steps.find((step) => step && typeof step.timestamp === 'string');
+        let ts = first ? Date.parse(first.timestamp) : 0;
+        if (!Number.isFinite(ts) || ts <= 0) ts = file.mtimeMs || Date.now();
+        const totalPrompt = num(metrics.total_prompt_tokens);
+        const cached = num(metrics.total_cached_tokens);
+        addUsage(byKey, {
+          model,
+          day: utils.localDay(ts),
+          ts,
+          input: Math.max(0, totalPrompt - cached),
+          output: num(metrics.total_completion_tokens),
+          cacheRead: cached,
+          messages: num(metrics.total_steps) || 1,
+        });
+      }
+      fileCells = finalizeCells([...byKey.values()]);
+      cache.set(file.path, fp, fileCells);
     }
-    const totalPrompt = num(metrics.total_prompt_tokens);
-    const cached = num(metrics.total_cached_tokens);
-    addUsage(byKey, {
-      model,
-      day: utils.localDay(ts),
-      ts,
-      input: Math.max(0, totalPrompt - cached),
-      output: num(metrics.total_completion_tokens),
-      cacheRead: cached,
-      messages: num(metrics.total_steps) || 1,
-    });
-    parsed += 1;
+    if (fileCells.length > 0) {
+      allCells.push(...fileCells);
+      parsed += 1;
+    }
   }
-  return { cells: finalizeCells([...byKey.values()]), files: parsed, bytes };
+  return { cells: mergeCells(allCells), files: parsed, bytes };
 }
 
 /** @param {unknown} value */
@@ -397,7 +407,7 @@ export async function scan(ctx) {
       const stat = await utils.statSafe(transcripts);
       if (stat === null || !stat.isDirectory) continue;
       foundCli = true;
-      const parsed = await scanTranscripts(utils, transcripts, ctx.signal);
+      const parsed = await scanTranscripts(utils, cache, transcripts, ctx.signal);
       allCells.push(...parsed.cells);
       sources.push({
         label: 'Devin CLI transcripts',

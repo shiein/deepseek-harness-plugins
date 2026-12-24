@@ -16,14 +16,23 @@ import { fail, statIfExists } from './shared.js'
 const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
 const ID_PATTERN = /^\d{13}-[0-9a-f]{8}$/
 
-/** rename, or copy + remove across volumes (a workspace on another disk than the DSH home). */
+const WIN_RETRY_CODES = new Set(['EPERM', 'EBUSY', 'EACCES'])
+
+/** rename (with Windows lock retry), or copy + remove across volumes. */
 async function move(from, to) {
-  try {
-    await rename(from, to)
-  } catch (error) {
-    if (error?.code !== 'EXDEV') throw error
-    await cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false })
-    await rm(from, { recursive: true, force: true })
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      if (error?.code === 'EXDEV') {
+        await cp(from, to, { recursive: true, verbatimSymlinks: true, errorOnExist: true, force: false })
+        await rm(from, { recursive: true, force: true })
+        return
+      }
+      if (!WIN_RETRY_CODES.has(error?.code) || attempt === 4) throw error
+      await new Promise((r) => setTimeout(r, 20 * (1 << attempt)))
+    }
   }
 }
 
@@ -38,10 +47,9 @@ export function createTrash({ dshHome, now = () => Date.now() }) {
       return
     }
     const cutoff = now() - RETENTION_MS
-    for (const name of names) {
-      if (ID_PATTERN.test(name) && Number(name.slice(0, 13)) < cutoff) {
-        await rm(join(root, name), { recursive: true, force: true }).catch(() => {})
-      }
+    const expired = names.filter((name) => ID_PATTERN.test(name) && Number(name.slice(0, 13)) < cutoff)
+    if (expired.length > 0) {
+      await Promise.all(expired.map((name) => rm(join(root, name), { recursive: true, force: true }).catch(() => {})))
     }
   }
 

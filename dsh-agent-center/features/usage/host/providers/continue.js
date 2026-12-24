@@ -146,16 +146,30 @@ export async function scan(ctx) {
     const fileStat = await utils.statSafe(filePath);
     if (fileStat === null) continue;
     bytes += fileStat.size;
-    const fingerprint = `${fileStat.size}:${Math.round(fileStat.mtimeMs)}:${indexFp}`;
-    let fileCells = cache.get(filePath, fingerprint);
+    const fileFp = `${fileStat.size}:${Math.round(fileStat.mtimeMs)}`;
+    // Reuse cached cells when the file AND its own sessions.json dateCreated are unchanged
+    // (avoids 100% cache avalanche across all old chats when a single new chat updates sessions.json).
+    const prev = cache.peek?.(filePath);
+    let fileCells;
+    if (prev && prev.fp === fileFp && prev.state && typeof prev.state === 'object') {
+      const sid = String(prev.state.sessionId || '');
+      const liveDate = metaById.get(sid)?.dateCreated ?? null;
+      if (liveDate === (prev.state.dateCreated ?? null)) {
+        fileCells = prev.cells;
+      }
+    }
     if (!fileCells) {
       const raw = await utils.readText(filePath);
       const session = utils.safeJsonParse(raw || '');
       /** @type {Map<string, import('../scanner-types.js').Cell>} */
       const byKey = new Map();
+      let sessionId = '';
+      let dateCreated = null;
       if (session && typeof session === 'object') {
-        const meta = metaById.get(String(session.sessionId || '')) || {};
-        const ts = toTs(meta.dateCreated) || fileStat.mtimeMs;
+        sessionId = String(session.sessionId || '');
+        const meta = metaById.get(sessionId) || {};
+        dateCreated = meta.dateCreated ?? null;
+        const ts = toTs(dateCreated) || fileStat.mtimeMs;
         const model = (typeof session.chatModelTitle === 'string' && session.chatModelTitle) || 'unknown';
         const history = Array.isArray(session.history) ? session.history : [];
         const assistantMessages = history.filter((item) => item && item.message && item.message.role === 'assistant').length;
@@ -169,7 +183,7 @@ export async function scan(ctx) {
         }
       }
       fileCells = finalizeCells([...byKey.values()]);
-      cache.set(filePath, fingerprint, fileCells);
+      cache.set(filePath, fileFp, fileCells, { sessionId, dateCreated });
     }
     if (fileCells.length > 0) {
       contributed += 1;

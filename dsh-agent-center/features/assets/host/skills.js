@@ -24,8 +24,10 @@ import {
   fail,
   isInside,
   listDirSafe,
+  lstatIfExists,
   matchLineEndings,
   parseSkillFile,
+  readFrontmatterIfExists,
   readTextIfExists,
   renderSkillFile,
   resolveHomes,
@@ -135,85 +137,139 @@ export function createSkills(options = {}) {
     )
   }
 
-  /**
-   * Scan every filesystem root (writable and read-only). Never throws for
-   * unreadable/corrupt entries; each problem is recorded in `warnings` and the
-   * remaining skills still list.
-   */
-  async function scanFilesystem(workspace, warnings) {
-    const entries = []
-    for (const definition of rootDefinitions(workspace)) {
-      const rootReal = await realPathOrFallback(definition.path)
-      let children
-      try {
-        children = await listDirSafe(definition.path)
-      } catch (error) {
-        warnings.push(`cannot list ${displayPath(definition.path)}: ${errorMessage(error)}`)
-        continue
-      }
-      for (const child of children) {
-        const info = await statIfExists(child.path)
-        if (info === undefined || !info.isDirectory()) continue
-        const directoryReal = await realPathOrFallback(child.path)
-        // A user-scope link (e.g. ~/.agents/skills/x -> ~/src/x) is the user's own set-up: list it
-        // read-only, its SKILL.md fenced to the link's target. A workspace-scope link arrives with a
-        // cloned repository and may point anywhere, so it stays skipped.
-        const linked = !isInside(rootReal, directoryReal) && definition.scope === 'user'
-        if (!isInside(rootReal, directoryReal) && !linked) {
-          warnings.push(
-            `skipped ${displayPath(child.path)}: resolves outside ${displayPath(definition.path)}`,
-          )
-          continue
-        }
-        const fenceReal = linked ? directoryReal : rootReal
-        const skillFile = join(child.path, 'SKILL.md')
-        /** @type {Record<string, unknown>} */
-        const entry = {
-          name: child.name,
-          description: '',
-          whenToUse: null,
-          scope: definition.scope,
-          source: definition.source,
-          provider: 'filesystem',
-          path: skillFile,
-          dir: child.path,
-          root: definition.path,
-          editable: definition.readonly !== true && !linked,
-          ...(linked ? { linkTarget: directoryReal } : {}),
-        }
-        const skillFileReal = await realPathOrFallback(skillFile)
-        if (!isInside(fenceReal, skillFileReal)) {
-          warnings.push(
-            `skipped ${displayPath(skillFile)}: resolves outside ${displayPath(definition.path)}`,
-          )
-          entries.push(entry)
-          continue
-        }
-        let raw
-        try {
-          raw = await readTextIfExists(skillFile)
-        } catch (error) {
-          warnings.push(`cannot read ${displayPath(skillFile)}: ${errorMessage(error)}`)
-          entries.push(entry)
-          continue
-        }
-        if (raw === undefined) {
-          warnings.push(`${displayPath(skillFile)} is missing`)
-          entries.push(entry)
-          continue
-        }
-        const parsed = parseSkillFile(raw)
-        if (typeof parsed.data.description === 'string') entry.description = parsed.data.description
-        if (typeof parsed.data.whenToUse === 'string' && parsed.data.whenToUse.trim() !== '') {
-          entry.whenToUse = parsed.data.whenToUse.trim()
-        }
-        if (String(entry.description).trim() === '') {
-          warnings.push(`${displayPath(skillFile)} has no description`)
-        }
-        entries.push(entry)
+  /** Read one candidate skill directory inside `definition`, skipping realpath when non-symlink. */
+  async function inspectSkillChild(definition, rootReal, child, warnings) {
+    let directoryReal
+    if (child.isDirectory) {
+      directoryReal = join(rootReal, child.name)
+    } else if (child.isSymbolicLink) {
+      const info = await statIfExists(child.path)
+      if (info === undefined || !info.isDirectory()) return null
+      directoryReal = await realPathOrFallback(child.path)
+    } else {
+      return null
+    }
+    // A user-scope link (e.g. ~/.agents/skills/x -> ~/src/x) is the user's own set-up: list it
+    // read-only, its SKILL.md fenced to the link's target. A workspace-scope link arrives with a
+    // cloned repository and may point anywhere, so it stays skipped.
+    const linked = !isInside(rootReal, directoryReal) && definition.scope === 'user'
+    if (!isInside(rootReal, directoryReal) && !linked) {
+      warnings.push(
+        `skipped ${displayPath(child.path)}: resolves outside ${displayPath(definition.path)}`,
+      )
+      return null
+    }
+    const fenceReal = linked ? directoryReal : rootReal
+    const skillFile = join(child.path, 'SKILL.md')
+    /** @type {Record<string, unknown>} */
+    const entry = {
+      name: child.name,
+      description: '',
+      whenToUse: null,
+      scope: definition.scope,
+      source: definition.source,
+      provider: 'filesystem',
+      path: skillFile,
+      dir: child.path,
+      root: definition.path,
+      editable: definition.readonly !== true && !linked,
+      ...(linked ? { linkTarget: directoryReal } : {}),
+    }
+    const skillLstat = await lstatIfExists(skillFile)
+    if (skillLstat !== undefined && skillLstat.isSymbolicLink()) {
+      const skillFileReal = await realPathOrFallback(skillFile)
+      if (!isInside(fenceReal, skillFileReal)) {
+        warnings.push(
+          `skipped ${displayPath(skillFile)}: resolves outside ${displayPath(definition.path)}`,
+        )
+        return entry
       }
     }
+    let raw
+    try {
+      raw = skillLstat === undefined ? undefined : await readFrontmatterIfExists(skillFile)
+    } catch (error) {
+      warnings.push(`cannot read ${displayPath(skillFile)}: ${errorMessage(error)}`)
+      return entry
+    }
+    if (raw === undefined) {
+      warnings.push(`${displayPath(skillFile)} is missing`)
+      return entry
+    }
+    const parsed = parseSkillFile(raw)
+    if (typeof parsed.data.description === 'string') entry.description = parsed.data.description
+    if (typeof parsed.data.whenToUse === 'string' && parsed.data.whenToUse.trim() !== '') {
+      entry.whenToUse = parsed.data.whenToUse.trim()
+    }
+    if (String(entry.description).trim() === '') {
+      warnings.push(`${displayPath(skillFile)} has no description`)
+    }
+    return entry
+  }
+
+  /**
+   * Scan every filesystem root (writable and read-only) in parallel while preserving exact
+   * precedence order. Never throws for unreadable/corrupt entries.
+   */
+  async function scanFilesystem(workspace, warnings) {
+    const defs = rootDefinitions(workspace)
+    const perRoot = await Promise.all(
+      defs.map(async (definition) => {
+        const rootWarnings = []
+        const rootReal = await realPathOrFallback(definition.path)
+        let children
+        try {
+          children = await listDirSafe(definition.path)
+        } catch (error) {
+          rootWarnings.push(`cannot list ${displayPath(definition.path)}: ${errorMessage(error)}`)
+          return { entries: [], warnings: rootWarnings }
+        }
+        const results = new Array(children.length)
+        let next = 0
+        const limit = Math.min(16, children.length)
+        await Promise.all(
+          Array.from({ length: limit }, async () => {
+            while (next < children.length) {
+              const idx = next++
+              results[idx] = await inspectSkillChild(definition, rootReal, children[idx], rootWarnings)
+            }
+          }),
+        )
+        return { entries: results.filter(Boolean), warnings: rootWarnings }
+      }),
+    )
+    const entries = []
+    for (const part of perRoot) {
+      warnings.push(...part.warnings)
+      entries.push(...part.entries)
+    }
     return entries
+  }
+
+  /** Targeted 7-root lookup for a single skill name (avoids scanning every skill on disk). */
+  async function scanFilesystemByName(workspace, name) {
+    if (typeof name !== 'string' || name === '' || name.startsWith('.') || name.includes('/') || name.includes('\\')) {
+      return []
+    }
+    const defs = rootDefinitions(workspace)
+    const hits = await Promise.all(
+      defs.map(async (definition) => {
+        const dirPath = join(definition.path, name)
+        if (!isInside(definition.path, dirPath)) return null
+        const lst = await lstatIfExists(dirPath)
+        if (lst === undefined) return null
+        const rootReal = await realPathOrFallback(definition.path)
+        const child = {
+          name,
+          path: dirPath,
+          isDirectory: lst.isDirectory(),
+          isFile: lst.isFile(),
+          isSymbolicLink: lst.isSymbolicLink(),
+        }
+        return inspectSkillChild(definition, rootReal, child, [])
+      }),
+    )
+    return hits.filter(Boolean)
   }
 
   /** Read read-only provider entries from the live skills service. */
@@ -272,12 +328,15 @@ export function createSkills(options = {}) {
     return entries
   }
 
-  /** Collect filesystem + service entries and warnings for one workspace. */
+  /** Collect filesystem + service entries and warnings for one workspace in parallel. */
   async function collect(workspace) {
-    const warnings = []
-    const filesystem = await scanFilesystem(workspace, warnings)
-    const service = await scanService(workspace, warnings)
-    return { filesystem, service, warnings }
+    const fsWarnings = []
+    const svcWarnings = []
+    const [filesystem, service] = await Promise.all([
+      scanFilesystem(workspace, fsWarnings),
+      scanService(workspace, svcWarnings),
+    ])
+    return { filesystem, service, warnings: [...fsWarnings, ...svcWarnings] }
   }
 
   return {
@@ -296,7 +355,7 @@ export function createSkills(options = {}) {
       return { skills, counts, warnings }
     },
 
-    /** Read one skill including its markdown body and raw SKILL.md. */
+    /** Read one skill including its markdown body and raw SKILL.md (direct 7-root probe). */
     async read(input = {}) {
       const scope = assertScope(input.scope)
       // Reads never build a path from the name (the scan supplies it), so a
@@ -305,10 +364,14 @@ export function createSkills(options = {}) {
       const name = input.name
       if (typeof name !== 'string' || name === '') fail('bad_request', 'name is required', 400)
       const workspace = resolveWorkspace(input.workspace)
-      const { filesystem, service } = await collect(workspace)
-      const merged = mergeEntries(filesystem, service)
+      const [filesystem, service] = await Promise.all([
+        scanFilesystemByName(workspace, name),
+        scanService(workspace, []),
+      ])
+      const matchingService = service.filter((entry) => entry.name === name)
+      const merged = mergeEntries(filesystem, matchingService)
       const winner = merged.get(name)
-      const all = [...filesystem, ...service]
+      const all = [...filesystem, ...matchingService]
       const target =
         winner !== undefined && winner.entry.scope === scope
           ? winner
@@ -584,9 +647,12 @@ export function createSkills(options = {}) {
     }
   }
 
-  /** Other copies of `name` that this entry shadows (or is shadowed by). */
+  /** Other copies of `name` that this entry shadows (or is shadowed by) via targeted lookup. */
   async function shadowedFor(workspace, name, directory) {
-    const { filesystem, service } = await collect(workspace)
+    const [filesystem, service] = await Promise.all([
+      scanFilesystemByName(workspace, name),
+      scanService(workspace, []),
+    ])
     const shadowed = []
     for (const entry of [...filesystem, ...service]) {
       if (entry.name !== name) continue

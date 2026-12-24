@@ -72,6 +72,22 @@ export function apply(ctx, config = {}) {
   let activeWorker = null;
 
   const logger = typeof ctx.logger?.info === 'function' ? ctx.logger : null;
+  const dataDirJson = JSON.stringify(dataDir);
+  let cachedSnapRef = null;
+  let cachedSnapJson = 'null';
+
+  function writeSnapshotResponse(res, current, isScanning) {
+    if (current !== cachedSnapRef) {
+      cachedSnapRef = current;
+      cachedSnapJson = current ? JSON.stringify(current) : 'null';
+    }
+    try {
+      res.writeHead(200, JSON_HEADERS);
+      res.end(`{"ok":true,"scanning":${isScanning},"dataDir":${dataDirJson},"snapshot":${cachedSnapJson}}`);
+    } catch {
+      // Socket may already be gone.
+    }
+  }
 
   /** Load the last persisted snapshot once (never scans). */
   async function getSnapshot() {
@@ -110,7 +126,7 @@ export function apply(ctx, config = {}) {
         }
         try {
           const current = await getSnapshot();
-          writeJson(response, 200, { ok: true, scanning: scanning !== null, dataDir, snapshot: current });
+          writeSnapshotResponse(response, current, scanning !== null);
         } catch (error) {
           writeJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }
@@ -132,7 +148,7 @@ export function apply(ctx, config = {}) {
           const started = Date.now();
           const { snapshot: next } = await ensureScan();
           logger?.info?.(`[agent-usage] scan finished in ${Date.now() - started}ms: ${next.cells.length} cells, ${next.agents.length} agents`);
-          writeJson(response, 200, { ok: true, scanning: false, dataDir, snapshot: next });
+          writeSnapshotResponse(response, next, false);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           logger?.warn?.(`[agent-usage] scan failed: ${message}`);

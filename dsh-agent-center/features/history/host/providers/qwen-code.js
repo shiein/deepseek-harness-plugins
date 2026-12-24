@@ -324,13 +324,10 @@ async function readProjectsFile(utils, projectsFile) {
  * @param {string[]} knownPaths
  * @returns {Promise<string>}
  */
-async function resolveProjectPath(utils, projectDir, slotToPath, knownPaths) {
+async function resolveProjectPath(utils, projectDir, slotToPath, hashToPath) {
   const name = utils.basenameOf(projectDir);
-  const direct = slotToPath.get(name);
+  const direct = slotToPath.get(name) || hashToPath.get(name);
   if (typeof direct === 'string' && direct !== '') return direct;
-  for (const path of knownPaths) {
-    if (sha256Hex(path) === name) return path;
-  }
   const marker = await readText(join(projectDir, '.project_root'));
   const text = typeof marker === 'string' ? marker.trim() : '';
   if (text !== '' && (text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text))) return text;
@@ -342,11 +339,11 @@ async function resolveProjectPath(utils, projectDir, slotToPath, knownPaths) {
  * @param {import('../types.js').ScanContext} ctx
  * @param {string} root
  * @param {Map<string, string>} slotToPath
- * @param {string[]} knownPaths
+ * @param {Map<string, string>} hashToPath
  * @param {string} mapFingerprint projects.json stat, so a re-mapping invalidates cached rows
  * @returns {Promise<{sessions: any[], files: number, bytes: number}>}
  */
-async function scanChatsTree(ctx, root, slotToPath, knownPaths, mapFingerprint) {
+async function scanChatsTree(ctx, root, slotToPath, hashToPath, mapFingerprint) {
   const { utils } = ctx;
   /** @type {any[]} */
   const sessions = [];
@@ -354,6 +351,7 @@ async function scanChatsTree(ctx, root, slotToPath, knownPaths, mapFingerprint) 
   let bytes = 0;
   const listed = await utils.listFilesRecursive(root, {
     exts: ['.json', '.jsonl'],
+    nameFilter: (_name, full) => full.replace(/\\/g, '/').includes('/chats/'),
     maxDepth: 6,
     maxFiles: 20000,
     signal: ctx.signal,
@@ -370,7 +368,7 @@ async function scanChatsTree(ctx, root, slotToPath, knownPaths, mapFingerprint) 
     const projectDir = normalized.slice(0, chatsIndex);
     let projectPath = projectPathCache.get(projectDir);
     if (projectPath === undefined) {
-      projectPath = await resolveProjectPath(utils, projectDir, slotToPath, knownPaths);
+      projectPath = await resolveProjectPath(utils, projectDir, slotToPath, hashToPath);
       projectPathCache.set(projectDir, projectPath);
     }
     files += 1;
@@ -413,14 +411,17 @@ export async function scan(ctx) {
   const projectsDir = override !== '' ? override.replace(/^~(?=$|[\\/])/, env.home) : join(home, 'projects');
   const legacyTmpDir = join(home, 'tmp');
   const projectsFile = join(home, 'projects.json');
-  const projectsRaw = await readText(projectsFile);
-  const projectsFileStat = await utils.statSafe(projectsFile);
+  const [projectsFileStat, { slotToPath, paths }] = await Promise.all([
+    utils.statSafe(projectsFile),
+    readProjectsFile(utils, projectsFile),
+  ]);
   const mapFingerprint = projectsFileStat ? `${projectsFileStat.size}:${Math.round(projectsFileStat.mtimeMs)}` : '-';
-  const { slotToPath, paths } = await readProjectsFile(utils, projectsFile);
+  const hashToPath = new Map();
+  for (const p of paths) hashToPath.set(sha256Hex(p), p);
 
   const projectsStat = await utils.statSafe(projectsDir);
   if (projectsStat && projectsStat.isDirectory) {
-    const result = await scanChatsTree(ctx, projectsDir, slotToPath, paths, mapFingerprint);
+    const result = await scanChatsTree(ctx, projectsDir, slotToPath, hashToPath, mapFingerprint);
     sessions.push(...result.sessions);
     sources.push({
       label: 'Qwen Code chats',
@@ -443,7 +444,7 @@ export async function scan(ctx) {
 
   const legacyStat = await utils.statSafe(legacyTmpDir);
   if (legacyStat && legacyStat.isDirectory) {
-    const result = await scanChatsTree(ctx, legacyTmpDir, slotToPath, paths, mapFingerprint);
+    const result = await scanChatsTree(ctx, legacyTmpDir, slotToPath, hashToPath, mapFingerprint);
     sessions.push(...result.sessions);
     sources.push({
       label: 'Qwen Code legacy sessions',
@@ -455,7 +456,7 @@ export async function scan(ctx) {
     });
   }
 
-  if (projectsRaw !== null) {
+  if (projectsFileStat && projectsFileStat.isFile) {
     sources.push({
       label: 'Qwen Code project map',
       path: projectsFile,

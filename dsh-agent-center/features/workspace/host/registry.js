@@ -153,6 +153,9 @@ export class TerminalRegistry {
     const previous = this.#subscribers.get(clientId);
     if (previous) this.#removeSubscriber(previous, true);
 
+    // Disable Nagle's algorithm so small PTY echo SSE frames flush immediately
+    // without 40-200ms TCP Delayed-ACK stalls (especially noticeable on Windows).
+    request.socket?.setNoDelay?.(true);
     response.writeHead(200, {
       'content-type': 'text/event-stream; charset=utf-8',
       'cache-control': 'no-cache, no-transform',

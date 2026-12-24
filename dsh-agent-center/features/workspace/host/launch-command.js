@@ -20,7 +20,7 @@ export function terminalCommand(plan, cwd, platform = process.platform) {
     const line = cwd.startsWith('\\\\') ? `pushd ${cmdQuote(cwd)} && ${command}` : command;
     return {
       argv: [process.env.ComSpec || 'cmd.exe', '/d', '/v:off', '/s', '/c', '%AGENT_HISTORY_RESUME%'],
-      env: { AGENT_HISTORY_RESUME: line },
+      env: { AGENT_HISTORY_RESUME: line, COLORTERM: 'truecolor' },
     };
   }
   const resolved = resolveExecutable(plan.command);

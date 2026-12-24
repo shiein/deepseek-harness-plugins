@@ -13,6 +13,44 @@ import { writeTextAtomic } from './fs-extra.js';
 
 const CACHE_FORMAT = 1;
 const MAX_FILES_PER_PROVIDER = 50000;
+const MAX_WARM_CACHES = 4;
+
+/**
+ * Process-local warm cache keyed by filePath so repeat scans in a warm worker skip
+ * re-reading and JSON.parse'ing multi-megabyte scan-cache.json when disk size+mtime match.
+ * @type {Map<string, {size: number, mtimeMs: number, rowsKey: string, versionsKey: string, providers: Map<string, {cacheVersion: number, files: Map<string, any>}>}>}
+ */
+const warmCaches = new Map();
+
+function cloneProvidersMap(source) {
+  const copy = new Map();
+  for (const [id, prov] of source) {
+    copy.set(id, { cacheVersion: prov.cacheVersion, files: new Map(prov.files) });
+  }
+  return copy;
+}
+
+function versionsSignature(versions) {
+  const keys = Object.keys(versions).sort();
+  let out = '';
+  for (const k of keys) out += `${k}=${versions[k]};`;
+  return out;
+}
+
+function rememberWarmCache(filePath, size, mtimeMs, rowsKey, versionsKey, providers) {
+  if (warmCaches.has(filePath)) warmCaches.delete(filePath);
+  warmCaches.set(filePath, {
+    size,
+    mtimeMs: Math.round(mtimeMs),
+    rowsKey,
+    versionsKey,
+    providers: cloneProvidersMap(providers),
+  });
+  while (warmCaches.size > MAX_WARM_CACHES) {
+    const oldest = warmCaches.keys().next();
+    if (!oldest.done) warmCaches.delete(oldest.value);
+  }
+}
 
 export class FingerprintCache {
   /**
@@ -29,6 +67,9 @@ export class FingerprintCache {
     /** @type {Map<string, Set<string>>} */
     this.touched = new Map();
     this.loaded = false;
+    this.dirty = false;
+    this.persisted = false;
+    this._versionsKey = versionsSignature(this.providerVersions);
   }
 
   /** One entry in its stored shape; `state` is omitted when there is none. */
@@ -36,10 +77,30 @@ export class FingerprintCache {
     return state === undefined ? { fp, [this.rowsKey]: rows } : { fp, [this.rowsKey]: rows, state };
   }
 
-  /** Read the cache file from disk (best effort). */
+  /** Read the cache file from disk (best effort), reusing parsed warm state when file size+mtime match. */
   async load() {
     if (this.loaded) return;
     this.loaded = true;
+    let st = null;
+    try {
+      st = await fs.stat(this.filePath);
+    } catch {
+      warmCaches.delete(this.filePath);
+      return;
+    }
+    const warm = warmCaches.get(this.filePath);
+    if (
+      warm
+      && warm.size === st.size
+      && warm.mtimeMs === Math.round(st.mtimeMs)
+      && warm.rowsKey === this.rowsKey
+      && warm.versionsKey === this._versionsKey
+    ) {
+      this.providers = cloneProvidersMap(warm.providers);
+      this.persisted = true;
+      this.dirty = false;
+      return;
+    }
     let raw = null;
     try {
       raw = await fs.readFile(this.filePath, 'utf8');
@@ -65,6 +126,9 @@ export class FingerprintCache {
       }
       this.providers.set(id, { cacheVersion: wanted, files });
     }
+    this.persisted = true;
+    this.dirty = false;
+    rememberWarmCache(this.filePath, st.size, st.mtimeMs, this.rowsKey, this._versionsKey, this.providers);
   }
 
   /**
@@ -143,6 +207,10 @@ export class FingerprintCache {
       const oldest = provider.files.keys().next();
       if (!oldest.done) provider.files.delete(oldest.value);
     }
+    const prev = provider.files.get(filePath);
+    if (!prev || prev.fp !== fingerprint || prev[this.rowsKey] !== rows || prev.state !== state) {
+      this.dirty = true;
+    }
     provider.files.set(filePath, this.entry(fingerprint, rows, state));
     this.touch(providerId, filePath);
   }
@@ -175,30 +243,45 @@ export class FingerprintCache {
       if (failed.has(id)) continue;
       if (!active.has(id)) {
         this.providers.delete(id);
+        this.dirty = true;
         continue;
       }
       const touched = this.touched.get(id) || new Set();
       const provider = this.providers.get(id);
       for (const file of [...provider.files.keys()]) {
-        if (!touched.has(file)) provider.files.delete(file);
+        if (!touched.has(file)) {
+          provider.files.delete(file);
+          this.dirty = true;
+        }
       }
     }
     this.touched.clear();
   }
 
-  /** Persist the cache as JSON (atomic replace, best effort). */
+  /** Persist the cache as JSON (atomic replace, best effort). Skips rewrite when nothing changed. */
   async save() {
+    if (!this.dirty && this.persisted) return;
     const payload = { format: CACHE_FORMAT, savedAt: Date.now(), providers: {} };
     for (const [id, provider] of this.providers) {
       payload.providers[id] = { cacheVersion: provider.cacheVersion, files: Object.fromEntries(provider.files) };
     }
     // A read-only data directory must not fail a scan.
-    await writeTextAtomic(this.filePath, JSON.stringify(payload));
+    const ok = await writeTextAtomic(this.filePath, JSON.stringify(payload));
+    if (ok) {
+      this.dirty = false;
+      this.persisted = true;
+      try {
+        const st = await fs.stat(this.filePath);
+        rememberWarmCache(this.filePath, st.size, st.mtimeMs, this.rowsKey, this._versionsKey, this.providers);
+      } catch {
+        // ignore stat errors
+      }
+    }
   }
 
   /** @param {string} providerId */
   clearProvider(providerId) {
-    this.providers.delete(providerId);
+    if (this.providers.delete(providerId)) this.dirty = true;
     this.touched.delete(providerId);
   }
 

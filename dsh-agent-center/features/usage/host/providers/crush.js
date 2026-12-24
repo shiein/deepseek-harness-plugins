@@ -143,6 +143,25 @@ export async function scan(ctx) {
                 'message_count',
               ].filter((name) => columns.has(name));
               const rows = utils.querySqlite(db, `SELECT ${wanted.map((name) => `"${name}"`).join(', ')} FROM sessions`);
+              // Batch-load top model per session in one query instead of N+1 queries inside the loop.
+              const modelBySession = new Map();
+              try {
+                const counts = utils.querySqlite(
+                  db,
+                  "SELECT session_id, model, COUNT(*) AS cnt FROM messages WHERE model IS NOT NULL AND model <> '' GROUP BY session_id, model",
+                );
+                const bestCnt = new Map();
+                for (const m of counts) {
+                  const sid = String(m.session_id ?? '');
+                  const cnt = Number(m.cnt) || 0;
+                  if (sid && typeof m.model === 'string' && cnt > (bestCnt.get(sid) || 0)) {
+                    bestCnt.set(sid, cnt);
+                    modelBySession.set(sid, m.model);
+                  }
+                }
+              } catch {
+                // messages table may be missing; keep 'unknown'
+              }
               for (const row of rows) {
                 if (columns.has('parent_session_id') && row.parent_session_id !== null && row.parent_session_id !== undefined && row.parent_session_id !== '') {
                   // Child/sub-agent sessions inherit cost into the parent.
@@ -151,17 +170,7 @@ export async function scan(ctx) {
                 const input = num(row.prompt_tokens);
                 const output = num(row.completion_tokens);
                 if (input + output === 0) continue;
-                let model = 'unknown';
-                try {
-                  const modelRows = utils.querySqlite(
-                    db,
-                    "SELECT model FROM messages WHERE session_id = ? AND model IS NOT NULL AND model <> '' GROUP BY model ORDER BY COUNT(*) DESC LIMIT 1",
-                    [row.id],
-                  );
-                  if (modelRows.length > 0 && typeof modelRows[0].model === 'string') model = modelRows[0].model;
-                } catch {
-                  // messages table may be missing; keep 'unknown'
-                }
+                const model = modelBySession.get(String(row.id ?? '')) || 'unknown';
                 const ts = toTs(row.updated_at) || toTs(row.created_at) || dbStat.mtimeMs;
                 addUsage(byKey, {
                   model,
@@ -250,18 +259,30 @@ export async function scan(ctx) {
             if (columns.has('prompt_tokens') || columns.has('completion_tokens')) {
               const wanted = ['id', 'prompt_tokens', 'completion_tokens', 'cost', 'created_at', 'updated_at', 'parent_session_id', 'message_count'].filter((name) => columns.has(name));
               const rows = utils.querySqlite(db, `SELECT ${wanted.map((name) => `"${name}"`).join(', ')} FROM sessions`);
+              const modelBySession = new Map();
+              try {
+                const counts = utils.querySqlite(
+                  db,
+                  "SELECT session_id, model, COUNT(*) AS cnt FROM messages WHERE model IS NOT NULL AND model <> '' GROUP BY session_id, model",
+                );
+                const bestCnt = new Map();
+                for (const m of counts) {
+                  const sid = String(m.session_id ?? '');
+                  const cnt = Number(m.cnt) || 0;
+                  if (sid && typeof m.model === 'string' && cnt > (bestCnt.get(sid) || 0)) {
+                    bestCnt.set(sid, cnt);
+                    modelBySession.set(sid, m.model);
+                  }
+                }
+              } catch {
+                // ignore
+              }
               for (const row of rows) {
                 if (columns.has('parent_session_id') && row.parent_session_id !== null && row.parent_session_id !== undefined && row.parent_session_id !== '') continue;
                 const input = num(row.prompt_tokens);
                 const output = num(row.completion_tokens);
                 if (input + output === 0) continue;
-                let model = 'unknown';
-                try {
-                  const modelRows = utils.querySqlite(db, "SELECT model FROM messages WHERE session_id = ? AND model IS NOT NULL AND model <> '' GROUP BY model ORDER BY COUNT(*) DESC LIMIT 1", [row.id]);
-                  if (modelRows.length > 0 && typeof modelRows[0].model === 'string') model = modelRows[0].model;
-                } catch {
-                  // ignore
-                }
+                const model = modelBySession.get(String(row.id ?? '')) || 'unknown';
                 const ts = toTs(row.updated_at) || toTs(row.created_at) || dbStat.mtimeMs;
                 addUsage(byKey, { model, day: utils.localDay(ts), ts, input, output, cacheRead: 0, cacheWrite: 0, costUsd: positive(row.cost) || undefined, messages: num(row.message_count) || 1 });
               }

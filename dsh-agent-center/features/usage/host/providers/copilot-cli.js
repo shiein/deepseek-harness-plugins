@@ -82,8 +82,14 @@ export async function scan(ctx) {
   if (storeStat !== null && storeStat.isFile) {
     const walStat = await utils.statSafe(`${storePath}-wal`);
     const fingerprint = `${storeStat.size}:${Math.round(storeStat.mtimeMs)}` + (walStat ? `|${walStat.size}:${Math.round(walStat.mtimeMs)}` : '');
-    let storeCells = cache.get(storePath, fingerprint);
+    const prevStore = cache.peek?.(storePath);
+    let storeCells;
     let rowCount = 0;
+    if (prevStore && prevStore.fp === fingerprint && Array.isArray(prevStore.state?.storeSessions)) {
+      storeCells = prevStore.cells;
+      rowCount = Number(prevStore.state.rowCount) || 0;
+      for (const id of prevStore.state.storeSessions) storeSessions.add(id);
+    }
     if (!storeCells) {
       /** @type {Map<string, import('../scanner-types.js').Cell>} */
       const byKey = new Map();
@@ -140,7 +146,7 @@ export async function scan(ctx) {
         ctx.warn(`Copilot CLI: cannot read ${storePath}: ${error?.message || error}`);
       }
       storeCells = finalizeCells([...byKey.values()]);
-      cache.set(storePath, fingerprint, storeCells);
+      cache.set(storePath, fingerprint, storeCells, { storeSessions: [...storeSessions], rowCount });
     }
     if (storeCells.length > 0) {
       anyUsage = true;

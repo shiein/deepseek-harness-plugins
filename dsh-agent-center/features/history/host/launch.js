@@ -14,7 +14,59 @@
 import { existsSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, extname, join } from 'node:path';
+
+const EXEC_CACHE_TTL_MS = 60_000;
+/** @type {Map<string, { resolved: string|null, at: number }>} */
+const execCache = new Map();
+
+function buildCandidatePaths(command, env = {}) {
+  const isWin = platform() === 'win32';
+  const home = (isWin ? process.env.USERPROFILE : process.env.HOME) || process.env.HOME || homedir();
+  const pathEntries = [env.PATH || '', process.env.PATH || '']
+    .join(delimiter)
+    .split(delimiter)
+    .filter((entry) => entry && entry.trim() !== '');
+  const extra = isWin
+    ? [
+        join(home, '.local', 'bin'),
+        join(home, '.opencode', 'bin'),
+        join(home, '.grok', 'bin'),
+        join(home, '.codex', 'bin'),
+        join(home, '.claude', 'local'),
+      ]
+    : [
+        join(home, '.local', 'bin'),
+        join(home, '.opencode', 'bin'),
+        join(home, '.grok', 'bin'),
+        join(home, '.codex', 'bin'),
+        join(home, '.claude', 'local'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        join(home, '.local', 'share', 'mise', 'shims'),
+      ];
+  const suffixes = [''];
+  if (isWin && extname(command) === '') {
+    const rawExts = (env.PATHEXT || process.env.PATHEXT || '.COM;.EXE;.BAT;.CMD')
+      .split(';')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    for (const ext of rawExts) suffixes.push(ext.toLowerCase());
+  }
+  const seen = new Set();
+  const dirs = [];
+  for (const dir of [...extra, ...pathEntries]) {
+    if (seen.has(dir)) continue;
+    seen.add(dir);
+    dirs.push(dir);
+  }
+  return { dirs, suffixes };
+}
+
+function execCacheKey(command, env) {
+  return `${command}\0${env?.PATH || ''}\0${process.env.PATH || ''}\0${platform()}`;
+}
 
 /**
  * @typedef {Object} LaunchPlan
@@ -68,34 +120,65 @@ export function buildLaunchPlan(agent, session, config = {}) {
 export function resolveExecutable(command, env = {}) {
   if (typeof command !== 'string' || command.trim() === '') return null;
   if (command.includes('/') || command.includes('\\')) return command;
-  const home = process.env.HOME || homedir();
-  const pathEntries = [env.PATH || '', process.env.PATH || '']
-    .join(delimiter)
-    .split(delimiter)
-    .filter((entry) => entry && entry.trim() !== '');
-  const extra = [
-    join(home, '.local', 'bin'),
-    join(home, '.opencode', 'bin'),
-    join(home, '.grok', 'bin'),
-    join(home, '.codex', 'bin'),
-    join(home, '.claude', 'local'),
-    '/opt/homebrew/bin',
-    '/usr/local/bin',
-    '/usr/bin',
-    join(home, '.local', 'share', 'mise', 'shims'),
-  ];
-  const seen = new Set();
-  for (const dir of [...extra, ...pathEntries]) {
-    if (seen.has(dir)) continue;
-    seen.add(dir);
-    const candidate = join(dir, command);
-    try {
-      if (existsSync(candidate)) return candidate;
-    } catch {
-      // ignore
+  const key = execCacheKey(command, env);
+  const cached = execCache.get(key);
+  const now = Date.now();
+  if (cached && now - cached.at < EXEC_CACHE_TTL_MS) return cached.resolved;
+  const { dirs, suffixes } = buildCandidatePaths(command, env);
+  let resolved = null;
+  outer: for (const dir of dirs) {
+    for (const suffix of suffixes) {
+      const candidate = join(dir, `${command}${suffix}`);
+      try {
+        if (existsSync(candidate)) {
+          resolved = candidate;
+          break outer;
+        }
+      } catch {
+        // ignore
+      }
     }
   }
-  return null;
+  execCache.set(key, { resolved, at: now });
+  return resolved;
+}
+
+/**
+ * Non-blocking version of {@link resolveExecutable} with shared 60s TTL cache so Host HTTP routes
+ * never stall the event loop probing PATH directories on Windows.
+ * @param {string} command
+ * @param {Record<string, string>} [env]
+ * @returns {Promise<string|null>}
+ */
+export async function resolveExecutableAsync(command, env = {}) {
+  if (typeof command !== 'string' || command.trim() === '') return null;
+  if (command.includes('/') || command.includes('\\')) return command;
+  const key = execCacheKey(command, env);
+  const cached = execCache.get(key);
+  const now = Date.now();
+  if (cached && now - cached.at < EXEC_CACHE_TTL_MS) return cached.resolved;
+  const { dirs, suffixes } = buildCandidatePaths(command, env);
+  let resolved = null;
+  outer: for (const dir of dirs) {
+    const checks = await Promise.all(
+      suffixes.map(async (suffix) => {
+        const candidate = join(dir, `${command}${suffix}`);
+        try {
+          await fs.access(candidate);
+          return candidate;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    const hit = checks.find(Boolean);
+    if (hit) {
+      resolved = hit;
+      break outer;
+    }
+  }
+  execCache.set(key, { resolved, at: Date.now() });
+  return resolved;
 }
 
 /** POSIX single-quote; safe for paths and ids with spaces or quotes. @param {string} value */

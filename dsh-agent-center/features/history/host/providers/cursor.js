@@ -83,14 +83,11 @@ function cacheSet(ctx, filePath, fingerprint, rows) {
  * @returns {Promise<string>}
  */
 async function sqliteFingerprint(utils, path) {
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return '';
-    else parts.push('-');
-  }
-  return parts.join('|');
+  // Exclude -shm: opening a WAL SQLite DB read-only touches -shm mtime and would bust cache every scan.
+  const [mainStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!mainStat || !mainStat.isFile) return '';
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  return `${mainStat.size}:${Math.round(mainStat.mtimeMs)}|${walPart}`;
 }
 
 /**
@@ -101,7 +98,7 @@ function parseJsonValue(raw) {
   if (raw === null || raw === undefined) return null;
   let text;
   if (Buffer.isBuffer(raw)) text = raw.toString('utf8');
-  else if (raw instanceof Uint8Array) text = Buffer.from(raw).toString('utf8');
+  else if (raw instanceof Uint8Array) text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8');
   else if (typeof raw === 'string') text = raw;
   else return null;
   if (text.trim() === '') return null;
@@ -303,10 +300,12 @@ async function scanDatabase(ctx, dbPath, composerMeta, bubbleGroups, flags) {
       }
       return { considered, bytes: 0 };
     }
+    // Range predicates use the BINARY primary-key B-tree index instead of LIKE full-table scans.
     const rows = utils.querySqlite(
       db,
       `SELECT key, value FROM cursorDiskKV
-        WHERE key LIKE 'composerData:%' OR key LIKE 'bubbleId:%'
+        WHERE (key >= 'composerData:' AND key < 'composerData;')
+           OR (key >= 'bubbleId:' AND key < 'bubbleId;')
         LIMIT ${MAX_DB_ROWS}`,
     );
     for (const row of rows) {
@@ -453,38 +452,57 @@ export async function scan(ctx) {
     }
 
     const globalDb = join(userDir, 'globalStorage', 'state.vscdb');
-    const globalStat = await utils.statSafe(globalDb);
-    const workspaceStorage = join(userDir, 'workspaceStorage');
-    /** @type {{dbPath: string, stat: any, projectPath: string, composers: Map<string, Record<string, any>>}[]} */
+    const [globalStat, globalFp, wsEntries] = await Promise.all([
+      utils.statSafe(globalDb),
+      sqliteFingerprint(utils, globalDb),
+      utils.readdirSafe(workspaceStorage),
+    ]);
+    /** @type {{dbPath: string, projectPath: string, composers: Map<string, Record<string, any>>}[]} */
     const workspaces = [];
     const fingerprintParts = [];
     const composerMeta = new Map();
-    for (const entry of await utils.readdirSafe(workspaceStorage)) {
-      if (!entry.isDirectory()) continue;
-      const workspaceDir = join(workspaceStorage, entry.name);
-      const parsed = await readWorkspaceComposers(utils, workspaceDir);
-      if (parsed === null) continue;
+    const wsDirs = wsEntries.filter((entry) => entry.isDirectory()).map((entry) => join(workspaceStorage, entry.name));
+    // Fingerprint every workspace DB first and reuse cached workspace metadata without opening unchanged DBs.
+    const wsProbes = await Promise.all(wsDirs.map(async (workspaceDir) => {
       const dbPath = join(workspaceDir, 'state.vscdb');
-      const dbStat = await utils.statSafe(dbPath);
-      if (dbStat === null || !dbStat.isFile) continue;
-      workspaces.push({ dbPath, stat: dbStat, projectPath: parsed.projectPath, composers: parsed.composers });
-      fingerprintParts.push(`w:${await sqliteFingerprint(utils, dbPath)}`);
-      const workspaceJsonStat = await utils.statSafe(join(workspaceDir, 'workspace.json'));
-      if (workspaceJsonStat) fingerprintParts.push(`j:${workspaceJsonStat.size}:${Math.round(workspaceJsonStat.mtimeMs)}`);
-      for (const [composerId, meta] of parsed.composers) {
-        composerMeta.set(composerId, { ...(composerMeta.get(composerId) || {}), ...meta, projectPath: parsed.projectPath });
+      const [dbFp, wsJsonStat] = await Promise.all([
+        sqliteFingerprint(utils, dbPath),
+        utils.statSafe(join(workspaceDir, 'workspace.json')),
+      ]);
+      if (!dbFp) return null;
+      const wsJsonFp = wsJsonStat ? `${wsJsonStat.size}:${Math.round(wsJsonStat.mtimeMs)}` : '-';
+      return { workspaceDir, dbPath, dbFp, wsJsonFp, wsFp: `${dbFp}|${wsJsonFp}` };
+    }));
+    for (const probe of wsProbes) {
+      if (!probe) continue;
+      const wsCacheKey = `ws:${probe.dbPath}`;
+      let wsCached = cacheGet(ctx, wsCacheKey, probe.wsFp);
+      let projectPath = '';
+      /** @type {Map<string, Record<string, any>>} */
+      let composers;
+      if (wsCached && wsCached[0]) {
+        projectPath = wsCached[0].projectPath || '';
+        composers = new Map(wsCached[0].composers || []);
+      } else {
+        const parsed = await readWorkspaceComposers(utils, probe.workspaceDir);
+        if (parsed === null) continue;
+        projectPath = parsed.projectPath;
+        composers = parsed.composers;
+        cacheSet(ctx, wsCacheKey, probe.wsFp, [{ projectPath, composers: [...composers.entries()] }]);
+      }
+      workspaces.push({ dbPath: probe.dbPath, projectPath, composers });
+      fingerprintParts.push(`w:${probe.dbPath}:${probe.wsFp}`);
+      for (const [composerId, meta] of composers) {
+        composerMeta.set(composerId, { ...(composerMeta.get(composerId) || {}), ...meta, projectPath });
       }
     }
 
     const databases = [];
-    if (globalStat && globalStat.isFile) databases.push(globalDb);
-    for (const workspace of workspaces) databases.push(workspace.dbPath);
-    if (globalStat && globalStat.isFile) fingerprintParts.unshift(`g:${await sqliteFingerprint(utils, globalDb)}`);
-    for (const path of databases) {
-      if (path === globalDb) continue;
-      const stat = await utils.statSafe(path);
-      if (stat && stat.isFile) fingerprintParts.push(`s:${path}:${stat.size}:${Math.round(stat.mtimeMs)}`);
+    if (globalStat && globalStat.isFile && globalFp) {
+      databases.push(globalDb);
+      fingerprintParts.unshift(`g:${globalFp}`);
     }
+    for (const workspace of workspaces) databases.push(workspace.dbPath);
     if (databases.length === 0) {
       sources.push({
         label: 'Cursor state.vscdb',

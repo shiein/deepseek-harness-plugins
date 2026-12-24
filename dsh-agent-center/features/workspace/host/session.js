@@ -103,7 +103,13 @@ export class TerminalSession {
     const normalized = normalizeColors(colors);
     if (normalized) Object.assign(this.#colors, normalized);
 
-    this.#vt = new HostTerminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
+    this.#vt = new HostTerminal({
+      cols,
+      rows,
+      scrollback: SCROLLBACK,
+      allowProposedApi: true,
+      ...(process.platform === 'win32' ? { windowsPty: { backend: 'conpty' } } : null),
+    });
     this.#vt.loadAddon(new Unicode11Addon());
     this.#vt.unicode.activeVersion = '11';
     this.#serialize = new HostSerializeAddon();

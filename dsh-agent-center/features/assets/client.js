@@ -664,11 +664,20 @@ export function createPanel(React, ctx) {
     // Formatting helpers
     // -------------------------------------------------------------------------------------
 
+    const numberFormatters = new Map();
+    const dateTimeFormatters = new Map();
+
     function formatNumber(value, locale) {
       const number = Number(value);
       if (!Number.isFinite(number)) return '—';
+      const tag = locale === 'zh' ? 'zh-CN' : 'en-US';
       try {
-        return new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US').format(number);
+        let fmt = numberFormatters.get(tag);
+        if (!fmt) {
+          fmt = new Intl.NumberFormat(tag);
+          numberFormatters.set(tag, fmt);
+        }
+        return fmt.format(number);
       } catch {
         return String(number);
       }
@@ -686,13 +695,19 @@ export function createPanel(React, ctx) {
       if (!iso) return '';
       const date = new Date(iso);
       if (Number.isNaN(date.getTime())) return '';
+      const tag = locale === 'zh' ? 'zh-CN' : 'en-US';
       try {
-        return new Intl.DateTimeFormat(locale === 'zh' ? 'zh-CN' : 'en-US', {
-          month: '2-digit',
-          day: '2-digit',
-          hour: '2-digit',
-          minute: '2-digit',
-        }).format(date);
+        let fmt = dateTimeFormatters.get(tag);
+        if (!fmt) {
+          fmt = new Intl.DateTimeFormat(tag, {
+            month: '2-digit',
+            day: '2-digit',
+            hour: '2-digit',
+            minute: '2-digit',
+          });
+          dateTimeFormatters.set(tag, fmt);
+        }
+        return fmt.format(date);
       } catch {
         return date.toISOString().slice(0, 16).replace('T', ' ');
       }
@@ -1036,21 +1051,29 @@ export function createPanel(React, ctx) {
     // Hooks + error boundary
     // -------------------------------------------------------------------------------------
 
-    function useElementSize() {
+    /** Breakpoint-only observer (contentRect, no forced reflow, zero per-pixel React re-renders). */
+    function useRootBreakpoints() {
       const ref = useRef(null);
-      const [size, setSize] = useState({ width: 0, height: 0 });
+      const [bp, setBp] = useState({ isNarrow: false, isShort: false });
       useEffect(() => {
         const element = ref.current;
         if (!element) return undefined;
-        const update = () =>
-          setSize({ width: element.clientWidth || 0, height: element.clientHeight || 0 });
-        update();
+        const apply = (w, hVal) => {
+          const isNarrow = w > 0 && w < 720;
+          const isShort = hVal > 0 && hVal < 520;
+          setBp((prev) => (prev.isNarrow === isNarrow && prev.isShort === isShort ? prev : { isNarrow, isShort }));
+        };
+        apply(element.clientWidth, element.clientHeight);
         if (typeof ResizeObserver !== 'function') return undefined;
-        const observer = new ResizeObserver(update);
+        const observer = new ResizeObserver((entries) => {
+          const entry = entries[entries.length - 1];
+          const cr = entry?.contentRect;
+          apply(cr ? cr.width : element.clientWidth, cr ? cr.height : element.clientHeight);
+        });
         observer.observe(element);
         return () => observer.disconnect();
       }, []);
-      return [ref, size];
+      return [ref, bp];
     }
 
     class ErrorBoundary extends React.Component {
@@ -1097,9 +1120,10 @@ export function createPanel(React, ctx) {
       }
     }
 
-    function GuardedAssetsPage(props) {
+    const wrapMemo = typeof React.memo === 'function' ? React.memo : (fn) => fn;
+    const GuardedAssetsPage = wrapMemo(function GuardedAssetsPage(props) {
       return h(ErrorBoundary, { t: props.t }, h(AgentAssetsPage, props));
-    }
+    });
 
     // -------------------------------------------------------------------------------------
     // Icons (artwork only; everything else is themed with tokens)
@@ -1534,7 +1558,7 @@ export function createPanel(React, ctx) {
     // List rows + grouped sections
     // -------------------------------------------------------------------------------------
 
-    function Row({
+    const Row = wrapMemo(function Row({
       t,
       locale,
       tab,
@@ -1702,9 +1726,9 @@ export function createPanel(React, ctx) {
           ),
         ),
       );
-    }
+    });
 
-    function Section({
+    const Section = wrapMemo(function Section({
       t,
       locale,
       tab,
@@ -1759,7 +1783,7 @@ export function createPanel(React, ctx) {
           ),
         ),
       );
-    }
+    });
 
     function ExternalNote({ t, locale, external }) {
       const list = Array.isArray(external) ? external.filter(Boolean) : [];
@@ -3364,25 +3388,38 @@ export function createPanel(React, ctx) {
       };
     }
 
+    let cachedAssetsCss = '';
+    function getAssetsCss() {
+      if (!cachedAssetsCss) cachedAssetsCss = sharedPanelCss('.aa-root') + CSS;
+      return cachedAssetsCss;
+    }
+    // Closure-scoped live cache so switching Agent Center tabs restores Assets in 0ms.
+    let cachedAssetsBoot = null;
+    let cachedAssetsWs = '';
+    let cachedAssetsData = null;
+    let cachedAssetsViews = null;
+
     function AgentAssetsPage({ t, subscribeLocale, initialState, useSessions, pickDirectory }) {
       useLocaleTick(subscribeLocale);
       const seed = initialState || null;
+      const useCache = seed === null && cachedAssetsBoot !== null;
 
-      const [bootstrap, setBootstrap] = useState(seed?.bootstrap ?? null);
-      const [bootState, setBootState] = useState(seed?.bootstrap ? 'ready' : 'loading');
+      const [bootstrap, setBootstrap] = useState(() => (seed ? (seed.bootstrap ?? null) : cachedAssetsBoot));
+      const [bootState, setBootState] = useState(() => (seed?.bootstrap || useCache ? 'ready' : 'loading'));
       const [bootError, setBootError] = useState(null);
       const [workspaceChoice, setWorkspaceChoice] = useState(seed?.workspace ?? '');
       const [activeTab, setActiveTab] = useState(TAB_ORDER.includes(seed?.activeTab) ? seed.activeTab : 'skills');
       const [scopeFilter, setScopeFilter] = useState(seed?.scopeFilter || 'all');
       const [query, setQuery] = useState(seed?.query || '');
-      const [data, setData] = useState(seed?.data || { skills: null, instructions: null, mcp: null });
-      const [views, setViews] = useState(seed?.views || {});
+      const deferredQuery = typeof React.useDeferredValue === 'function' ? React.useDeferredValue(query) : query;
+      const [data, setData] = useState(() => (seed ? (seed.data || { skills: null, instructions: null, mcp: null }) : (cachedAssetsData || { skills: null, instructions: null, mcp: null })));
+      const [views, setViews] = useState(() => (seed ? (seed.views || {}) : (cachedAssetsViews || {})));
       const [dialog, setDialog] = useState(seed?.dialog || null);
       const [confirm, setConfirm] = useState(seed?.confirm || null);
       const [toasts, setToasts] = useState(Array.isArray(seed?.toasts) ? seed.toasts : []);
       const [selectedKey, setSelectedKey] = useState('');
       const [toggling, setToggling] = useState({});
-      const [rootRef, rootSize] = useElementSize();
+      const [rootRef, { isNarrow, isShort }] = useRootBreakpoints();
       const contentRef = useRef(null);
 
       // Preferred scope: the active session workspace wins over the Host process cwd default.
@@ -3420,7 +3457,7 @@ export function createPanel(React, ctx) {
       const editorAbortRef = useRef(null);
       const toastSeqRef = useRef(0);
       const toastTimersRef = useRef(new Map());
-      const workspaceLoadedRef = useRef('');
+      const workspaceLoadedRef = useRef(useCache ? cachedAssetsWs : '');
 
       // ----- toasts ------------------------------------------------------------------
 
@@ -3460,8 +3497,19 @@ export function createPanel(React, ctx) {
             signal: controller.signal,
           });
           if (!mountedRef.current || seqRef.current[tab] !== seq) return;
-          setData((prev) => ({ ...prev, [tab]: payload }));
-          setViews((prev) => ({ ...prev, [tab]: { status: 'ready', error: null, at: Date.now() } }));
+          setData((prev) => {
+            const next = { ...prev, [tab]: payload };
+            if (!seed) {
+              cachedAssetsWs = wsPath;
+              cachedAssetsData = next;
+            }
+            return next;
+          });
+          setViews((prev) => {
+            const next = { ...prev, [tab]: { status: 'ready', error: null, at: Date.now() } };
+            if (!seed) cachedAssetsViews = next;
+            return next;
+          });
         } catch (error) {
           if (!mountedRef.current || seqRef.current[tab] !== seq || (error && error.name === 'AbortError')) return;
           setViews((prev) => ({ ...prev, [tab]: { status: 'error', error: errorInfo(error), at: prev[tab]?.at || 0 } }));
@@ -3470,11 +3518,12 @@ export function createPanel(React, ctx) {
 
       const loadBootstrap = useCallback(async () => {
         const seq = (bootSeqRef.current += 1);
-        setBootState('loading');
+        if (!cachedAssetsBoot) setBootState('loading');
         setBootError(null);
         try {
           const payload = await requestJson('/bootstrap');
           if (!mountedRef.current || bootSeqRef.current !== seq) return;
+          if (!seed) cachedAssetsBoot = payload;
           setBootstrap(payload);
           setBootState('ready');
         } catch (error) {
@@ -3897,15 +3946,13 @@ export function createPanel(React, ctx) {
       const homes = bootstrapSafe.homes || {};
       const workspaces = Array.isArray(bootstrapSafe.workspaces) ? bootstrapSafe.workspaces : [];
       const isBootReady = bootState === 'ready';
-      const isNarrow = rootSize.width > 0 && rootSize.width < 720;
-      const isShort = rootSize.height > 0 && rootSize.height < 520;
 
       const dialogPresence = usePresence(dialog);
       const confirmPresence = usePresence(confirm);
       const importPresence = usePresence(importOpen);
 
       const groups = useMemo(() => {
-        const needle = query.trim().toLowerCase();
+        const needle = deferredQuery.trim().toLowerCase();
         let items = [];
         if (activeTab === 'skills') items = (data.skills?.skills || []).map(normalizeSkill);
         else if (activeTab === 'instructions') {
@@ -3930,7 +3977,7 @@ export function createPanel(React, ctx) {
         return [...bucket.entries()]
           .filter(([, list]) => list.length > 0)
           .map(([scope, list]) => ({ scope, items: list.sort(sorter) }));
-      }, [activeTab, data.skills, data.instructions, data.mcp, query, scopeFilter]);
+      }, [activeTab, data.skills, data.instructions, data.mcp, deferredQuery, scopeFilter]);
 
       const skillsList = Array.isArray(data.skills?.skills) ? data.skills.skills : null;
       const skillCounts = data.skills?.counts && typeof data.skills.counts === 'object' ? data.skills.counts : null;
@@ -4354,7 +4401,7 @@ export function createPanel(React, ctx) {
           ref: rootRef,
           'aria-label': t('page.aria'),
         },
-        h('style', null, sharedPanelCss('.aa-root') + CSS),
+        h('style', null, getAssetsCss()),
         h(
           'div',
           { className: 'aa-panel' },
@@ -4600,13 +4647,13 @@ html[data-platform=darwin] .aa-header { min-height: max(40px, calc(var(--dsh-fra
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 42%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 8%, transparent); }
 
-/* switch */
+/* switch — GPU-composited thumb transform instead of layout-triggering left transition */
 .aa-switch { position: relative; flex: none; width: 32px; height: 18px; padding: 0; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l2);
   background: var(--dsw-alias-bg-layer-2); cursor: pointer; transition: background .12s ease, border-color .12s ease; }
 .aa-switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%;
-  background: var(--dsw-alias-switch-thumb, var(--dsw-alias-bg-base)); transition: left .12s ease; }
+  background: var(--dsw-alias-switch-thumb, var(--dsw-alias-bg-base)); transition: transform .12s ease; will-change: transform; }
 .aa-switch[aria-checked="true"] { background: var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary)); border-color: transparent; }
-.aa-switch[aria-checked="true"]::after { left: 16px; }
+.aa-switch[aria-checked="true"]::after { transform: translateX(14px); }
 .aa-switch:disabled { opacity: .5; cursor: default; }
 .aa-switch-pending { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 18px; color: var(--dsw-alias-label-tertiary); }
 
@@ -4623,8 +4670,7 @@ html[data-platform=darwin] .aa-header { min-height: max(40px, calc(var(--dsh-fra
 .aa-state .aa-btn { margin-top: 2px; }
 .aa-skeletons { display: flex; flex-direction: column; gap: 6px; }
 .aa-skeleton-row { height: 58px; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1);
-  background: linear-gradient(90deg, var(--dsw-alias-bg-layer-1), var(--dsw-alias-bg-layer-2), var(--dsw-alias-bg-layer-1));
-  background-size: 200% 100%; animation: aa-shimmer 1.3s ease-in-out infinite; }
+  background: var(--dsw-alias-bg-layer-2); animation: aa-shimmer 1.3s ease-in-out infinite; }
 .aa-skeleton-line { height: 13px; border-radius: 6px; background: var(--dsw-alias-bg-skeleton);
   animation: aa-shimmer 1.3s ease-in-out infinite; }
 .aa-dialog-loading { display: flex; flex-direction: column; gap: 10px; padding: 4px 0; }
@@ -4646,9 +4692,9 @@ html[data-platform=darwin] .aa-header { min-height: max(40px, calc(var(--dsh-fra
 .aa-inline-error-title { font-weight: 600; }
 .aa-inline-error-detail { color: var(--dsw-alias-label-secondary); word-break: break-word; }
 
-/* dialogs */
+/* dialogs — omit full-screen backdrop-filter blur to prevent Windows ANGLE GPU readback stalls */
 .aa-overlay { position: fixed; inset: 0; z-index: 60; display: flex; align-items: center; justify-content: center; padding: 24px;
-  background: var(--dsw-alias-bg-mask-drop); backdrop-filter: blur(2px); animation: aa-fade-in .14s ease-out; }
+  background: var(--dsw-alias-bg-mask-drop); animation: aa-fade-in .14s ease-out; }
 .aa-overlay.is-raised { z-index: 70; }
 .aa-dialog { width: min(660px, 100%); max-height: min(86vh, 100%); display: flex; flex-direction: column; overflow: hidden;
   border-radius: 14px; border: 1px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-1);
@@ -4759,11 +4805,12 @@ html[data-platform=darwin] .aa-header { min-height: max(40px, calc(var(--dsh-fra
 .aa-root.is-short .aa-stat-value { font-size: 16px; }
 
 @keyframes aa-spin { to { transform: rotate(360deg); } }
-@keyframes aa-shimmer { 0% { background-position: 150% 0; } 100% { background-position: -50% 0; } }
+@keyframes aa-shimmer { 0%, 100% { opacity: 0.45; } 50% { opacity: 0.9; } }
 @keyframes aa-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(320%); } }
 @keyframes aa-fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes aa-dialog-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes aa-toast-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: translateY(0); } }
+.aa-row { content-visibility: auto; contain-intrinsic-size: auto 58px; }
 /* Reduced motion: handled for every panel by sharedPanelCss (shared/client/ui-kit.js). */
 `;
 

@@ -259,18 +259,13 @@ function messagesSchema(utils, db) {
  */
 async function scanDatabase(ctx, dbPath) {
   const { utils } = ctx;
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${dbPath}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return { sessions: [], sessionRows: 0, bytes: 0 };
-    else parts.push('-');
-  }
-  const fingerprint = `${parts.join('|')}:v2`;
+  // Exclude -shm: read-only WAL open touches -shm mtime and busts cache on every scan.
+  const [dbStat, walStat] = await Promise.all([utils.statSafe(dbPath), utils.statSafe(`${dbPath}-wal`)]);
+  if (!dbStat || !dbStat.isFile) return { sessions: [], sessionRows: 0, bytes: 0 };
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  const fingerprint = `${dbStat.size}:${Math.round(dbStat.mtimeMs)}|${walPart}:v2`;
   const cached = cacheGet(ctx, dbPath, fingerprint);
-  const dbStat = await utils.statSafe(dbPath);
-  const walStat = await utils.statSafe(`${dbPath}-wal`);
-  const bytes = (dbStat?.size || 0) + (walStat?.size || 0);
+  const bytes = dbStat.size + (walStat?.size || 0);
   if (cached) return { sessions: cached, sessionRows: cached.length, bytes };
 
   /** @type {any[]} */

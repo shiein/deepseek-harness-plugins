@@ -247,8 +247,9 @@ export function createTerminalView(React, loadXterm) {
     React.useEffect(() => {
       const { Terminal, FitAddon, Unicode11Addon } = loadXterm();
       const initialTheme = themeRef.current || { background: '#151517', foreground: '#f1f3f7', cursor: '#f1f3f7' };
+      const isWindows = typeof navigator !== 'undefined' && /win/i.test(navigator.platform || navigator.userAgent || '');
       const terminal = new Terminal({
-        fontFamily: initialTheme.fontFamily || 'ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace',
+        fontFamily: initialTheme.fontFamily || 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace',
         fontSize: initialTheme.fontSize || 13,
         lineHeight: initialTheme.lineHeight || 1.35,
         scrollback: 2000,
@@ -256,6 +257,7 @@ export function createTerminalView(React, loadXterm) {
         cursorBlink: false,
         theme: initialTheme,
         allowProposedApi: true,
+        ...(isWindows ? { windowsPty: { backend: 'conpty' } } : null),
       });
       terminal.loadAddon(new Unicode11Addon());
       terminal.unicode.activeVersion = '11';
@@ -310,13 +312,34 @@ export function createTerminalView(React, loadXterm) {
       });
 
       let restoringSize = false;
+      // Decouple resize from keyboard input chain and debounce latest-wins (80ms)
+      // to prevent Windows ConPTY full-screen redraw storms and blocked typing during drags.
+      let resizeTimer = null;
+      let resizeInFlight = false;
+      let pendingResize = null;
+      const flushResize = () => {
+        if (resizeInFlight || !pendingResize) return;
+        const next = pendingResize;
+        pendingResize = null;
+        if (next.id !== attachedIdRef.current || !runningRef.current) return;
+        resizeInFlight = true;
+        post('resize', { client: stream.clientId, id: next.id, cols: next.cols, rows: next.rows })
+          .catch((error) => onError?.(error.message))
+          .finally(() => {
+            resizeInFlight = false;
+            if (pendingResize) flushResize();
+          });
+      };
       const sendResize = (cols, rows) => {
         if (restoringSize) return;
         const id = attachedIdRef.current;
         if (!id || !runningRef.current) return;
-        writesRef.current = writesRef.current
-          .then(() => id === attachedIdRef.current && post('resize', { client: stream.clientId, id, cols, rows }))
-          .catch((error) => onError?.(error.message));
+        pendingResize = { id, cols, rows };
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+          resizeTimer = null;
+          flushResize();
+        }, 80);
       };
 
       const doFit = () => {
@@ -330,8 +353,21 @@ export function createTerminalView(React, loadXterm) {
         }
       };
 
+      let fitRafId = 0;
+      const scheduleFit = () => {
+        if (fitRafId) return;
+        if (typeof requestAnimationFrame === 'function') {
+          fitRafId = requestAnimationFrame(() => {
+            fitRafId = 0;
+            doFit();
+          });
+        } else {
+          doFit();
+        }
+      };
+
       doFitRef.current = doFit;
-      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(doFit) : null;
+      const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleFit) : null;
       if (observer && container.current) observer.observe(container.current);
 
       const resized = terminal.onResize(({ cols, rows }) => sendResize(cols, rows));
@@ -451,6 +487,11 @@ export function createTerminalView(React, loadXterm) {
           });
         }
         attachedIdRef.current = null;
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+        pendingResize = null;
+        if (fitRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(fitRafId);
+        fitRafId = 0;
         observer?.disconnect();
         resized.dispose();
         input.dispose();
@@ -513,8 +554,10 @@ export function createTerminalView(React, loadXterm) {
     return h('div', { className: 'dac-terminal-view', ref: container });
   }
 
+  const MemoTerminalView = typeof React.memo === 'function' ? React.memo(TerminalView) : TerminalView;
+
   return {
-    TerminalView,
+    TerminalView: MemoTerminalView,
     outputAction,
     createWorkspaceStream,
     api: {

@@ -325,10 +325,11 @@ async function scanDatabase(ctx, path) {
   let db = null;
   try {
     db = await utils.openSqliteDatabase(path, { readOnly: true });
+    const asBufView = (v) => (Buffer.isBuffer(v) ? v : v instanceof Uint8Array ? Buffer.from(v.buffer, v.byteOffset, v.byteLength) : null);
     /** @type {Map<number, number>} */
     const stepTimestamps = new Map();
     for (const row of utils.querySqlite(db, 'SELECT idx, metadata FROM steps')) {
-      const timestamp = parseStepTimestamp(row?.metadata ? Buffer.from(row.metadata) : null);
+      const timestamp = parseStepTimestamp(asBufView(row?.metadata));
       if (timestamp) stepTimestamps.set(Number(row.idx), timestamp);
     }
 
@@ -340,7 +341,7 @@ async function scanDatabase(ctx, path) {
     const generations = [];
     for (const row of utils.querySqlite(db, 'SELECT idx, data FROM gen_metadata ORDER BY idx')) {
       if (ctx.signal.aborted) break;
-      const generation = parseGeneration(row?.data ? Buffer.from(row.data) : null);
+      const generation = parseGeneration(asBufView(row?.data));
       if (!generation) continue;
       generations.push(generation);
       if (generation.canonicalModel) {

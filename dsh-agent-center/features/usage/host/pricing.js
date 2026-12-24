@@ -370,26 +370,43 @@ export function normalizeModelId(model) {
   return id;
 }
 
+const priceCacheByTable = new WeakMap();
+
 /**
  * @param {string} model
  * @returns {ModelPrice|null}
  */
 export function priceFor(model, table = PRICES) {
-  const normalized = normalizeModelId(model);
-  if (normalized === '') return null;
-  const direct = table[normalized];
-  if (direct) return direct;
-  // Longest-prefix match handles effort/preview/fast suffixes the alias table missed. The rest must
-  // be a named suffix (`-high`): `gpt-5.7` or `claude-opus-4-9` is another version, so it stays unpriced.
-  let best = null;
-  let bestLength = 0;
-  for (const key of Object.keys(table)) {
-    if (normalized.startsWith(key) && key.length > bestLength && /^-[a-z]/.test(normalized.slice(key.length))) {
-      best = table[key];
-      bestLength = key.length;
+  let tableCache = priceCacheByTable.get(table);
+  if (!tableCache) {
+    tableCache = new Map();
+    priceCacheByTable.set(table, tableCache);
+  }
+  const rawKey = typeof model === 'string' ? model : String(model || '');
+  if (tableCache.has(rawKey)) return tableCache.get(rawKey);
+  const normalized = normalizeModelId(rawKey);
+  let result = null;
+  if (normalized !== '') {
+    const direct = table[normalized];
+    if (direct) {
+      result = direct;
+    } else {
+      // Longest-prefix match handles effort/preview/fast suffixes the alias table missed. The rest must
+      // be a named suffix (`-high`): `gpt-5.7` or `claude-opus-4-9` is another version, so it stays unpriced.
+      let best = null;
+      let bestLength = 0;
+      for (const key of Object.keys(table)) {
+        if (normalized.startsWith(key) && key.length > bestLength && /^-[a-z]/.test(normalized.slice(key.length))) {
+          best = table[key];
+          bestLength = key.length;
+        }
+      }
+      result = best;
     }
   }
-  return best;
+  if (tableCache.size >= 4096) tableCache.clear();
+  tableCache.set(rawKey, result);
+  return result;
 }
 
 /**

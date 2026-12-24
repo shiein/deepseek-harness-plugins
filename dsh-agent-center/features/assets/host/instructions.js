@@ -61,7 +61,34 @@ const NESTED_SKIP_DIRECTORIES = new Set([
   '.next',
   'target',
   'vendor',
+  'venv',
+  '.venv',
+  '__pycache__',
+  'out',
+  'coverage',
+  'bin',
+  'obj',
+  'Pods',
+  'DerivedData',
+  'tmp',
+  '.cache',
 ])
+
+const NESTED_FILE_SET = new Set(NESTED_INSTRUCTION_FILES)
+const SCAN_CONCURRENCY = 16
+
+async function mapConcurrent(items, limit, worker) {
+  const results = new Array(items.length)
+  let next = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const idx = next++
+      results[idx] = await worker(items[idx], idx)
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
 
 /** Maximum nested directory depth (workspace root = 0). */
 const NESTED_MAX_DEPTH = 2
@@ -127,21 +154,28 @@ export function createInstructions(options = {}) {
 
     // 1b. Third-party agent files — read-only, and only when they already exist
     // (there is nothing to create here, so absent files would just be noise).
-    for (const item of READONLY_USER_INSTRUCTION_FILES) {
-      const home = homes[item.home]
-      if (typeof home !== 'string' || home === '') continue
-      const path = join(home, item.file)
-      const info = await statIfExists(path)
-      if (info === undefined || !info.isFile()) continue
-      const shown = displayPath(path)
+    const readonlyProbes = await Promise.all(
+      READONLY_USER_INSTRUCTION_FILES.map(async (item) => {
+        const home = homes[item.home]
+        if (typeof home !== 'string' || home === '') return null
+        const path = join(home, item.file)
+        const info = await statIfExists(path)
+        if (info === undefined || !info.isFile()) return null
+        return { item, home, path, info }
+      }),
+    )
+    for (const hit of readonlyProbes) {
+      if (!hit) continue
+      const shown = displayPath(hit.path)
       push({
         scope: 'user',
-        baseRoot: home,
-        path,
-        file: basename(item.file),
+        baseRoot: hit.home,
+        path: hit.path,
+        file: basename(hit.item.file),
         label: shown,
         displayPath: shown,
         readonly: true,
+        info: hit.info,
       })
     }
 
@@ -169,44 +203,71 @@ export function createInstructions(options = {}) {
         file: item.file,
         label: item.relativePath,
         displayPath: `./${item.relativePath}`,
+        info: item.info,
       })
     }
 
     return candidates
   }
 
-  /** Depth-limited scan for existing nested AGENTS.md / CLAUDE.md files. */
+  /** Depth-limited parallel scan for existing nested AGENTS.md / CLAUDE.md files. */
   async function findNested(workspace, warnings) {
     const found = []
-    const visit = async (directory, depth) => {
+    let topEntries
+    try {
+      topEntries = await listDirSafe(workspace)
+    } catch (error) {
+      warnings.push(`cannot list ${displayPath(workspace)}: ${errorMessage(error)}`)
+      return found
+    }
+    const depth1Dirs = topEntries.filter((c) => c.isDirectory && !NESTED_SKIP_DIRECTORIES.has(c.name))
+    const depth2Dirs = []
+    await mapConcurrent(depth1Dirs, SCAN_CONCURRENCY, async (dir1) => {
       let children
       try {
-        children = await listDirSafe(directory)
+        children = await listDirSafe(dir1.path)
       } catch (error) {
-        warnings.push(`cannot list ${displayPath(directory)}: ${errorMessage(error)}`)
+        warnings.push(`cannot list ${displayPath(dir1.path)}: ${errorMessage(error)}`)
         return
       }
+      // Reuse depth-1 readdir directly — zero stat calls for missing AGENTS.md/CLAUDE.md!
       for (const child of children) {
-        if (!child.isDirectory) continue
-        if (NESTED_SKIP_DIRECTORIES.has(child.name)) continue
+        if (child.isDirectory) {
+          if (NESTED_MAX_DEPTH >= 2 && !NESTED_SKIP_DIRECTORIES.has(child.name)) {
+            depth2Dirs.push(child)
+          }
+          continue
+        }
+        if (!NESTED_FILE_SET.has(child.name)) continue
+        const info = await statIfExists(child.path)
+        if (info === undefined || !info.isFile()) continue
+        found.push({
+          path: child.path,
+          file: child.name,
+          relativePath: relative(workspace, child.path).split(sep).join('/'),
+          info,
+        })
+      }
+    })
+    if (depth2Dirs.length > 0) {
+      await mapConcurrent(depth2Dirs, SCAN_CONCURRENCY, async (dir2) => {
         for (const file of NESTED_INSTRUCTION_FILES) {
-          const path = join(child.path, file)
+          const path = join(dir2.path, file)
           const info = await statIfExists(path)
           if (info === undefined || !info.isFile()) continue
           found.push({
             path,
             file,
             relativePath: relative(workspace, path).split(sep).join('/'),
+            info,
           })
         }
-        if (depth < NESTED_MAX_DEPTH) await visit(child.path, depth + 1)
-      }
+      })
     }
-    await visit(workspace, 1)
     return found
   }
 
-  /** Resolve the `path` argument to one enumerated candidate, or throw `forbidden`. */
+  /** Resolve the `path` argument directly by allowlist rules (no full workspace tree walk on read/write/remove). */
   async function resolveCandidate(input) {
     const scope = input.scope
     if (scope !== 'user' && scope !== 'workspace') {
@@ -216,16 +277,73 @@ export function createInstructions(options = {}) {
     if (typeof input.path !== 'string' || input.path.trim() === '') {
       fail('bad_request', 'path is required', 400)
     }
-    const warnings = []
-    const candidates = await enumerate(workspace, warnings)
     const wanted = pathKey(input.path)
-    const candidate = candidates.find(
-      (item) => item.scope === scope && pathKey(item.path) === wanted,
-    )
-    if (candidate === undefined) {
+    if (scope === 'user') {
+      for (const home of [homes.dshHome, homes.agentsHome]) {
+        for (const file of USER_INSTRUCTION_FILES) {
+          const path = join(home, file)
+          if (pathKey(path) === wanted) {
+            const shown = displayPath(path)
+            return { scope: 'user', baseRoot: home, path, file, label: shown, displayPath: shown }
+          }
+        }
+      }
+      for (const item of READONLY_USER_INSTRUCTION_FILES) {
+        const home = homes[item.home]
+        if (typeof home !== 'string' || home === '') continue
+        const path = join(home, item.file)
+        if (pathKey(path) !== wanted) continue
+        const info = await statIfExists(path)
+        if (info === undefined || !info.isFile()) break
+        const shown = displayPath(path)
+        return {
+          scope: 'user',
+          baseRoot: home,
+          path,
+          file: basename(item.file),
+          label: shown,
+          displayPath: shown,
+          readonly: true,
+          info,
+        }
+      }
       fail('forbidden', `instruction file is not an allowed candidate: ${input.path}`, 403)
     }
-    return candidate
+
+    // Workspace scope: 1) fixed root candidates (editable even when absent)
+    for (const file of WORKSPACE_INSTRUCTION_FILES) {
+      const path = join(workspace, file)
+      if (pathKey(path) === wanted) {
+        return { scope: 'workspace', baseRoot: workspace, path, file, label: file, displayPath: `./${file}` }
+      }
+    }
+
+    // 2) existing nested AGENTS.md / CLAUDE.md at depth 1..NESTED_MAX_DEPTH (non-hidden, non-skipped dirs)
+    const resolvedTarget = resolve(input.path)
+    if (isInside(workspace, resolvedTarget)) {
+      const rel = relative(workspace, resolvedTarget)
+      const segments = rel.split(sep).filter(Boolean)
+      const file = segments[segments.length - 1]
+      const dirs = segments.slice(0, -1)
+      const validDepth = dirs.length >= 1 && dirs.length <= NESTED_MAX_DEPTH
+      const validDirs = validDepth && dirs.every((seg) => !seg.startsWith('.') && !NESTED_SKIP_DIRECTORIES.has(seg))
+      if (validDirs && NESTED_FILE_SET.has(file)) {
+        const info = await statIfExists(resolvedTarget)
+        if (info !== undefined && info.isFile()) {
+          const relativePath = segments.join('/')
+          return {
+            scope: 'workspace',
+            baseRoot: workspace,
+            path: resolvedTarget,
+            file,
+            label: relativePath,
+            displayPath: `./${relativePath}`,
+            info,
+          }
+        }
+      }
+    }
+    fail('forbidden', `instruction file is not an allowed candidate: ${input.path}`, 403)
   }
 
   /**
@@ -246,8 +364,8 @@ export function createInstructions(options = {}) {
   }
 
   /** Build the `InstructionView` for a candidate (without file content). */
-  async function describeCandidate(candidate) {
-    const info = await statIfExists(candidate.path)
+  async function describeCandidate(candidate, fresh = false) {
+    const info = !fresh && candidate.info !== undefined ? candidate.info : await statIfExists(candidate.path)
     const exists = info !== undefined && info.isFile()
     return {
       id: `${candidate.scope}|${candidate.path}`,
@@ -269,8 +387,7 @@ export function createInstructions(options = {}) {
       const workspace = resolveWorkspace(input.workspace)
       const warnings = []
       const candidates = await enumerate(workspace, warnings)
-      const files = []
-      for (const candidate of candidates) files.push(await describeCandidate(candidate))
+      const files = await Promise.all(candidates.map((candidate) => describeCandidate(candidate)))
       return { files, warnings }
     },
 
@@ -284,7 +401,7 @@ export function createInstructions(options = {}) {
       } catch (error) {
         fail('forbidden', `cannot read instruction file: ${errorMessage(error)}`, 403)
       }
-      const view = await describeCandidate(candidate)
+      const view = await describeCandidate(candidate, true)
       return { instruction: { ...view, content: content ?? '' } }
     },
 

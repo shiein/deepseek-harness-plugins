@@ -500,21 +500,27 @@ async function recoverFromSummary(ctx, store, summary) {
     sourcePath: summariesPath, ref: { summaries: summariesPath, id, summariesFingerprint: fingerprint },
   };
   if (info?.isFile) {
-    try {
-      const parsed = await parseTranscript(transcript, ctx.signal);
-      if (parsed.messages > 0) {
-        messages = parsed.messages;
-        userMessages = parsed.userMessages;
-        base.startedAt = parsed.startedAt;
-        base.updatedAt = parsed.updatedAt;
-        base.preview = cleanPrompt(parsed.firstPrompt).slice(0, 220);
-        base.lastPreview = cleanPrompt(parsed.lastPreview).slice(0, 220);
-        base.sourcePath = transcript;
-        base.ref.transcript = transcript;
-        priority = 2;
+    const fp = `${info.size}:${Math.round(info.mtimeMs)}`;
+    const cached = ctx.cache.get(`summary-transcript:${transcript}`, fp);
+    let parsed = cached?.[0] ?? null;
+    if (!parsed) {
+      try {
+        parsed = await parseTranscript(transcript, ctx.signal);
+        ctx.cache.set(`summary-transcript:${transcript}`, fp, [parsed]);
+      } catch (error) {
+        ctx.warn(`Antigravity: cannot read transcript for ${id}: ${error?.message || error}`);
       }
-    } catch (error) {
-      ctx.warn(`Antigravity: cannot read transcript for ${id}: ${error?.message || error}`);
+    }
+    if (parsed && parsed.messages > 0) {
+      messages = parsed.messages;
+      userMessages = parsed.userMessages;
+      base.startedAt = parsed.startedAt;
+      base.updatedAt = parsed.updatedAt;
+      base.preview = cleanPrompt(parsed.firstPrompt).slice(0, 220);
+      base.lastPreview = cleanPrompt(parsed.lastPreview).slice(0, 220);
+      base.sourcePath = transcript;
+      base.ref.transcript = transcript;
+      priority = 2;
     }
   }
   return { priority, session: { ...enrich(base, summary), messages, userMessages } };
@@ -629,9 +635,16 @@ export async function scan(ctx) {
         const summary = summaries.get(conversation.id);
         const session = enrich(base, summary);
         if (session.projectPath === '' && summary) {
-          // A few summaries omit workspace_uris; read the recorded URI from the conversation DB.
-          const metadata = await readConversationMetadata(utils, conversation.databasePath);
-          if (metadata && metadata.projectPath !== '') session.projectPath = metadata.projectPath;
+          // A few summaries omit workspace_uris; read & cache the recorded URI from the conversation DB
+          // so empty-project conversations do not re-open SQLite on every subsequent scan.
+          const metaKey = `conv-meta:${conversation.databasePath}`;
+          let cachedMeta = cache.get(metaKey, databaseFingerprint);
+          if (!cachedMeta) {
+            const metadata = await readConversationMetadata(utils, conversation.databasePath);
+            cachedMeta = [{ projectPath: metadata?.projectPath || '' }];
+            cache.set(metaKey, databaseFingerprint, cachedMeta);
+          }
+          if (cachedMeta[0]?.projectPath) session.projectPath = cachedMeta[0].projectPath;
         }
         sessions.push(session);
         seen.add(conversation.id);
@@ -695,7 +708,7 @@ export async function readMessages(ctx, session) {
       await readJsonl(
         transcriptPath,
         (line) => {
-          if (messages.length >= MAX_MESSAGES) return;
+          if (messages.length >= MAX_MESSAGES) return false;
           if (!line.includes('"type"')) return;
           const record = safeJsonParse(line);
           if (!record || typeof record !== 'object') return;

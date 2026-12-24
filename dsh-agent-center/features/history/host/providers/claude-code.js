@@ -101,6 +101,8 @@ async function parseTranscript(filePath, sizeBytes) {
 
   await readJsonl(filePath, (line) => {
     if (!line.includes('"type"')) return;
+    // Fast-skip Claude Code's high-volume progress/file-history-snapshot records before JSON.parse.
+    if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"ai-title"')) return;
     const record = safeJsonParse(line);
     if (!record) return;
     const type = record.type;
@@ -135,11 +137,8 @@ async function parseTranscript(filePath, sizeBytes) {
       const body = extractAssistantText(message.content);
       if (body === '') return;
       messages += 1;
-      const readable = clip(cleanPrompt(body), 220);
-      if (readable !== '') {
-        lastPreview = readable;
-        lastTs = ts;
-      }
+      lastPreview = body;
+      lastTs = ts;
     }
   });
 
@@ -197,8 +196,9 @@ export async function readMessages(ctx, session) {
   /** @type {any[]} */
   const messages = [];
   await readJsonl(filePath, (line) => {
-    if (messages.length >= 4000) return;
+    if (messages.length >= 4000) return false;
     if (!line.includes('"type"')) return;
+    if (!line.includes('"user"') && !line.includes('"assistant"')) return;
     const record = safeJsonParse(line);
     if (!record || (record.type !== 'user' && record.type !== 'assistant')) return;
     if (record.isSidechain === true || record.isMeta === true) return;

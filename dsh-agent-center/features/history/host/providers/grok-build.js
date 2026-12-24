@@ -122,11 +122,13 @@ const INJECTED_TAGS = [
   'USER_SETTINGS_CHANGE',
 ];
 
+const INJECTED_TAG_REGEXES = INJECTED_TAGS.map((tag) => new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'));
+
 /** @param {string} value @returns {string} */
 function stripInjectedContext(value) {
   let out = value;
-  for (const tag of INJECTED_TAGS) {
-    out = out.replace(new RegExp(`<${tag}\\b[^>]*>[\\s\\S]*?<\\/${tag}>`, 'gi'), ' ');
+  for (const regex of INJECTED_TAG_REGEXES) {
+    out = out.replace(regex, ' ');
   }
   out = out.replace(/<\/?user_query\b[^>]*>/gi, ' ');
   return out.replace(/\s+/g, ' ').trim();

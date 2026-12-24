@@ -509,7 +509,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
         return;
       }
       if (typeof MutationObserver !== 'undefined' && document.body) {
-        let sawCollapsed = isCollapsed();
+        const collapsedEl = document.querySelector('[data-sidebar-collapsed]');
+        let sawCollapsed = Boolean(collapsedEl);
         observer = new MutationObserver(() => {
           const nowCollapsed = isCollapsed();
           if (nowCollapsed) {
@@ -521,7 +522,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             observer = null;
           }
         });
-        observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['data-sidebar-collapsed'] });
+        if (collapsedEl) {
+          observer.observe(collapsedEl, { attributes: true, attributeFilter: ['data-sidebar-collapsed'] });
+        } else {
+          observer.observe(document.body, { attributes: true, subtree: true, attributeFilter: ['data-sidebar-collapsed'] });
+        }
       }
     }
 
@@ -575,6 +580,18 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     return Promise.resolve(null);
   }
 
+  let cachedWorkspaceCss = '';
+  function getWorkspaceCss() {
+    if (!cachedWorkspaceCss) cachedWorkspaceCss = sharedPanelCss('.dacw-root') + WORKSPACE_CSS;
+    return cachedWorkspaceCss;
+  }
+
+  function panelModeFor(width) {
+    if (width < 720) return 'narrow';
+    if (width < 960) return 'medium';
+    return 'wide';
+  }
+
   function WorkspacePage({
     locale,
     stream,
@@ -588,13 +605,14 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     lastKnownTerminal,
   }) {
     const rootRef = React.useRef(null);
+    const sidebarRef = React.useRef(null);
     const tabsRef = React.useRef(null);
     const stopResizeRef = React.useRef(null);
     const agentListRef = React.useRef(null);
     const terminalHandleRef = React.useRef(null);
     const cancelCloseRef = React.useRef(null);
 
-    const [panelWidth, setPanelWidth] = React.useState(1200);
+    const [panelMode, setPanelMode] = React.useState('wide');
     const [sidebarWidth, setSidebarWidth] = React.useState(readSidebarWidth);
     const [sidebarCollapsed, setSidebarCollapsed] = React.useState(false);
     const [drawerOpen, setDrawerOpen] = React.useState(false);
@@ -621,8 +639,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const prevStatesRef = React.useRef(new Map());
 
     const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
-    const isNarrow = panelWidth < 720;
-    const isMedium = panelWidth >= 720 && panelWidth < 960;
+    const isNarrow = panelMode === 'narrow';
+    const isMedium = panelMode === 'medium';
     const effectiveRail = !isNarrow && sidebarCollapsed;
 
     // Auto-collapse DSH left sidebar when entering Workspace; restore on leave/unmount.
@@ -632,16 +650,22 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       return () => ctrl.leave();
     }, []);
 
-    // Measure Workspace panel width (not window width) per Section 6.1.
+    // Measure Workspace panel width breakpoint only (avoid per-pixel React re-renders and forced reflow).
     React.useEffect(() => {
       const el = rootRef.current;
       if (!el || typeof ResizeObserver === 'undefined') return;
-      const update = () => {
-        const w = el.clientWidth;
-        if (w > 0) setPanelWidth(w);
+      const applyWidth = (w) => {
+        if (w > 0) {
+          const next = panelModeFor(w);
+          setPanelMode((prev) => (prev === next ? prev : next));
+        }
       };
-      update();
-      const ro = new ResizeObserver(update);
+      applyWidth(el.clientWidth);
+      const ro = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        const w = entry?.contentRect?.width || el.clientWidth;
+        applyWidth(w);
+      });
       ro.observe(el);
       return () => ro.disconnect();
     }, []);
@@ -675,11 +699,13 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       return () => clearTimeout(timer);
     }, [connected, disconnectedSince]);
 
-    // Periodic 30s tick for elapsed working durations.
+    // Periodic 30s tick for elapsed working durations (idle when no terminal is working).
+    const hasWorkingTerminal = terminals.some((t) => t.status?.state === 'working');
     React.useEffect(() => {
+      if (!hasWorkingTerminal) return;
       const id = setInterval(() => setNowMs(Date.now()), 30_000);
       return () => clearInterval(id);
-    }, []);
+    }, [hasWorkingTerminal]);
 
     const loadCatalog = React.useCallback(() => {
       workspaceApi.catalog().then((res) => {
@@ -717,19 +743,23 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       || activeSpaces[0]
       || null;
 
-    const displayedAgents = sortAgents(
+    const sortedAllAgents = React.useMemo(() => sortAgents(terminals), [terminals]);
+
+    const displayedAgents = React.useMemo(() => (
       agentScope === 'current' && currentSpaceKey
-        ? terminals.filter((t) => (comparablePath(t.projectPath) || '::unknown') === currentSpaceKey)
-        : terminals,
-    );
+        ? sortedAllAgents.filter((t) => (comparablePath(t.projectPath) || '::unknown') === currentSpaceKey)
+        : sortedAllAgents
+    ), [sortedAllAgents, agentScope, currentSpaceKey]);
 
     const topBarSpaceKey = activeTermSpaceKey || currentSpaceKey;
     const topBarSpace = activeSpaces.find((s) => s.key === topBarSpaceKey)
       || otherSpaces.find((s) => s.key === topBarSpaceKey)
       || currentSpace;
-    const topBarTabs = topBarSpaceKey
-      ? terminals.filter((t) => (comparablePath(t.projectPath) || '::unknown') === topBarSpaceKey)
-      : [];
+    const topBarTabs = React.useMemo(() => (
+      topBarSpaceKey
+        ? terminals.filter((t) => (comparablePath(t.projectPath) || '::unknown') === topBarSpaceKey)
+        : []
+    ), [terminals, topBarSpaceKey]);
 
     // Keep a keyboard/sidebar selection visible even when the tab strip overflows.
     React.useLayoutEffect(() => {
@@ -1046,17 +1076,31 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       const startX = event.clientX;
       const startW = sidebarWidth;
       let lastW = startW;
+      let dragRafId = 0;
       setResizing(true);
+      const applyDomWidth = () => {
+        dragRafId = 0;
+        if (sidebarRef.current) sidebarRef.current.style.width = `${lastW}px`;
+      };
       const onMove = (e) => {
         lastW = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(startW + (e.clientX - startX))));
-        setSidebarWidth(lastW);
+        if (!dragRafId) {
+          if (typeof requestAnimationFrame === 'function') {
+            dragRafId = requestAnimationFrame(applyDomWidth);
+          } else {
+            applyDomWidth();
+          }
+        }
       };
       const onUp = () => {
         stopResizeRef.current?.();
         setResizing(false);
+        setSidebarWidth(lastW);
         writeSidebarWidth(lastW);
       };
       stopResizeRef.current = () => {
+        if (dragRafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(dragRafId);
+        dragRafId = 0;
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onUp);
         window.removeEventListener('pointercancel', onUp);
@@ -1117,7 +1161,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             }, h(UiIcon, { name: 'sidebar' })),
           ),
           h('div', { className: 'dacw-rail-list', ref: agentListRef },
-            sortAgents(terminals).map((term, idx) => {
+            sortedAllAgents.map((term, idx) => {
               const st = term.status?.state || 'unknown';
               const stLabel = tr(locale, `status.${st}`);
               return h('button', {
@@ -1144,6 +1188,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
           ),
         )
       : h('aside', {
+          ref: sidebarRef,
           className: `dacw-sidebar${isNarrow ? ' is-drawer' : ''}`,
           style: isNarrow ? undefined : { width: `${sidebarWidth}px` },
           'aria-label': tr(locale, 'spaces'),
@@ -1265,7 +1310,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const modPrefix = isMac ? '⌘⇧' : 'Ctrl+Shift+';
 
     return h('div', { style: { '--dacw-error': statusColors.error, '--dacw-done': statusColors.done }, className: `dacw-root${resolvedTheme.uiDark ? ' is-dark' : ''}${resizing ? ' is-resizing' : ''}`, ref: rootRef },
-      h('style', null, sharedPanelCss('.dacw-root') + WORKSPACE_CSS),
+      h('style', null, getWorkspaceCss()),
       h('div', { className: 'dacw-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveAnnouncement),
 
       !isNarrow ? sidebarContent : null,

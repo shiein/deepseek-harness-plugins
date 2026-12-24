@@ -270,7 +270,9 @@ void main() {
     function syncAtlas(layout, fontCache) {
       const slotW = Math.max(1, Math.ceil(layout.cellW * layout.dpr));
       const slotH = Math.max(1, Math.ceil(layout.cellH * layout.dpr));
-      const key = `${fontCache.key}|${slotW}x${slotH}`;
+      // Key by font + physical slot dimensions only (not fractional CSS cellW/cellH),
+      // so +/-1 col window resize on Windows fractional DPR (1.25/1.5/1.75) never rebuilds the atlas.
+      const key = `${fontCache.atlasFontKey}|${slotW}x${slotH}`;
       if (key === atlasKey) return false;
       atlasKey = key;
       atlas.configure({
@@ -295,18 +297,20 @@ void main() {
     }
 
     function isUnambiguousBmpCode(code) {
-      return (code >= 0x3000 && code <= 0x9FFF)
+      return (code >= 0x2010 && code <= 0x27BF && code !== 0x200D && code !== 0x20E3)
+        || (code >= 0x3000 && code <= 0x9FFF)
         || (code >= 0xAC00 && code <= 0xD7AF)
         || (code >= 0xFF00 && code <= 0xFFEF);
     }
 
-    function packRow(buf, row, sel, hoveredLink, metaHeld, cursorInfo, colorTables, reusableCell) {
+    function packRow(buf, row, sel, hoveredLink, metaHeld, cursorInfo, colorTables, reusableCell, cellPxW = 0) {
       const bufY = buf.viewportY + row;
       const line = buf.getLine(bufY);
       let vboRow = row + rowRingOffset;
       if (vboRow >= rows) vboRow -= rows;
       const rowOffset = vboRow * cols * 4;
       const slotW = atlas.getSlotW();
+      const useExactWideStep = cellPxW > 0 && Math.abs(cellPxW - slotW) > 1e-3;
 
       const defBgAbgr = colorTables.defaultBgAbgr;
       const defBgInt = colorTables.defaultBgInt;
@@ -535,7 +539,12 @@ void main() {
                 }
                 atlasWord = word;
                 if (cellWidth === 2 && word !== 0) {
-                  rightGlyphWord = (word + slotW) >>> 0;
+                  // On Windows fractional DPR (e.g. cellPxW = 9.75), match exact snapped left-cell width
+                  // so the right half of a CJK/emoji glyph continues seamlessly with zero 1px cut.
+                  const leftStep = useExactWideStep
+                    ? Math.max(1, Math.min(slotW, Math.round((col + 1) * cellPxW) - Math.round(col * cellPxW)))
+                    : slotW;
+                  rightGlyphWord = (word + leftStep) >>> 0;
                   rightGlyphFg = outFg;
                   hasRightHalf = true;
                 }

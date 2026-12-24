@@ -1,7 +1,7 @@
 // Serialized by build.mjs. Must remain self-contained (no top-level imports or external variables).
 export function createTerminalThemeModule() {
   const STORAGE_KEY = 'dsh-agent-workspace:always-dark';
-  const FALLBACK_FONT = 'ui-monospace, "SF Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei", monospace';
+  const FALLBACK_FONT = 'ui-monospace, "SF Mono", Menlo, "Cascadia Mono", Consolas, "PingFang SC", "Microsoft YaHei", monospace';
 
   // Exact WCAG-checked ANSI 16-color palettes from workspace-development.md Section 7.3.
   const ANSI_LIGHT = [

@@ -170,14 +170,11 @@ function normalizeUsage(usage) {
  */
 async function scanPlaintextDatabase(ctx, path) {
   const { utils, cache } = ctx;
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') throw new Error(`Trae: database disappeared during the scan (${path})`);
-    else parts.push('-');
-  }
-  const fingerprint = parts.join('|');
+  // Exclude -shm: read-only WAL open touches -shm mtime and would bust cache on every scan.
+  const [mainStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!mainStat || !mainStat.isFile) throw new Error(`Trae: database disappeared during the scan (${path})`);
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  const fingerprint = `${mainStat.size}:${Math.round(mainStat.mtimeMs)}|${walPart}`;
   const cached = checkedUsageCache(cache, path, fingerprint);
   if (cached) return cached;
 

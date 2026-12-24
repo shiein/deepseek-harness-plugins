@@ -73,12 +73,13 @@ export function createGlyphAtlasModule() {
     if (!chars) return false;
     if (chars.length === 1) {
       if (code < 0x203C) return false;
-      if (code >= 0x2500 && code <= 0x259F) return false;
-      if (code >= 0x2800 && code <= 0x28FF) return false;
-      if (code >= 0x3000 && code <= 0x30FF) return false;
-      if (code >= 0x4E00 && code <= 0x9FFF) return false;
-      if (code >= 0xE0B0 && code <= 0xE0B3) return false;
-      if (code >= 0xFF00 && code <= 0xFFEF) return false;
+      if (code >= 0x2190 && code <= 0x2319) return false; // Arrows, math, misc technical (non-emoji)
+      if (code >= 0x2500 && code <= 0x25FF) return false; // Box, Block, Geometric Shapes (● ■ ▲)
+      if (code >= 0x2800 && code <= 0x28FF) return false; // Braille
+      if (code >= 0x3000 && code <= 0x30FF) return false; // CJK punct & Kana
+      if (code >= 0x4E00 && code <= 0x9FFF) return false; // CJK Unified
+      if (code >= 0xE0B0 && code <= 0xE0B3) return false; // Powerline
+      if (code >= 0xFF00 && code <= 0xFFEF) return false; // Fullwidth
       return code <= 0x3299;
     }
     if (code >= 0x1F000) return true;
@@ -113,10 +114,29 @@ export function createGlyphAtlasModule() {
   function createGlyphAtlas({ gl, drawGeometricCell, maxTexSize = MAX_ATLAS_DIM }) {
     const tex = gl.createTexture();
     const maxDim = Math.min(MAX_ATLAS_DIM, Math.max(512, maxTexSize || MAX_ATLAS_DIM));
+    // Keep scratch1/scratch2 GPU-backed (no willReadFrequently) for fast Windows D3D11/ANGLE texSubImage2D.
+    // Use a separate lazy CPU probe canvas ONLY for rare potential color emoji detection.
     const scratch1 = document.createElement('canvas');
     const scratch2 = document.createElement('canvas');
-    const sCtx1 = scratch1.getContext('2d', { willReadFrequently: true });
-    const sCtx2 = scratch2.getContext('2d', { willReadFrequently: true });
+    const sCtx1 = scratch1.getContext('2d');
+    const sCtx2 = scratch2.getContext('2d');
+    let probeCanvas = null;
+    let probeCtx = null;
+
+    function detectEmojiColor(sourceCanvas, pw, ph) {
+      if (!probeCanvas) {
+        probeCanvas = document.createElement('canvas');
+        probeCtx = probeCanvas.getContext('2d', { willReadFrequently: true });
+      }
+      if (!probeCtx) return false;
+      if (probeCanvas.width !== pw || probeCanvas.height !== ph) {
+        probeCanvas.width = pw;
+        probeCanvas.height = ph;
+      }
+      probeCtx.clearRect(0, 0, pw, ph);
+      probeCtx.drawImage(sourceCanvas, 0, 0);
+      return detectColorCanvas(probeCtx, pw, ph);
+    }
 
     const asciiCache = new Int32Array(4 * 128);
     const geoBoxCache = new Int32Array(160);      // U+2500..U+259F
@@ -161,6 +181,53 @@ export function createGlyphAtlasModule() {
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, size, size, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
     }
 
+    function prewarmRegularAscii() {
+      // Pre-rasterize all 94 printable ASCII chars (0x21..0x7E) into one batched strip upload per shelf row.
+      const strip = document.createElement('canvas');
+      const sCtx = strip.getContext('2d');
+      if (!sCtx) return;
+      const perRow = Math.floor(atlasSize / slotW);
+      if (perRow <= 0) return;
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+
+      let code = 0x21;
+      while (code <= 0x7E) {
+        const count = Math.min(perRow, 0x7E - code + 1);
+        const first = allocator.alloc(1);
+        if (first.action !== 'ok') return;
+        const startX = first.x;
+        const startY = first.y;
+        let placed = 1;
+        while (placed < count) {
+          const next = allocator.alloc(1);
+          if (next.action !== 'ok' || next.y !== startY) break;
+          placed += 1;
+        }
+        const stripW = placed * slotW;
+        if (strip.width !== stripW || strip.height !== slotH) {
+          strip.width = stripW;
+          strip.height = slotH;
+        }
+        sCtx.setTransform(1, 0, 0, 1, 0, 0);
+        sCtx.clearRect(0, 0, stripW, slotH);
+        sCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        sCtx.font = fonts[0];
+        sCtx.textBaseline = 'alphabetic';
+        sCtx.fillStyle = '#ffffff';
+        sCtx.globalAlpha = 1;
+        for (let i = 0; i < placed; i += 1) {
+          const c = code + i;
+          sCtx.fillText(ASCII_STR[c], (i * slotW) / dpr, baselineOffset);
+          asciiCache[c] = packAtlasWord(startX + i * slotW, startY, false);
+        }
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, startX, startY, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+        code += placed;
+      }
+    }
+
     function configure(params) {
       slotW = Math.max(1, params.slotW);
       slotH = Math.max(1, params.slotH);
@@ -178,6 +245,7 @@ export function createGlyphAtlasModule() {
       clearCaches();
       allocator = createAtlasAllocator(slotW, slotH, INITIAL_ATLAS_DIM, maxDim);
       allocateTexture(allocator.getSize());
+      prewarmRegularAscii();
       atlas.didReset = true;
     }
 
@@ -321,7 +389,7 @@ export function createGlyphAtlasModule() {
         sCtx.restore();
       }
 
-      const isColor = mightBeColorEmoji(code, chars) ? detectColorCanvas(sCtx, pw, slotH) : false;
+      const isColor = mightBeColorEmoji(code, chars) ? detectEmojiColor(spanCols === 2 ? scratch2 : scratch1, pw, slotH) : false;
       uploadScratch(spanCols, slot.x, slot.y);
       const word = packAtlasWord(slot.x, slot.y, isColor);
       if (isSingleCp) {

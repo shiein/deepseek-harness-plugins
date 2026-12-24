@@ -125,14 +125,11 @@ function decodeThreadData(utils, dataType, buffer) {
  */
 async function scanDatabase(ctx, path) {
   const { utils, cache } = ctx;
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return { cells: [], threads: 0, parsed: 0 };
-    else parts.push('-');
-  }
-  const fingerprint = parts.join('|');
+  // Exclude -shm: read-only WAL open touches -shm mtime and would bust cache on every scan.
+  const [fileStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!fileStat || !fileStat.isFile) return { cells: [], threads: 0, parsed: 0 };
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  const fingerprint = `${fileStat.size}:${Math.round(fileStat.mtimeMs)}|${walPart}`;
   const cached = cache.get(path, fingerprint);
   if (cached) {
     return { cells: cached, threads: cached.length > 0 ? -1 : 0, parsed: -1 };
@@ -140,8 +137,6 @@ async function scanDatabase(ctx, path) {
 
   /** @type {import('../scanner-types.js').Cell[]} */
   const cells = [];
-  const fileStat = await utils.statSafe(path);
-  if (!fileStat || !fileStat.isFile) return { cells, threads: 0, parsed: 0 };
 
   let db = null;
   let threads = 0;
@@ -167,7 +162,13 @@ async function scanDatabase(ctx, path) {
     for (const row of rows) {
       if (ctx.signal.aborted) break;
       threads += 1;
-      const text = decodeThreadData(utils, row?.data_type, row?.data ? Buffer.from(row.data) : null);
+      const rawData = row?.data;
+      const buf = Buffer.isBuffer(rawData)
+        ? rawData
+        : rawData instanceof Uint8Array
+          ? Buffer.from(rawData.buffer, rawData.byteOffset, rawData.byteLength)
+          : null;
+      const text = decodeThreadData(utils, row?.data_type, buf);
       if (!text) continue;
       let thread;
       try {

@@ -30,12 +30,19 @@ export function createClient(require, factories, createTerminalView, createTermi
   }
 
   function apply(ctx) {
-    const panels = Object.fromEntries(features.map((id) => [id, factories[id](React, ctx)]));
+    const memoize = (Comp) => (typeof React.memo === 'function' && typeof Comp === 'function' ? React.memo(Comp) : Comp);
+    const panels = Object.fromEntries(features.map((id) => {
+      const panel = factories[id](React, ctx);
+      return [id, { ...panel, Page: memoize(panel.Page) }];
+    }));
     const wsClient = createWorkspaceClient(React, ctx, workspace, themeMod, rendererMod?.createTerminalRenderer || null);
-    const { WorkspacePage, sortAgents } = wsClient;
+    const WorkspacePage = memoize(wsClient.WorkspacePage);
+    const { sortAgents } = wsClient;
     const getLocale = () => panels.assets.props.t.currentLocale();
     const getLabels = () => labels[getLocale() === 'en' ? 'en' : 'zh'];
     const stream = createWorkspaceStream();
+    let cachedWsShellCss = '';
+    const getWsShellCss = () => cachedWsShellCss || (cachedWsShellCss = `${css}\n.dac-terminal-view { ${terminalCss} }`);
 
     const STATE_KEY = 'dsh-agent-center:nav';
     let rememberedNav = null;
@@ -145,6 +152,12 @@ export function createClient(require, factories, createTerminalView, createTermi
         setActiveTerminalId(id);
       }, []);
 
+      const onBackToCenter = React.useCallback(() => setMode('manage'), []);
+      const onGoToHistory = React.useCallback(() => {
+        setActiveTab('history');
+        setMode('manage');
+      }, []);
+
       function onTabKey(event, index) {
         const tabs = tablist.current?.querySelectorAll('[role="tab"]');
         if (!tabs || tabs.length === 0) return;
@@ -176,7 +189,7 @@ export function createClient(require, factories, createTerminalView, createTermi
       if (mode === 'workspace') {
         const lastKnown = activeTerminalId ? lastKnownMapRef.current.get(activeTerminalId) || null : null;
         return h('div', { className: 'dac-root' },
-          h('style', null, `${css}\n.dac-terminal-view { ${terminalCss} }`),
+          h('style', null, getWsShellCss()),
           h(WorkspacePage, {
             locale,
             stream,
@@ -185,11 +198,8 @@ export function createClient(require, factories, createTerminalView, createTermi
             disconnectedSince,
             activeTerminalId,
             onSelectTerminal,
-            onBackToCenter: () => setMode('manage'),
-            onGoToHistory: () => {
-              setActiveTab('history');
-              setMode('manage');
-            },
+            onBackToCenter,
+            onGoToHistory,
             lastKnownTerminal: lastKnown,
           }),
         );

@@ -9,7 +9,7 @@
 
 import fs from 'node:fs/promises';
 import { join } from 'node:path';
-import { loadProviders } from './providers/index.js';
+import { loadProviders, getProviderById } from './providers/index.js';
 import { HistoryCache, cachePathIn } from './cache.js';
 import { makeScanContext } from './context.js';
 import { runWithConcurrency } from './concurrency.js';
@@ -240,8 +240,7 @@ function normalizeResume(meta) {
  * @param {AbortSignal} signal
  */
 export async function readSessionViaProvider(dataDir, config, session, signal) {
-  const providers = await loadProviders();
-  const provider = providers.find((entry) => entry.meta?.id === session.agentId);
+  const provider = await getProviderById(session.agentId);
   if (!provider || typeof provider.readMessages !== 'function') {
     return { supported: false, messages: [] };
   }

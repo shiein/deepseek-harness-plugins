@@ -652,6 +652,7 @@ export function createTerminalRendererFactory(deps) {
     const metricsCtx = metricsCanvas.getContext('2d');
     const fontCache = {
       key: '',
+      atlasFontKey: '',
       fonts: ['', '', '', ''],
       maxBatchCols: [1, 1, 1, 1],
       baselineOffset: 12,
@@ -810,6 +811,7 @@ export function createTerminalRendererFactory(deps) {
       const key = `${fontFamily}|${fontSize}|${layout.cellW.toFixed(3)}|${layout.cellH.toFixed(3)}|${layout.dpr}`;
       if (fontCache.key === key) return;
       fontCache.key = key;
+      fontCache.atlasFontKey = `${fontFamily}|${fontSize}|${layout.dpr}`;
       fontCache.fonts[0] = `${fontSize}px ${fontFamily}`;
       fontCache.fonts[1] = `700 ${fontSize}px ${fontFamily}`;
       fontCache.fonts[2] = `italic ${fontSize}px ${fontFamily}`;
@@ -855,8 +857,9 @@ export function createTerminalRendererFactory(deps) {
       if (changed || canvas.width !== next.pixelWidth || canvas.height !== next.pixelHeight) {
         canvas.width = next.pixelWidth;
         canvas.height = next.pixelHeight;
-        canvas.style.width = `${next.width}px`;
-        canvas.style.height = `${next.height}px`;
+        // Align CSS size to pixelSize/dpr for exact 1:1 physical pixel mapping on fractional DPR (1.25/1.5/1.75).
+        canvas.style.width = `${next.pixelWidth / next.dpr}px`;
+        canvas.style.height = `${next.pixelHeight / next.dpr}px`;
         backend?.ensureCapacity?.(next.cols, next.rows);
         backend?.markUniformsDirty?.();
         backend?.invalidateHashes?.();
@@ -901,7 +904,7 @@ export function createTerminalRendererFactory(deps) {
         thumb.style.height = `${thumbH}px`;
         lastThumbH = thumbH;
       }
-      if (thumbTop !== lastThumbTop || lastThumbH === thumbH) {
+      if (thumbTop !== lastThumbTop) {
         thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
         lastThumbTop = thumbTop;
       }
@@ -1041,6 +1044,13 @@ export function createTerminalRendererFactory(deps) {
           dirtyAll = true;
           if (backend.kind === '2d') forceClear2D = true;
         }
+      } else if (!forceFullRepack && backend.kind === 'webgl2' && lastPaintedViewportY >= 0
+        && lastBufferType === buf.type && lastPaintedBaseY >= 0 && buf.baseY > lastPaintedBaseY
+        && delta > 0 && delta < layout.rows) {
+        // Streaming output fast-path: rotate GPU ring buffer by scroll delta BEFORE diff-packing.
+        // Unchanged scrolled-up rows hit byte-for-byte cache equality in cellData and skip VBO upload.
+        backend.shiftRows(delta, layout);
+        dirtyAll = true;
       } else if (!forceFullRepack && (delta !== 0 || !sameBuffer) && lastPaintedViewportY >= 0) {
         dirtyAll = true;
         if (backend.kind === '2d' && (delta !== 0 || lastBufferType !== buf.type)) forceClear2D = true;
@@ -1049,14 +1059,17 @@ export function createTerminalRendererFactory(deps) {
       if (forceFullRepack) dirtyAll = true;
 
       if (backend.kind === 'webgl2') {
+        const cellPxW = layout.cellW * layout.dpr;
+        // Clear didReset set by syncAtlas() so we only repack if the atlas grows/wraps mid-frame.
+        backend.atlas.didReset = false;
         if (dirtyAll) {
           for (let row = 0; row < layout.rows; row += 1) {
-            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell, cellPxW);
           }
         } else {
           for (const row of dirtyRows) {
             if (row >= 0 && row < layout.rows) {
-              backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+              backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell, cellPxW);
             }
           }
         }
@@ -1064,7 +1077,7 @@ export function createTerminalRendererFactory(deps) {
         if (backend.atlas.didReset) {
           backend.atlas.didReset = false;
           for (let row = 0; row < layout.rows; row += 1) {
-            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell, cellPxW);
           }
           backend.markAllDirty();
         }

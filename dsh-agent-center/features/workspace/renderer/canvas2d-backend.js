@@ -61,7 +61,8 @@ export function createCanvas2DBackendModule() {
     function shiftRows(delta, layout) {
       if (delta === 0 || Math.abs(delta) >= rows) return false;
       const rowPx = layout.cellH * layout.dpr;
-      if (Math.abs(rowPx - Math.round(rowPx)) >= 0.01) return false;
+      // Allow up to 0.05px tolerance from DomRenderer CSS height rounding on Windows 1.25/1.5/1.75 DPR.
+      if (Math.abs(rowPx - Math.round(rowPx)) >= 0.05) return false;
       const shiftPx = Math.round(Math.abs(delta) * rowPx);
       const copyH = layout.pixelHeight - shiftPx;
       if (copyH <= 0) return false;

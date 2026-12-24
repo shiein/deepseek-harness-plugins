@@ -72,9 +72,10 @@ function coerceEpochMs(value) {
 
 /** @param {unknown} raw @returns {any|null} */
 function parseJson(raw) {
-  if (raw && typeof raw === 'object' && !Buffer.isBuffer(raw)) return raw;
+  if (raw && typeof raw === 'object' && !(raw instanceof Uint8Array)) return raw;
   let text;
   if (Buffer.isBuffer(raw)) text = raw.toString('utf8');
+  else if (raw instanceof Uint8Array) text = Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength).toString('utf8');
   else if (typeof raw === 'string') text = raw;
   else return null;
   if (text.trim() === '') return null;
@@ -87,14 +88,11 @@ function parseJson(raw) {
 
 /** @param {string} path @returns {Promise<string>} */
 async function sqliteFingerprint(utils, path) {
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return '';
-    else parts.push('-');
-  }
-  return parts.join('|');
+  // Exclude -shm: read-only WAL open touches -shm mtime and would bust cache on every scan.
+  const [mainStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!mainStat || !mainStat.isFile) return '';
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  return `${mainStat.size}:${Math.round(mainStat.mtimeMs)}|${walPart}`;
 }
 
 /**
@@ -192,10 +190,12 @@ async function scanDatabase(ctx, path) {
     if (tables.has('cursorDiskKV')) {
       /** @type {Map<string, {model: string, updatedAt: number|null}>} */
       const composers = new Map();
-      for (const row of utils.querySqlite(
-        db,
-        "SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'",
-      )) {
+      // Range predicates use the BINARY primary-key B-tree index; .iterate() streams rows without peak RAM bloat.
+      const composerStmt = db.prepare(
+        "SELECT key, value FROM cursorDiskKV WHERE key >= 'composerData:' AND key < 'composerData;'",
+      );
+      for (const row of composerStmt.iterate()) {
+        if (ctx.signal.aborted) break;
         const composerId = String(row?.key || '').slice('composerData:'.length);
         const composer = parseJson(row?.value);
         if (!composerId || !composer) continue;
@@ -204,10 +204,10 @@ async function scanDatabase(ctx, path) {
           updatedAt: coerceEpochMs(composer?.lastUpdatedAt) ?? coerceEpochMs(composer?.createdAt) ?? null,
         });
       }
-      for (const row of utils.querySqlite(
-        db,
-        "SELECT key, value FROM cursorDiskKV WHERE key LIKE 'bubbleId:%'",
-      )) {
+      const bubbleStmt = db.prepare(
+        "SELECT key, value FROM cursorDiskKV WHERE key >= 'bubbleId:' AND key < 'bubbleId;'",
+      );
+      for (const row of bubbleStmt.iterate()) {
         if (ctx.signal.aborted) break;
         const bubble = parseJson(row?.value);
         if (!bubble) continue;

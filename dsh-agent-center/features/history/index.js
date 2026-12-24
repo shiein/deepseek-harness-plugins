@@ -27,8 +27,8 @@ import { runWithConcurrency } from './host/concurrency.js';
 import { loadSnapshot } from './host/scanner.js';
 import { loadProviders } from './host/providers/index.js';
 import { TranscriptReaderPool } from './host/transcript-reader-pool.js';
-import { TranscriptReader, buildTimeline } from './host/transcript.js';
-import { buildLaunchPlan, copyableCommand, resolveExecutable } from './host/launch.js';
+import { TranscriptReader, buildTimeline, lowerSearchText } from './host/transcript.js';
+import { buildLaunchPlan, copyableCommand, resolveExecutableAsync } from './host/launch.js';
 import { comparablePath, normalizeProjectPath, projectKey, projectName, snapshotSignature } from './host/model.js';
 import { OpenedProjects } from './host/opened-projects.js';
 
@@ -162,20 +162,75 @@ export function apply(ctx, config = {}) {
     },
   });
 
+  // Short-lived stat cache dedupes hundreds of identical stat() calls when sessions share one SQLite DB.
+  const versionStatCache = new Map();
+  const VERSION_STAT_TTL_MS = 500;
+
   // Transcript reads (synchronous SQLite for several agents) run off the Host thread.
   const readerPool = new TranscriptReaderPool(TRANSCRIPT_WORKER_URL, { dataDir, config });
   const reader = new TranscriptReader({
     read: (session) => readerPool.read(session),
     version: async (session) => {
-      const sourceVersion = `${session.sourcePath}:${session.ref?.summariesFingerprint || ''}`;
+      const sourcePath = session.sourcePath;
+      const sourceVersion = `${sourcePath}:${session.ref?.summariesFingerprint || ''}`;
+      const now = Date.now();
+      const cached = versionStatCache.get(sourcePath);
+      if (cached && now - cached.at < VERSION_STAT_TTL_MS) {
+        return cached.suffix ? `${sourceVersion}${cached.suffix}` : sourceVersion;
+      }
       try {
-        const info = await stat(session.sourcePath);
-        return `${sourceVersion}:${info.size}:${info.mtimeMs}`;
+        const info = await stat(sourcePath);
+        const suffix = `:${info.size}:${info.mtimeMs}`;
+        if (versionStatCache.size >= 2000) versionStatCache.clear();
+        versionStatCache.set(sourcePath, { suffix, at: now });
+        return `${sourceVersion}${suffix}`;
       } catch {
+        if (versionStatCache.size >= 2000) versionStatCache.clear();
+        versionStatCache.set(sourcePath, { suffix: '', at: now });
         return sourceVersion; // sourcePath is display text for some agents; the snapshot's updatedAt still applies
       }
     },
   });
+
+  // Lazily maintained O(1) indexes and pre-serialized JSON string for the current snapshot.
+  let indexedSnapshot = null;
+  let sessionById = new Map();
+  let agentById = new Map();
+  let cachedSnapshotJson = 'null';
+  const dataDirJson = JSON.stringify(dataDir);
+
+  function ensureSnapshotIndex(current) {
+    if (current === indexedSnapshot) return;
+    indexedSnapshot = current;
+    sessionById = new Map();
+    agentById = new Map();
+    cachedSnapshotJson = current ? JSON.stringify(current) : 'null';
+    if (!current) return;
+    for (const s of current.sessions || []) sessionById.set(s.id, s);
+    for (const a of current.agents || []) agentById.set(a.id, a);
+  }
+
+  function writeSnapshotResponse(res, current, since, isScanning) {
+    if (current && typeof since === 'string' && since !== '' && current.signature === since) {
+      writeJson(res, 200, {
+        ok: true,
+        scanning: isScanning,
+        dataDir,
+        unchanged: true,
+        signature: current.signature,
+        scannedAt: current.scannedAt,
+        durationMs: current.durationMs,
+      });
+      return;
+    }
+    ensureSnapshotIndex(current);
+    try {
+      res.writeHead(200, JSON_HEADERS);
+      res.end(`{"ok":true,"scanning":${isScanning},"dataDir":${dataDirJson},"snapshot":${cachedSnapshotJson}}`);
+    } catch {
+      // Socket may already be gone.
+    }
+  }
 
   /** Load the last persisted snapshot once (never scans). */
   async function getSnapshot() {
@@ -216,7 +271,8 @@ export function apply(ctx, config = {}) {
   async function findSession(id) {
     const current = await getSnapshot();
     if (!current) return null;
-    return current.sessions.find((session) => session.id === id) || null;
+    ensureSnapshotIndex(current);
+    return sessionById.get(id) || null;
   }
 
   /**
@@ -224,7 +280,7 @@ export function apply(ctx, config = {}) {
    * recently active SEARCH_FULLTEXT_SESSIONS (transcripts are read on the worker and cached), within
    * a time budget. The answer says how far the full-text part got.
    */
-  async function search(raw) {
+  async function search(raw, signal) {
     const query = String(raw).trim().slice(0, 200);
     const needle = query.toLowerCase();
     if (needle.length < 2) return { query, hits: [], fullText: { searched: 0, total: 0, complete: true } };
@@ -252,18 +308,20 @@ export function apply(ctx, config = {}) {
     // Sessions that matched by title this time are still full-text candidates of the next query.
     reader.retainSearch(new Set([...seen, ...candidates.map((session) => session.id)]));
     const deadline = Date.now() + SEARCH_BUDGET_MS;
+    const searchSignal = signal || new AbortController().signal;
     let searched = 0;
     await runWithConcurrency(candidates, 4, async (session) => {
-      if (Date.now() > deadline || hits.length >= SEARCH_LIMIT) return;
+      if (searchSignal.aborted || Date.now() > deadline || hits.length >= SEARCH_LIMIT) return;
       let texts;
       try {
-        texts = await reader.getSearchText(session, new AbortController().signal);
+        texts = await reader.getSearchText(session, searchSignal);
       } catch {
         return;
       }
+      if (searchSignal.aborted) return;
       searched += 1;
       for (const message of texts) {
-        const index = message.text.toLowerCase().indexOf(needle);
+        const index = lowerSearchText(message).indexOf(needle);
         if (index >= 0) { add(session, 'message', snippetAround(message.text, index, needle.length), message.ts); break; }
       }
     });
@@ -282,7 +340,7 @@ export function apply(ctx, config = {}) {
         try {
           const current = await getSnapshot();
           const since = requestUrl(request).searchParams.get('since');
-          writeJson(response, 200, { ok: true, scanning: scanning !== null, dataDir, ...snapshotPayload(current, since) });
+          writeSnapshotResponse(response, current, since, scanning !== null);
         } catch (error) {
           writeJson(response, 500, { ok: false, error: error instanceof Error ? error.message : String(error) });
         }
@@ -299,7 +357,7 @@ export function apply(ctx, config = {}) {
           const since = requestUrl(request).searchParams.get('since');
           const { snapshot: next } = await ensureScan();
           logger?.info?.(`[agent-history] scan finished in ${Date.now() - started}ms: ${next.totals.sessions} sessions, ${next.totals.agents} agents`);
-          writeJson(response, 200, { ok: true, scanning: false, dataDir, ...snapshotPayload(next, since) });
+          writeSnapshotResponse(response, next, since, false);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           logger?.warn?.(`[agent-history] scan failed: ${message}`);
@@ -358,13 +416,19 @@ export function apply(ctx, config = {}) {
           : matching;
         try {
           const abort = new AbortController();
+          const onClose = () => abort.abort();
+          request.on?.('close', onClose);
           const loaded = await runWithConcurrency(chosen, 4, async (session) => {
+            if (abort.signal.aborted) return null;
             const entry = await reader.getForTimeline(session, abort.signal);
             if (entry.error !== undefined) {
               logger?.warn?.(`[agent-history] transcript read failed for ${session.id}: ${entry.error}`);
             }
             return { session, messages: entry.messages, error: entry.error, truncated: entry.truncated === true };
+          }).finally(() => {
+            request.off?.('close', onClose);
           });
+          if (abort.signal.aborted) return;
           const readable = loaded.filter(Boolean);
           const failedSessions = readable
             .filter((item) => item.error !== undefined)
@@ -399,9 +463,10 @@ export function apply(ctx, config = {}) {
         const body = await readJsonBody(request);
         if (!body || typeof body.sessionId !== 'string') return writeJson(response, 400, { ok: false, error: 'sessionId required' });
         const current = await getSnapshot();
-        const session = current?.sessions.find((entry) => entry.id === body.sessionId);
+        ensureSnapshotIndex(current);
+        const session = sessionById.get(body.sessionId);
         if (!session) return writeJson(response, 404, { ok: false, error: 'unknown session' });
-        const agent = current?.agents.find((entry) => entry.id === session.agentId);
+        const agent = agentById.get(session.agentId);
         if (!agent) return writeJson(response, 404, { ok: false, error: 'unknown agent' });
         const plan = buildLaunchPlan(agent, session, config);
         if (plan.kind === 'unsupported') return writeJson(response, 200, { ok: false, plan, error: plan.reason });
@@ -418,7 +483,16 @@ export function apply(ctx, config = {}) {
         });
       },
     },
-    jsonRoute(ROUTES.search, 'GET', async (_body, request) => search(requestUrl(request).searchParams.get('q') || '')),
+    jsonRoute(ROUTES.search, 'GET', async (_body, request) => {
+      const abort = new AbortController();
+      const onClose = () => abort.abort();
+      request.on?.('close', onClose);
+      try {
+        return await search(requestUrl(request).searchParams.get('q') || '', abort.signal);
+      } finally {
+        request.off?.('close', onClose);
+      }
+    }),
     jsonRoute(ROUTES.projects, 'GET', async () => ({ projects: await opened.list() })),
     jsonRoute(ROUTES.projectsOpen, 'POST', async (body) => ({ projects: await opened.open(body.path) })),
     jsonRoute(ROUTES.projectsRemove, 'POST', async (body) => ({ projects: await opened.remove(body) })),
@@ -479,9 +553,10 @@ export function apply(ctx, config = {}) {
     getSnapshot: () => getSnapshot(),
     buildResumePlan: async (sessionId) => {
       const current = await getSnapshot();
-      const session = current?.sessions.find((entry) => entry.id === sessionId);
+      ensureSnapshotIndex(current);
+      const session = sessionById.get(sessionId);
       if (!session) return { error: 'unknown session', status: 404 };
-      const agent = current?.agents.find((entry) => entry.id === session.agentId);
+      const agent = agentById.get(session.agentId);
       if (!agent) return { error: 'unknown agent', status: 404 };
       const plan = buildLaunchPlan(agent, session, config);
       return { session, agent, plan };
@@ -496,14 +571,17 @@ export function apply(ctx, config = {}) {
     },
     listCliAgents: async () => {
       const agents = await getAgentDefinitions();
-      return agents
-        .filter((agent) => agent?.resume?.kind === 'cli' && typeof agent.resume.command === 'string' && agent.resume.command.trim() !== '')
-        .map((agent) => ({
+      const cliAgents = agents.filter(
+        (agent) => agent?.resume?.kind === 'cli' && typeof agent.resume.command === 'string' && agent.resume.command.trim() !== '',
+      );
+      return Promise.all(
+        cliAgents.map(async (agent) => ({
           id: agent.id,
           name: agent.name,
           command: agent.resume.command,
-          detected: resolveExecutable(agent.resume.command) !== null,
-        }));
+          detected: (await resolveExecutableAsync(agent.resume.command)) !== null,
+        })),
+      );
     },
     listProjects: async () => {
       const [openedList, current] = await Promise.all([opened.list(), getSnapshot()]);

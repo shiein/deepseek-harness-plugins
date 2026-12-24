@@ -7,14 +7,16 @@
  * the whole list), the request fails instead.
  */
 
-import { existsSync, statSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { comparablePath, normalizeProjectPath } from './model.js';
-import { mkdirSafe } from './fs-extra.js';
+import { writeTextAtomic } from './fs-extra.js';
 
 const FILE = 'opened-projects.json';
 const FORMAT = 1;
+const EXISTS_CACHE_TTL_MS = 15_000;
+/** @type {Map<string, { exists: boolean, at: number }>} */
+const folderExistsCache = new Map();
 
 /** @param {string} message @param {number} status */
 function storeError(message, status) {
@@ -68,24 +70,22 @@ export class OpenedProjects {
 
   /** @param {Array<object>} list */
   async write(list) {
-    await mkdirSafe(this.dataDir);
-    const temporary = `${this.file}.${process.pid}.tmp`;
-    await fs.writeFile(temporary, JSON.stringify({ format: FORMAT, projects: list }, null, 2), 'utf8');
-    await fs.rename(temporary, this.file);
+    const ok = await writeTextAtomic(this.file, JSON.stringify({ format: FORMAT, projects: list }, null, 2));
+    if (!ok) throw storeError(`cannot write ${this.file}`, 500);
   }
 
-  /** Listing for the UI, newest first, with a live `exists` flag. */
+  /** Listing for the UI, newest first, with a live `exists` flag (async parallel + TTL cached). */
   async list() {
     const list = await this.read();
-    return list
-      .sort((a, b) => b.openedAt - a.openedAt)
-      .map((item) => ({ ...item, exists: folderExists(item.path) }));
+    list.sort((a, b) => b.openedAt - a.openedAt);
+    return Promise.all(list.map(async (item) => ({ ...item, exists: await folderExistsAsync(item.path) })));
   }
 
   /** Record (or move to the top) one opened folder. @param {string} path */
   async open(path) {
     const normalized = validProjectPath(path);
     if (normalized === '') throw storeError('an absolute folder path is required', 400);
+    folderExistsCache.delete(normalized);
     const key = comparablePath(normalized);
     const list = await this.read();
     const existing = list.find((item) => comparablePath(item.path) === key);
@@ -115,11 +115,18 @@ export class OpenedProjects {
   }
 }
 
-/** @param {string} path */
-function folderExists(path) {
+/** @param {string} path @returns {Promise<boolean>} */
+async function folderExistsAsync(path) {
+  const now = Date.now();
+  const cached = folderExistsCache.get(path);
+  if (cached && now - cached.at < EXISTS_CACHE_TTL_MS) return cached.exists;
+  let ok = false;
   try {
-    return existsSync(path) && statSync(path).isDirectory();
+    const st = await fs.stat(path);
+    ok = st.isDirectory();
   } catch {
-    return false;
+    ok = false;
   }
+  folderExistsCache.set(path, { exists: ok, at: now });
+  return ok;
 }

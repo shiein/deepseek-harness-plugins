@@ -10,6 +10,7 @@ import { createReadStream } from 'node:fs';
 import fs from 'node:fs/promises';
 import { homedir, platform as osPlatform } from 'node:os';
 import { join, resolve, sep, posix } from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import zlib from 'node:zlib';
 
 /** True on Windows. */
@@ -100,37 +101,87 @@ export async function exists(path) {
 
 /**
  * Recursively list files under `root` (no symlink following), newest-first is NOT guaranteed.
+ * Walks directories and stats matching files with bounded concurrency so Windows NTFS/Defender
+ * scans do not serialize thousands of stat calls.
  * @param {string} root
- * @param {{exts?: string[]|null, maxFiles?: number, maxDepth?: number, signal?: AbortSignal}} [options]
+ * @param {{exts?: string[]|null, nameFilter?: ((name: string, fullPath: string) => boolean)|null, maxFiles?: number, maxDepth?: number, concurrency?: number, signal?: AbortSignal}} [options]
  * @returns {Promise<{path: string, size: number, mtimeMs: number}[]>}
  */
 export async function listFilesRecursive(root, options = {}) {
-  const { exts = null, maxFiles = 20000, maxDepth = 12, signal } = options;
+  const { exts = null, nameFilter = null, maxFiles = 20000, maxDepth = 12, concurrency = 16, signal } = options;
   /** @type {{path:string,size:number,mtimeMs:number}[]} */
   const out = [];
-  if (!root) return out;
+  if (!root || maxFiles <= 0) return out;
   const extSet = exts ? new Set(exts.map((e) => e.toLowerCase())) : null;
+  const limit = Math.max(1, Math.min(64, Math.floor(concurrency) || 16));
   /** @type {{dir: string, depth: number}[]} */
-  const stack = [{ dir: root, depth: 0 }];
-  while (stack.length > 0) {
-    if (signal?.aborted) return out;
-    if (out.length >= maxFiles) break;
-    const { dir, depth } = stack.pop();
-    const entries = await readdirSafe(dir);
-    for (const entry of entries) {
-      if (out.length >= maxFiles) break;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        if (depth + 1 <= maxDepth) stack.push({ dir: full, depth: depth + 1 });
-        continue;
+  const dirQueue = [{ dir: root, depth: 0 }];
+  /** @type {string[]} */
+  const statQueue = [];
+  let inFlight = 0;
+  let scheduled = 0;
+
+  await new Promise((resolveDone) => {
+    const doneCheck = () => {
+      if (inFlight === 0 && (signal?.aborted || out.length >= maxFiles || (dirQueue.length === 0 && statQueue.length === 0))) {
+        resolveDone(undefined);
+        return true;
       }
-      if (!entry.isFile()) continue;
-      if (extSet && !extSet.has(extnameLower(entry.name))) continue;
-      const st = await statSafe(full);
-      if (st === null) continue;
-      out.push({ path: full, size: st.size, mtimeMs: st.mtimeMs });
-    }
-  }
+      return false;
+    };
+
+    const pump = () => {
+      if (doneCheck()) return;
+      while (inFlight < limit && !signal?.aborted && out.length < maxFiles) {
+        if (statQueue.length > 0) {
+          if (scheduled >= maxFiles) {
+            statQueue.length = 0;
+            break;
+          }
+          const full = statQueue.pop();
+          scheduled += 1;
+          inFlight += 1;
+          statSafe(full).then((st) => {
+            inFlight -= 1;
+            if (st !== null && out.length < maxFiles) {
+              out.push({ path: full, size: st.size, mtimeMs: st.mtimeMs });
+            } else {
+              scheduled -= 1;
+            }
+            pump();
+          });
+          continue;
+        }
+        if (dirQueue.length > 0 && scheduled < maxFiles) {
+          const { dir, depth } = dirQueue.pop();
+          inFlight += 1;
+          readdirSafe(dir).then((entries) => {
+            inFlight -= 1;
+            if (!signal?.aborted && out.length < maxFiles) {
+              for (const entry of entries) {
+                if (scheduled + statQueue.length >= maxFiles && !entry.isDirectory()) continue;
+                const full = join(dir, entry.name);
+                if (entry.isDirectory()) {
+                  if (depth + 1 <= maxDepth) dirQueue.push({ dir: full, depth: depth + 1 });
+                  continue;
+                }
+                if (!entry.isFile()) continue;
+                if (extSet && !extSet.has(extnameLower(entry.name))) continue;
+                if (nameFilter && !nameFilter(entry.name, full)) continue;
+                statQueue.push(full);
+              }
+            }
+            pump();
+          });
+          continue;
+        }
+        break;
+      }
+      doneCheck();
+    };
+
+    pump();
+  });
   return out;
 }
 
@@ -161,15 +212,11 @@ export async function readJsonl(path, onLine, options = {}) {
   const { startOffset = 0, signal } = options;
   let lines = 0;
   let bytes = 0;
-  let tail = '';
+  /** @type {string[]} */
+  const tailParts = [];
   let index = 0;
   let atStart = startOffset === 0;
-  /** Strip a UTF-8 BOM (Windows editors write one) and a trailing CR (CRLF files). */
-  const cleanLine = (line) => {
-    let text = line;
-    if (text.endsWith('\r')) text = text.slice(0, -1);
-    return text;
-  };
+  const decoder = new StringDecoder('utf8');
   const zstd = isZstdPath(path);
   if (zstd && startOffset !== 0) throw new Error(`cannot resume a compressed JSONL file from an offset: ${path}`);
   if (zstd && typeof zlib.createZstdDecompress !== 'function') {
@@ -177,63 +224,120 @@ export async function readJsonl(path, onLine, options = {}) {
   }
   const abortError = () => Object.assign(new Error(`read aborted: ${path}`), { name: 'AbortError' });
   if (signal?.aborted) throw abortError();
+  let stopped = false;
   await new Promise((resolvePromise, reject) => {
-    const raw = createReadStream(path, zstd ? {} : { encoding: 'utf8', start: startOffset });
+    const raw = createReadStream(path, zstd ? {} : { start: startOffset });
     /** @type {import('node:stream').Readable} */
     let stream = raw;
     if (zstd) {
-      raw.on('error', (error) => reject(error));
+      raw.on('error', (error) => {
+        if (!stopped) reject(error);
+      });
       stream = raw.pipe(zlib.createZstdDecompress());
-      stream.setEncoding('utf8');
     }
     const destroy = () => {
       stream.destroy();
       if (stream !== raw) raw.destroy();
     };
     const onAbort = () => {
+      stopped = true;
       destroy();
       reject(abortError());
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     const detach = () => signal?.removeEventListener('abort', onAbort);
     stream.on('close', detach);
-    stream.on('data', (chunk) => {
-      if (signal?.aborted) return;
-      bytes += Buffer.byteLength(chunk);
-      tail += chunk;
+
+    const emitLine = (rawLine) => {
+      const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+      lines += 1;
+      if (line.trim() === '') return true;
+      let keepGoing;
+      try {
+        keepGoing = onLine(line, index);
+      } catch {
+        // A provider bug on one line must not abort a scan.
+      }
+      index += 1;
+      if (keepGoing === false) {
+        stopped = true;
+        tailParts.length = 0;
+        detach();
+        destroy();
+        resolvePromise(undefined);
+        return false;
+      }
+      return true;
+    };
+
+    stream.on('data', (buf) => {
+      if (stopped || signal?.aborted) return;
+      bytes += buf.length;
+      let chunk = decoder.write(buf);
+      if (chunk.length === 0) return;
       if (atStart) {
         atStart = false;
-        if (tail.charCodeAt(0) === 0xfeff) tail = tail.slice(1);
+        if (chunk.charCodeAt(0) === 0xfeff) chunk = chunk.slice(1);
+        if (chunk.length === 0) return;
       }
-      let newline = tail.indexOf('\n');
-      while (newline >= 0) {
-        const line = cleanLine(tail.slice(0, newline));
-        tail = tail.slice(newline + 1);
+      let nl = chunk.indexOf('\n');
+      if (nl < 0) {
+        tailParts.push(chunk);
+        return;
+      }
+      const firstPart = chunk.slice(0, nl);
+      const firstLine = tailParts.length === 0
+        ? firstPart
+        : (tailParts.length === 1 ? tailParts[0] + firstPart : tailParts.join('') + firstPart);
+      tailParts.length = 0;
+      if (!emitLine(firstLine)) return;
+      let pos = nl + 1;
+      while ((nl = chunk.indexOf('\n', pos)) >= 0) {
+        const end = nl > pos && chunk.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        const line = chunk.slice(pos, end);
+        pos = nl + 1;
         lines += 1;
         if (line.trim() !== '') {
+          let keepGoing;
+          try {
+            keepGoing = onLine(line, index);
+          } catch {
+            // ignore
+          }
+          index += 1;
+          if (keepGoing === false) {
+            stopped = true;
+            detach();
+            destroy();
+            resolvePromise(undefined);
+            return;
+          }
+        }
+      }
+      if (pos < chunk.length) tailParts.push(chunk.slice(pos));
+    });
+    stream.on('end', () => {
+      if (stopped) return;
+      const rem = decoder.end();
+      if (rem) tailParts.push(rem);
+      if (tailParts.length > 0) {
+        const tail = tailParts.length === 1 ? tailParts[0] : tailParts.join('');
+        tailParts.length = 0;
+        if (tail.trim() !== '') {
+          const line = tail.endsWith('\r') ? tail.slice(0, -1) : tail;
+          lines += 1;
           try {
             onLine(line, index);
           } catch {
-            // A provider bug on one line must not abort a scan.
+            // ignore
           }
-          index += 1;
-        }
-        newline = tail.indexOf('\n');
-      }
-    });
-    stream.on('end', () => {
-      if (tail.trim() !== '') {
-        lines += 1;
-        const line = cleanLine(tail);
-        try {
-          onLine(line, index);
-        } catch {
-          // ignore
         }
       }
       resolvePromise(undefined);
     });
-    stream.on('error', (error) => reject(error));
+    stream.on('error', (error) => {
+      if (!stopped) reject(error);
+    });
   });
   return { lines, bytes, endOffset: startOffset + bytes };
 }
@@ -335,19 +439,31 @@ export function zstdDecompressAll(buffer) {
   return Buffer.concat(parts);
 }
 
+let cachedDayStartMs = Number.NaN;
+let cachedDayEndMs = Number.NaN;
+let cachedDayStr = '';
+
 /**
  * Local calendar day for an epoch-ms timestamp.
  * @param {number} tsMs
  * @returns {string} 'YYYY-MM-DD'
  */
 export function localDay(tsMs) {
-  const date = new Date(Number(tsMs));
+  const n = Number(tsMs);
+  if (n >= cachedDayStartMs && n < cachedDayEndMs) return cachedDayStr;
+  const date = new Date(n);
   if (Number.isNaN(date.getTime())) return localDay(Date.now());
   const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  const monthIdx = date.getMonth();
+  const dayNum = date.getDate();
+  const str = `${year}-${String(monthIdx + 1).padStart(2, '0')}-${String(dayNum).padStart(2, '0')}`;
+  cachedDayStartMs = new Date(year, monthIdx, dayNum).getTime();
+  cachedDayEndMs = new Date(year, monthIdx, dayNum + 1).getTime();
+  cachedDayStr = str;
+  return str;
 }
+
+let sqliteModPromise = null;
 
 /**
  * Open a SQLite database read-only through Node's builtin `node:sqlite`.
@@ -363,7 +479,7 @@ export function localDay(tsMs) {
  * @returns {Promise<import('node:sqlite').DatabaseSync>}
  */
 export async function openSqliteDatabase(path, options = {}) {
-  const sqlite = await import('node:sqlite');
+  const sqlite = await (sqliteModPromise ??= import('node:sqlite'));
   const readOnly = options.readOnly !== false;
   // node:sqlite maps this to SQLite's busy timeout; without it another writer's lock fails at once.
   const timeout = Number.isFinite(options.timeout) ? Number(options.timeout) : 5000;
@@ -446,11 +562,8 @@ export function dirnameOf(path) {
 
 /** @param {string[]} candidates @returns {Promise<string[]>} */
 export async function filterExisting(candidates) {
-  const out = [];
-  for (const candidate of candidates) {
-    if (candidate && (await exists(candidate))) out.push(candidate);
-  }
-  return out;
+  const checks = await Promise.all(candidates.map(async (candidate) => (candidate && (await exists(candidate)) ? candidate : null)));
+  return checks.filter(Boolean);
 }
 
 /**

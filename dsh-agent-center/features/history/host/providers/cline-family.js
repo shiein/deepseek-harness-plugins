@@ -22,9 +22,30 @@
  * mangled name. Legacy VS Code tasks have no CLI resume, so resume.kind is 'none'.
  */
 
+import fs from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { cleanPrompt, clip, titleFromPrompt } from '../model.js';
 import { fileUriToPath, readText, safeJsonParse } from '../scan-utils.js';
+
+const TAIL_READ_BYTES = 1024 * 1024;
+
+/** Read at most the last `maxBytes` of a file (avoids loading 50 MB histories just to probe cwd). */
+async function readFileTail(path, maxBytes = TAIL_READ_BYTES) {
+  let handle = null;
+  try {
+    handle = await fs.open(path, 'r');
+    const st = await handle.stat();
+    if (!st.isFile() || st.size === 0) return null;
+    const len = Math.min(st.size, maxBytes);
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await handle.read(buf, 0, len, st.size - len);
+    return buf.subarray(0, bytesRead).toString('utf8');
+  } catch {
+    return null;
+  } finally {
+    await handle?.close().catch(() => {});
+  }
+}
 
 export const meta = {
   id: 'cline-family',
@@ -351,7 +372,12 @@ async function readTask(ctx, taskDir, taskId, taskHistory, historyFingerprint, h
   const itemPath = join(taskDir, 'history_item.json');
   const metadataPath = join(taskDir, 'task_metadata.json');
   const { fingerprint: partsFingerprint, bytes } = await statParts(utils, [uiMessagesPath, conversationPath, itemPath, metadataPath]);
-  const fingerprint = `${partsFingerprint}|${historyFingerprint}`;
+  const historyEntry = taskHistory.get(taskId) || null;
+  // Scope taskHistory fingerprint to this task's own entry so adding a new task never busts cache for old tasks.
+  const entryFp = historyEntry
+    ? `${historyEntry.ts ?? ''}:${typeof historyEntry.task === 'string' ? historyEntry.task.length : ''}:${findWorkspaceField(historyEntry)}`
+    : '-';
+  const fingerprint = `${partsFingerprint}|${entryFp}`;
   const cacheKey = uiMessagesPath;
   const cached = cacheGet(ctx, cacheKey, fingerprint);
   if (cached) return cached[0] ?? null;
@@ -360,9 +386,10 @@ async function readTask(ctx, taskDir, taskId, taskHistory, historyFingerprint, h
   const uiValue = uiRaw === null ? null : safeJsonParse(uiRaw);
   const uiParsed = parseUiMessages(uiValue);
   let messages = uiParsed.messages;
-  const historyRaw = await readText(conversationPath);
-  if (messages.filter((message) => message.role === 'user' || message.role === 'assistant').length === 0 && historyRaw !== null) {
-    messages = parseHistoryMessages(safeJsonParse(historyRaw));
+  let historyRaw = null;
+  if (messages.filter((message) => message.role === 'user' || message.role === 'assistant').length === 0) {
+    historyRaw = await readText(conversationPath);
+    if (historyRaw !== null) messages = parseHistoryMessages(safeJsonParse(historyRaw));
   }
   const textMessages = messages.filter(
     (message) => (message.role === 'user' || message.role === 'assistant') && typeof message.text === 'string' && message.text.trim() !== '',
@@ -372,15 +399,18 @@ async function readTask(ctx, taskDir, taskId, taskHistory, historyFingerprint, h
     return null;
   }
 
-  const historyItem = safeJsonParse((await readText(itemPath)) || '');
-  const metadata = safeJsonParse((await readText(metadataPath)) || '');
-  const historyEntry = taskHistory.get(taskId) || null;
-  const projectPath =
+  const [itemRaw, metaRaw] = await Promise.all([readText(itemPath), readText(metadataPath)]);
+  const historyItem = safeJsonParse(itemRaw || '');
+  const metadata = safeJsonParse(metaRaw || '');
+  let projectPath =
     findWorkspaceField(historyItem) ||
     findWorkspaceField(metadata) ||
     findWorkspaceField(historyEntry) ||
-    workspaceFromEnvironmentDetails(historyRaw || '') ||
     workspaceFromEnvironmentDetails(uiRaw || '');
+  if (projectPath === '') {
+    const tailText = historyRaw !== null ? historyRaw : ((await readFileTail(conversationPath)) || '');
+    projectPath = workspaceFromEnvironmentDetails(tailText);
+  }
 
   let startedAt = 0;
   let updatedAt = 0;

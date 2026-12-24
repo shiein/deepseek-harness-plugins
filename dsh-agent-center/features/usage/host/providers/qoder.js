@@ -124,14 +124,11 @@ function modelFromRow(row) {
 
 /** @param {string} path @returns {Promise<string>} */
 async function sqliteFingerprint(utils, path) {
-  const parts = [];
-  for (const suffix of ['', '-wal', '-shm']) {
-    const stat = await utils.statSafe(`${path}${suffix}`);
-    if (stat && stat.isFile) parts.push(`${stat.size}:${Math.round(stat.mtimeMs)}`);
-    else if (suffix === '') return '';
-    else parts.push('-');
-  }
-  return parts.join('|');
+  // Exclude -shm: read-only WAL open touches -shm mtime and would bust cache on every scan.
+  const [mainStat, walStat] = await Promise.all([utils.statSafe(path), utils.statSafe(`${path}-wal`)]);
+  if (!mainStat || !mainStat.isFile) return '';
+  const walPart = walStat && walStat.isFile ? `${walStat.size}:${Math.round(walStat.mtimeMs)}` : '-';
+  return `${mainStat.size}:${Math.round(mainStat.mtimeMs)}|${walPart}`;
 }
 
 /**

@@ -28,6 +28,18 @@ const MAX_CACHED_TIMELINE_CHARS = 24_000_000;
 const MAX_CACHED_SEARCH_SESSIONS = 400;
 const MAX_CACHED_SEARCH_CHARS = 24_000_000;
 
+const lowerTextCache = new WeakMap();
+
+/** Retrieve or lazily cache lowercased text for a search-cache message without mutating its shape. */
+export function lowerSearchText(message) {
+  let lower = lowerTextCache.get(message);
+  if (lower === undefined) {
+    lower = message.text.toLowerCase();
+    lowerTextCache.set(message, lower);
+  }
+  return lower;
+}
+
 export class TranscriptReader {
   /**
    * @param {{read: (session: import('./types.js').SessionSummary, signal: AbortSignal) =>
@@ -113,7 +125,9 @@ export class TranscriptReader {
     let chars = 0;
     for (const message of entry.messages) {
       if (message.kind === 'tool-call' || message.kind === 'tool-result' || message.role === 'system') continue;
-      texts.push({ text: message.text, ts: message.ts });
+      const item = { text: message.text, ts: message.ts };
+      lowerTextCache.set(item, message.text.toLowerCase());
+      texts.push(item);
       chars += message.text.length;
     }
     this.searchCacheChars -= cached?.chars || 0;

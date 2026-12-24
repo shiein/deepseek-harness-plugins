@@ -650,7 +650,7 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
     return record
   }
 
-  /** Dispose one mount; idempotent and never throws. */
+  /** Dispose one mount; idempotent, bounded wait on hung startup, and never throws. */
   async function disposeMount(record) {
     if (!record || record.disposed === true) return
     record.disposed = true
@@ -660,7 +660,17 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
       warn(`disposing MCP server "${record.serverName}" failed: ${messageOf(error)}`)
     }
     try {
-      if (record.ready) await record.ready
+      if (record.ready) {
+        let timer = null
+        await Promise.race([
+          record.ready,
+          new Promise((done) => {
+            timer = setTimeout(done, 3000)
+            timer.unref?.()
+          }),
+        ])
+        if (timer) clearTimeout(timer)
+      }
     } catch {
       // settling errors were already folded into record.error
     }
@@ -919,38 +929,38 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
     }
   }
 
+  const agentCleanupHooked = new WeakSet()
+
   /**
-   * Ancestor workspace roots of `cwd` that own an MCP store, nearest first. A root qualifies only
-   * when `<root>/.dsh/agent-assets/mcp.json` exists, so a Session mounts exactly the workspaces whose
-   * stored path contains its cwd. The user store (`<dshHome>/agent-assets/mcp.json`) is never treated
-   * as a workspace store.
+   * Ancestor workspace roots of `cwd` that own an MCP store, nearest first.
+   * Probes all candidate ancestor directories in one parallel batch (fast & always live).
    */
   async function findWorkspaceRoots(cwd) {
-    const roots = []
+    const candidates = []
     let current = cwd
+    const userStoreKey = pathKey(userStorePath())
     for (let depth = 0; depth < MAX_WORKSPACE_DEPTH; depth += 1) {
       if (!isInside(resolvedHomes.dshHome, current)) {
         const storePath = workspaceStorePath(current)
-        // `<home>/.dsh/agent-assets/mcp.json` IS the user store when dshHome is `~/.dsh`; never
-        // treat the user's home directory as a workspace just because that file exists.
-        if (pathKey(storePath) === pathKey(userStorePath())) {
-          const parentSkip = dirname(current)
-          if (parentSkip === current) break
-          current = parentSkip
-          continue
-        }
-        try {
-          const info = await statIfExists(storePath)
-          if (info && typeof info.isFile === 'function' && info.isFile()) roots.push(current)
-        } catch {
-          // an unreadable ancestor simply does not qualify
+        if (pathKey(storePath) !== userStoreKey) {
+          candidates.push({ dir: current, storePath })
         }
       }
       const parent = dirname(current)
       if (parent === current) break
       current = parent
     }
-    return roots
+    const hits = await Promise.all(
+      candidates.map(async ({ dir, storePath }) => {
+        try {
+          const info = await statIfExists(storePath)
+          return info && typeof info.isFile === 'function' && info.isFile() ? dir : null
+        } catch {
+          return null
+        }
+      }),
+    )
+    return hits.filter(Boolean)
   }
 
   /** Mount every enabled workspace-scope row of this Agent's containing workspaces on `agent.ctx`. */
@@ -961,15 +971,16 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
       skippedAgents += 1
       return
     }
-    let namespace
-    try {
-      namespace = await ensureClientPlugin()
-    } catch {
+    // Check workspace roots BEFORE loading the MCP client bridge so sessions in folders without
+    // `.dsh/agent-assets/mcp.json` return immediately with zero bridge work.
+    const roots = await findWorkspaceRoots(cwd)
+    if (roots.length === 0) {
       skippedAgents += 1
       return
     }
-    const roots = await findWorkspaceRoots(cwd)
-    if (roots.length === 0) {
+    try {
+      await ensureClientPlugin()
+    } catch {
       skippedAgents += 1
       return
     }
@@ -977,6 +988,16 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
     if (!mountedNames) {
       mountedNames = new Set()
       agentMountedNames.set(agent, mountedNames)
+    }
+    if (!agentCleanupHooked.has(agent) && typeof agentCtx.effect === 'function') {
+      agentCleanupHooked.add(agent)
+      try {
+        agentCtx.effect(() => () => {
+          void releaseAgent(agent).catch(() => {})
+        }, 'agent-assets: release workspace mcp mounts')
+      } catch {
+        // optional
+      }
     }
     const trust = await readTrust()
     for (const message of trust.warnings) warn(message)
@@ -1052,15 +1073,15 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
     try {
       let workspaceRoot = null
       if (typeof workspace === 'string' && workspace.trim() !== '') workspaceRoot = resolve(workspace.trim())
-      const user = await readStore('user', null)
-      warnings.push(...user.warnings)
-      const workspaceStore =
+      const [user, workspaceStore, trust, external] = await Promise.all([
+        readStore('user', null),
         workspaceRoot === null
-          ? { servers: [], warnings: [] }
-          : await readStore('workspace', workspaceRoot)
-      warnings.push(...workspaceStore.warnings)
-      const trust = await readTrust()
-      warnings.push(...trust.warnings)
+          ? Promise.resolve({ servers: [], warnings: [] })
+          : readStore('workspace', workspaceRoot),
+        readTrust(),
+        externalRows(),
+      ])
+      warnings.push(...user.warnings, ...workspaceStore.warnings, ...trust.warnings)
       const trustRows = workspaceRoot === null ? undefined : trust.workspaces.get(pathKey(workspaceRoot))
       const globalToolNames = toolNames(undefined)
       const servers = [
@@ -1071,7 +1092,6 @@ export function createMcp({ ctx, homes, loadClientPlugin } = {}) {
       for (const record of userMounts.values()) {
         if (record.error) warnings.push(`MCP server "${record.serverName}" failed to mount: ${record.error}`)
       }
-      const external = await externalRows()
       warnings.push(...external.warnings)
       return { servers, external: external.rows, warnings }
     } catch (error) {

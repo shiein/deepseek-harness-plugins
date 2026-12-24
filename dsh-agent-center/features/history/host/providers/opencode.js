@@ -56,21 +56,19 @@ export async function scan(ctx) {
     for (const entry of entries) {
       if (!entry.isFile() || !/\.(db|sqlite|sqlite3)$/i.test(entry.name)) continue;
       const filePath = join(directory, entry.name);
-      const stat = await utils.statSafe(filePath);
+      const [stat, wal] = await Promise.all([utils.statSafe(filePath), utils.statSafe(`${filePath}-wal`)]);
       if (stat === null || !stat.isFile) continue;
-      const wal = await utils.statSafe(`${filePath}-wal`);
-      const shm = await utils.statSafe(`${filePath}-shm`);
-      databases.push({ path: filePath, size: stat.size, mtimeMs: stat.mtimeMs, wal, shm });
+      databases.push({ path: filePath, size: stat.size, mtimeMs: stat.mtimeMs, wal });
     }
     // Newest store first: when the same session id is present in two databases the most recently
     // written one is the better transcript source.
     databases.sort((a, b) => b.mtimeMs - a.mtimeMs);
     for (const database of databases) {
       if (ctx.signal?.aborted) break;
+      // Exclude -shm: opening a WAL SQLite DB read-only updates -shm mtime and causes 100% cache misses.
       const fingerprint = [
         `${database.size}:${Math.round(database.mtimeMs)}`,
         database.wal ? `${database.wal.size}:${Math.round(database.wal.mtimeMs)}` : '-',
-        database.shm ? `${database.shm.size}:${Math.round(database.shm.mtimeMs)}` : '-',
       ].join('|');
       let rows = cacheGet(ctx, database.path, fingerprint);
       if (!rows) {

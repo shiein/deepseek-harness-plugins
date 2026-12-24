@@ -129,6 +129,8 @@ async function readProjectsFile(utils, projectsFile) {
     if (path === '' || slot === '') continue;
     pathToSlot.set(path, slot);
     if (!slotToPath.has(slot)) slotToPath.set(slot, path);
+    const hashed = sha256Hex(path);
+    if (!slotToPath.has(hashed)) slotToPath.set(hashed, path);
   }
   return { pathToSlot, slotToPath };
 }
@@ -140,17 +142,11 @@ async function readProjectsFile(utils, projectsFile) {
  * @param {string} tmpDir
  * @param {string} slot
  * @param {Map<string, string>} slotToPath
- * @param {Map<string, string>} pathToSlot
- * @param {string[]} knownPaths
  * @returns {Promise<string>}
  */
-async function resolveProjectPath(utils, tmpDir, slot, slotToPath, pathToSlot, knownPaths) {
+async function resolveProjectPath(utils, tmpDir, slot, slotToPath) {
   const direct = slotToPath.get(slot);
   if (typeof direct === 'string' && direct !== '') return direct;
-  for (const path of knownPaths) {
-    if (pathToSlot.get(path) === slot) return path;
-    if (sha256Hex(path) === slot) return path;
-  }
   const marker = await readText(join(tmpDir, slot, '.project_root'));
   const text = typeof marker === 'string' ? marker.trim() : '';
   if (text !== '' && (text.startsWith('/') || /^[A-Za-z]:[\\/]/.test(text))) return text;
@@ -373,16 +369,16 @@ async function scanChatsDir(ctx, chatsDir, projectPath, mapFingerprint) {
   let files = 0;
   let bytes = 0;
   const entries = await utils.readdirSafe(chatsDir);
-  /** @type {{path: string, kind: 'json'|'jsonl', size: number, mtimeMs: number}[]} */
-  const candidates = [];
-  for (const entry of entries) {
-    if (!entry.isFile()) continue;
-    if (!/\.(json|jsonl)$/i.test(entry.name)) continue;
-    const filePath = join(chatsDir, entry.name);
-    const stat = await utils.statSafe(filePath);
-    if (stat === null || !stat.isFile) continue;
-    candidates.push({ path: filePath, kind: fileKind(entry.name), size: stat.size, mtimeMs: stat.mtimeMs });
-  }
+  const matching = entries.filter((entry) => entry.isFile() && /\.(json|jsonl)$/i.test(entry.name));
+  const statResults = await Promise.all(
+    matching.map(async (entry) => {
+      const filePath = join(chatsDir, entry.name);
+      const stat = await utils.statSafe(filePath);
+      if (stat === null || !stat.isFile) return null;
+      return { path: filePath, kind: fileKind(entry.name), size: stat.size, mtimeMs: stat.mtimeMs };
+    }),
+  );
+  const candidates = statResults.filter(Boolean);
   // Prefer the replayable .jsonl form when both generations describe the same session id.
   candidates.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'json' ? -1 : 1));
   /** @type {Map<string, any>} */
@@ -428,12 +424,12 @@ export async function scan(ctx) {
   for (const home of geminiHomes(env)) {
     const tmpDir = join(home, 'tmp');
     const projectsFile = join(home, 'projects.json');
-    const tmpStat = await utils.statSafe(tmpDir);
-    const projectsRaw = await readText(projectsFile);
-    const projectsStat = await utils.statSafe(projectsFile);
+    const [tmpStat, projectsStat, { slotToPath }] = await Promise.all([
+      utils.statSafe(tmpDir),
+      utils.statSafe(projectsFile),
+      readProjectsFile(utils, projectsFile),
+    ]);
     const mapFingerprint = projectsStat ? `${projectsStat.size}:${Math.round(projectsStat.mtimeMs)}` : '-';
-    const { pathToSlot, slotToPath } = await readProjectsFile(utils, projectsFile);
-    const knownPaths = [...pathToSlot.keys()];
     if (tmpStat && tmpStat.isDirectory) {
       foundStore = true;
       const slots = (await utils.readdirSafe(tmpDir)).filter((entry) => entry.isDirectory()).slice(0, MAX_PROJECT_SLOTS);
@@ -443,7 +439,7 @@ export async function scan(ctx) {
       const byNativeId = new Map();
       for (const slot of slots) {
         if (ctx.signal?.aborted) break;
-        const projectPath = await resolveProjectPath(utils, tmpDir, slot.name, slotToPath, pathToSlot, knownPaths);
+        const projectPath = await resolveProjectPath(utils, tmpDir, slot.name, slotToPath);
         const result = await scanChatsDir(ctx, join(tmpDir, slot.name, 'chats'), projectPath, mapFingerprint);
         files += result.files;
         bytes += result.bytes;
