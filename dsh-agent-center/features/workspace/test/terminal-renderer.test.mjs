@@ -159,3 +159,101 @@ test('optical baseline metrics, ASCII run batching limits, Braille/Powerline geo
   const batchH = rects.map((r) => r.y).sort((a, b) => a - b);
   assert.deepEqual(batchH, cornerH, 'batched ═ horizontal lines must align to exact same Y as ╔ corner');
 });
+
+test('contrast works on mid-gray backgrounds and honors the requested ratio in cache', () => {
+  const cache = new Map();
+  const bg = '#808080';
+  const fg = R.ensureMinContrast('#999999', bg, 4.5, cache);
+  assert.ok(R.contrastRatio(fg, bg) >= 4.5);
+  R.ensureMinContrast('#777777', '#ffffff', 3, cache);
+  assert.ok(R.contrastRatio(R.ensureMinContrast('#777777', '#ffffff', 7, cache), '#ffffff') >= 7);
+});
+
+test('links use xterm columns after wide, combined and surrogate-pair characters', () => {
+  const cells = [['中', 2], ['', 0], ['e\u0301', 1], ['😀', 1], [' ', 1]];
+  const url = 'https://example.com';
+  for (const ch of url) cells.push([ch, 1]);
+  const line = {
+    length: cells.length,
+    translateToString: () => cells.map(([c]) => c).join(''),
+    getCell: (i) => ({ getChars: () => cells[i][0], getWidth: () => cells[i][1] }),
+  };
+  assert.deepEqual(R.findHttpLinksInBufferLine(line), [{ url, start: 5, end: cells.length }]);
+});
+
+test('stroke-only geometry preserves the paint state expected by the next glyph', () => {
+  const ctx = { beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} };
+  for (const code of [0x2800, 0xE0B1]) {
+    R.drawGeometricCell(ctx, code, 0, 0, 8, 18, '#123456', 2, 0.6);
+    assert.equal(ctx.fillStyle, '#123456');
+    assert.equal(ctx.globalAlpha, 0.6);
+  }
+});
+
+test('integer contrast engine matches hex WCAG contrast and packs little-endian ABGR accurately', () => {
+  const cache = new Map();
+  const darkLifted = R.ensureMinContrastInt(0x333333, 0x151517, 4.5, cache);
+  assert.equal(R.rgbIntToHex(darkLifted), R.ensureMinContrast('#333333', '#151517', 4.5));
+  assert.ok(R.contrastRatio(R.rgbIntToHex(darkLifted), '#151517') >= 4.5);
+  assert.equal(cache.size, 1);
+  assert.equal(R.ensureMinContrastInt(0x333333, 0x151517, 4.5, cache), darkLifted);
+
+  // Mid-gray and custom ratios
+  const midLifted = R.ensureMinContrastInt(0x999999, 0x808080, 4.5, cache);
+  assert.ok(R.contrastRatio(R.rgbIntToHex(midLifted), '#808080') >= 4.5);
+  const aaaLifted = R.ensureMinContrastInt(0x777777, 0xffffff, 7, cache);
+  assert.ok(R.contrastRatio(R.rgbIntToHex(aaaLifted), '#ffffff') >= 7);
+
+  // packAbgr encodes R in byte 0, G in byte 1, B in byte 2, A in byte 3
+  assert.equal(R.packAbgr(0x112233, 0xff), 0xff332211);
+  assert.equal(R.packAbgr(0xabcdef, 153), ((153 << 24) | 0xefcdab) >>> 0);
+});
+
+test('glyph atlas shelf allocator handles 1-col/2-col slots, grows to maxSize, and resets cleanly', () => {
+  const alloc = R.createAtlasAllocator(16, 32, 64, 128);
+  const a1 = alloc.alloc(1);
+  const a2 = alloc.alloc(1);
+  const w1 = alloc.alloc(2);
+  assert.deepEqual(a1, { action: 'ok', x: 0, y: 0 });
+  assert.deepEqual(a2, { action: 'ok', x: 16, y: 0 });
+  assert.deepEqual(w1, { action: 'ok', x: 0, y: 32 });
+  // Fill remaining space on 64x64 until grow triggers
+  let res;
+  for (let i = 0; i < 10; i += 1) {
+    res = alloc.alloc(2);
+    if (res.action !== 'ok') break;
+  }
+  assert.deepEqual(res, { action: 'grow', nextSize: 128 });
+  alloc.reset(res.nextSize);
+  assert.equal(alloc.getSize(), 128);
+  // Fill 128x128 until bounded reset triggers
+  for (let i = 0; i < 64; i += 1) {
+    res = alloc.alloc(2);
+    if (res.action !== 'ok') break;
+  }
+  assert.deepEqual(res, { action: 'reset' });
+});
+
+test('packAtlasWord preserves wide-glyph right-half UV via +slotW and emoji filter skips non-emoji glyphs', () => {
+  const slotW = 16;
+  const left = R.packAtlasWord(2000, 1984, true);
+  const right = (left + slotW) >>> 0;
+  assert.equal(left & 0xfff, 2000);
+  assert.equal((left >>> 12) & 0xfff, 1984);
+  assert.equal((left >>> 24) & 3, 3); // hasGlyph=1, isColor=1
+  assert.equal(right & 0xfff, 2016);
+  assert.equal((right >>> 12) & 0xfff, 1984);
+  assert.equal((right >>> 24) & 3, 3);
+
+  // Fast emoji filter
+  assert.equal(R.mightBeColorEmoji(0x41, 'A'), false);
+  assert.equal(R.mightBeColorEmoji(0x4E2D, '中'), false);
+  assert.equal(R.mightBeColorEmoji(0x2500, '─'), false);
+  assert.equal(R.mightBeColorEmoji(0x28FF, '⣿'), false);
+  assert.equal(R.mightBeColorEmoji(0xE0B0, '\uE0B0'), false);
+  assert.equal(R.mightBeColorEmoji(0x0301, 'e\u0301'), false);
+  assert.equal(R.mightBeColorEmoji(0x1F680, '🚀'), true);
+  assert.equal(R.mightBeColorEmoji(0x26A1, '⚡'), true);
+  assert.equal(R.mightBeColorEmoji(0xFE0F, '⚠️'), true);
+  assert.equal(R.mightBeColorEmoji(0x1F4BB, '👨‍💻'), true);
+});

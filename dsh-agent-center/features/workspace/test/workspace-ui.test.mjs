@@ -123,3 +123,20 @@ test('workspace i18n zh/en dictionaries have exact key parity and UiIcon renders
     assert.ok(icon.children[0], `UiIcon(${name}) must render SVG geometry`);
   }
 });
+
+test('a missing sidebar preference uses 260 px and saved widths stay within bounds', () => {
+  assert.equal(wsClient.sidebarWidthFrom(null), 260);
+  assert.equal(wsClient.sidebarWidthFrom('invalid'), 260);
+  assert.equal(wsClient.sidebarWidthFrom('278'), 278);
+  assert.equal(wsClient.sidebarWidthFrom('120'), 220);
+  assert.equal(wsClient.sidebarWidthFrom('400'), 360);
+});
+
+test('agent details prioritize actionable information and avoid repeating the status label', () => {
+  const term = { agentName: 'Devin', status: { state: 'blocked', kind: 'permission', message: 'npm test' } };
+  assert.equal(wsClient.agentDetail(term, 'zh', 0, 'project'), 'Devin · 等待授权：npm test');
+  term.status = { state: 'idle' };
+  assert.equal(wsClient.agentDetail(term, 'zh', 0, 'project'), 'Devin · project');
+  term.status = { state: 'working', progress: 0, message: 'build' };
+  assert.equal(wsClient.agentDetail(term, 'zh', 0, 'project'), 'Devin · 0% · build');
+});

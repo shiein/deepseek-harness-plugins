@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { finished } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
-import { Terminal as HostTerminal, SerializeAddon as HostSerializeAddon } from '../../../generated/host-vt.js';
+import { Terminal as HostTerminal, SerializeAddon as HostSerializeAddon, Unicode11Addon } from '../../../generated/host-vt.js';
 import { resumeDirectory } from '../../history/host/launch.js';
 import { projectName } from '../../history/host/model.js';
 import { terminalCommand, terminalSize } from './launch-command.js';
@@ -56,6 +56,9 @@ export class TerminalSession {
   #status;
   #colors = { ...DEFAULT_COLORS };
   #seq = 0;
+  #parsedSeq = 0;
+  #cursorHidden = false;
+  #cursorShape = 0;
   #disposed = false;
   #closing = null;
   #onOutput;
@@ -101,6 +104,8 @@ export class TerminalSession {
     if (normalized) Object.assign(this.#colors, normalized);
 
     this.#vt = new HostTerminal({ cols, rows, scrollback: SCROLLBACK, allowProposedApi: true });
+    this.#vt.loadAddon(new Unicode11Addon());
+    this.#vt.unicode.activeVersion = '11';
     this.#serialize = new HostSerializeAddon();
     this.#vt.loadAddon(this.#serialize);
 
@@ -139,8 +144,22 @@ export class TerminalSession {
       });
     }
 
+    // SerializeAddon omits DECTCEM and DECSCUSR. Replay them on attach.
+    for (const final of ['h', 'l']) {
+      this.#vt.parser.registerCsiHandler({ prefix: '?', final }, (params) => {
+        if (params.includes(25)) this.#cursorHidden = final === 'l';
+        return false;
+      });
+    }
+    this.#vt.parser.registerCsiHandler({ intermediates: ' ', final: 'q' }, ([shape]) => {
+      if (Number.isInteger(shape) && shape >= 0 && shape <= 6) this.#cursorShape = shape;
+      return false;
+    });
+
     // Full terminal reset (RIS: ESC c) clears all status records.
     this.#vt.parser.registerEscHandler({ final: 'c' }, () => {
+      this.#cursorHidden = false;
+      this.#cursorShape = 0;
       if (this.#status.reset()) this.#onChange?.(this);
       return false;
     });
@@ -228,10 +247,11 @@ export class TerminalSession {
     const decoder = new StringDecoder('utf8');
     const enqueueText = (text) => {
       if (!text || this.#disposed) return;
+      const seq = ++this.#seq;
+      this.#onOutput?.(this.id, seq, text);
       this.#vt.write(text, () => {
         if (this.#disposed) return;
-        this.#seq += 1;
-        this.#onOutput?.(this.id, this.#seq, text);
+        this.#parsedSeq = seq;
       });
     };
 
@@ -296,18 +316,20 @@ export class TerminalSession {
 
   snapshot() {
     if (this.#disposed) {
-      return Promise.resolve({ id: this.id, seq: this.#seq, cols: this.cols, rows: this.rows, screen: '' });
+      return Promise.resolve({ id: this.id, seq: this.#parsedSeq, cols: this.cols, rows: this.rows, screen: '' });
     }
     return new Promise((resolve) => {
       this.#vt.write('', () => {
         if (this.#disposed) {
-          resolve({ id: this.id, seq: this.#seq, cols: this.cols, rows: this.rows, screen: '' });
+          resolve({ id: this.id, seq: this.#parsedSeq, cols: this.cols, rows: this.rows, screen: '' });
           return;
         }
-        const screen = this.#serialize.serialize({ scrollback: SCROLLBACK });
+        let screen = this.#serialize.serialize({ scrollback: SCROLLBACK });
+        if (this.#cursorShape) screen += `\x1b[${this.#cursorShape} q`;
+        if (this.#cursorHidden) screen += '\x1b[?25l';
         resolve({
           id: this.id,
-          seq: this.#seq,
+          seq: this.#parsedSeq,
           cols: this.cols,
           rows: this.rows,
           screen,

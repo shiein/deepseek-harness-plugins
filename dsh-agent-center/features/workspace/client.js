@@ -81,7 +81,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     exited: 8,
   };
 
-  const CONFIRM_CLOSE_STATES = new Set(['working', 'blocked', 'starting', 'unknown']);
+  const CONFIRM_CLOSE_STATES = new Set(['working', 'blocked', 'starting', 'unknown', 'error']);
 
   const DICT = {
     zh: {
@@ -109,6 +109,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       saveName: '保存名称',
       alwaysDark: '终端固定深色',
       copyPath: '复制项目路径',
+      copyFailed: '无法复制项目路径，请检查剪贴板权限。',
       closeTerminal: '关闭终端',
       closeConfirmTitle: '关闭运行中的终端',
       closeConfirmBody: '关闭后，正在运行的任务会停止。',
@@ -177,6 +178,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       saveName: 'Save name',
       alwaysDark: 'Always dark terminal',
       copyPath: 'Copy project path',
+      copyFailed: 'Could not copy the path. Check clipboard permissions.',
       closeTerminal: 'Close terminal',
       closeConfirmTitle: 'Close running terminal',
       closeConfirmBody: 'Closing this terminal will stop the running task.',
@@ -352,7 +354,15 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
    */
   function UiIcon({ name, size = 16 }) {
     let body = null;
-    if (name === 'plus') {
+    if (name === 'folder' || name === 'sidebar' || name === 'terminal' || name === 'copy') {
+      const paths = {
+        folder: 'M1.5 4a1 1 0 0 1 1-1h4l1.5 1.75h5.5a1 1 0 0 1 1 1V12a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z',
+        sidebar: 'M3 2.5h10q1 0 1 1v9q0 1-1 1H3q-1 0-1-1v-9q0-1 1-1ZM6 3v10',
+        terminal: 'M2 4l4 4-4 4m6 0h6',
+        copy: 'M6 6h8v8H6ZM10 3V2H2v8h1',
+      };
+      body = h('path', { d: paths[name], stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round' });
+    } else if (name === 'plus') {
       body = h('path', { d: 'M8 3.5v9M3.5 8h9', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' });
     } else if (name === 'close') {
       body = h('path', { d: 'M4.5 4.5l7 7m0-7-7 7', stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round' });
@@ -418,6 +428,13 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       h('svg', { width: 16, height: 16, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': true }, shape),
       notified ? h('span', { className: 'dacw-notify-dot', 'aria-hidden': true }) : null,
     );
+  }
+
+  function agentDetail(term, locale, nowMs, spaceName) {
+    const detail = agentSubtitle(term, locale, nowMs);
+    const state = term.status?.state || 'unknown';
+    const progress = state === 'working' && Number.isFinite(term.status.progress) ? `${term.status.progress}%` : '';
+    return [term.agentName, progress, detail === tr(locale, `status.${state}`) ? spaceName : detail].filter(Boolean).join(' · ');
   }
 
   function agentSubtitle(term, locale, nowMs) {
@@ -526,14 +543,18 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     return { enter, leave };
   }
 
+  function sidebarWidthFrom(value) {
+    const width = Number(value);
+    if (!Number.isFinite(width) || width <= 0) return DEFAULT_SIDEBAR_WIDTH;
+    return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+  }
+
   function readSidebarWidth() {
     try {
-      const raw = typeof localStorage !== 'undefined' ? Number(localStorage.getItem(SIDEBAR_WIDTH_KEY)) : NaN;
-      if (Number.isFinite(raw)) return Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(raw)));
+      return sidebarWidthFrom(window.localStorage.getItem(SIDEBAR_WIDTH_KEY));
     } catch {
-      // ignore
+      return DEFAULT_SIDEBAR_WIDTH;
     }
-    return DEFAULT_SIDEBAR_WIDTH;
   }
 
   function writeSidebarWidth(width) {
@@ -567,6 +588,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     lastKnownTerminal,
   }) {
     const rootRef = React.useRef(null);
+    const tabsRef = React.useRef(null);
+    const stopResizeRef = React.useRef(null);
     const agentListRef = React.useRef(null);
     const terminalHandleRef = React.useRef(null);
     const cancelCloseRef = React.useRef(null);
@@ -600,7 +623,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
     const isNarrow = panelWidth < 720;
     const isMedium = panelWidth >= 720 && panelWidth < 960;
-    const effectiveRail = !isNarrow && (sidebarCollapsed || (isMedium && sidebarCollapsed !== false));
+    const effectiveRail = !isNarrow && sidebarCollapsed;
 
     // Auto-collapse DSH left sidebar when entering Workspace; restore on leave/unmount.
     React.useEffect(() => {
@@ -632,6 +655,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     // Subscribe to DSH theme changes and body attribute/style changes.
     React.useEffect(() => {
       const bump = () => setThemeTick((n) => n + 1);
+      // The first render precedes mounting and can only read body-level tokens.
+      bump();
       const off = typeof ctx?.on === 'function' ? ctx.on('theme/change', bump) : null;
       let mo = null;
       if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined' && document.body) {
@@ -644,6 +669,12 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       };
     }, []);
 
+    React.useEffect(() => {
+      if (connected || !disconnectedSince) return;
+      const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, disconnectedSince + 10000 - Date.now()));
+      return () => clearTimeout(timer);
+    }, [connected, disconnectedSince]);
+
     // Periodic 30s tick for elapsed working durations.
     React.useEffect(() => {
       const id = setInterval(() => setNowMs(Date.now()), 30_000);
@@ -653,7 +684,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const loadCatalog = React.useCallback(() => {
       workspaceApi.catalog().then((res) => {
         setCatalog({ agents: res.agents || [], projects: res.projects || [] });
-      }).catch(() => {});
+      }).catch((error) => setTermError(error.message));
     }, []);
 
     React.useEffect(() => {
@@ -661,26 +692,26 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     }, [loadCatalog]);
 
     // Resolve live theme (DSH theme + optional fixed-dark terminal override).
-    const dshThemeSnapshot = (() => {
+    const resolvedTheme = React.useMemo(() => {
+      let dshTheme;
       try {
         const svc = typeof ctx?.get === 'function' ? ctx.get('theme') : ctx?.theme;
-        return typeof svc?.getTheme === 'function' ? svc.getTheme() : null;
+        dshTheme = svc?.getTheme?.();
       } catch {
-        return null;
+        console.warn('[workspace] Theme service unavailable, using DSH CSS variables');
       }
-    })();
-    // themeTick forces recalculation when DSH theme mutates CSS variables.
-    const resolvedTheme = (themeTick >= 0)
-      ? themeMod.resolveTerminalTheme({ alwaysDark, rootEl: rootRef.current, dshTheme: dshThemeSnapshot })
-      : themeMod.resolveTerminalTheme({ alwaysDark });
+      return themeMod.resolveTerminalTheme({ alwaysDark, rootEl: rootRef.current, dshTheme });
+    }, [alwaysDark, themeTick]);
 
-    const { activeSpaces, otherSpaces } = buildSpaces(terminals, catalog.projects, locale);
-    const spaceNameByKey = new Map(activeSpaces.map((s) => [s.key, s.displayName]));
+    const { activeSpaces, otherSpaces, spaceNameByKey } = React.useMemo(() => {
+      const spaces = buildSpaces(terminals, catalog.projects, locale);
+      return { ...spaces, spaceNameByKey: new Map(spaces.activeSpaces.map((s) => [s.key, s.displayName])) };
+    }, [terminals, catalog.projects, locale]);
     const activeTerminal = activeTerminalId ? terminals.find((t) => t.id === activeTerminalId) || null : null;
 
     // Keep Space selection synced when selecting a terminal.
     const activeTermSpaceKey = activeTerminal ? (comparablePath(activeTerminal.projectPath) || '::unknown') : null;
-    const currentSpaceKey = selectedSpaceKey || activeTermSpaceKey || activeSpaces[0]?.key || otherSpaces[0]?.key || null;
+    const currentSpaceKey = activeTermSpaceKey || selectedSpaceKey || activeSpaces[0]?.key || otherSpaces[0]?.key || null;
     const currentSpace = activeSpaces.find((s) => s.key === currentSpaceKey)
       || otherSpaces.find((s) => s.key === currentSpaceKey)
       || activeSpaces[0]
@@ -699,6 +730,19 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const topBarTabs = topBarSpaceKey
       ? terminals.filter((t) => (comparablePath(t.projectPath) || '::unknown') === topBarSpaceKey)
       : [];
+
+    // Keep a keyboard/sidebar selection visible even when the tab strip overflows.
+    React.useLayoutEffect(() => {
+      const strip = tabsRef.current;
+      const tab = strip?.querySelector('.dacw-tab-wrap.is-selected');
+      if (!tab) return;
+      const reveal = () => tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      reveal();
+      if (typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(reveal);
+      observer.observe(strip);
+      return () => observer.disconnect();
+    }, [activeTerminalId, topBarSpaceKey, topBarTabs.length]);
 
     // Announce ONLY 'blocked' and 'error' transitions via aria-live="polite" (Section 6.6).
     React.useEffect(() => {
@@ -782,23 +826,32 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
       return () => window.removeEventListener('keydown', onEscape, true);
     }, [menuOpen, createModal, renameModal, closeConfirm, isNarrow, drawerOpen]);
 
-    React.useEffect(() => () => clearTimeout(copyTimerRef.current), []);
+    React.useEffect(() => () => {
+      clearTimeout(copyTimerRef.current);
+      stopResizeRef.current?.();
+    }, []);
 
-    const copyProjectPath = React.useCallback((path) => {
+    const copyProjectPath = React.useCallback(async (path) => {
       if (!path) return;
-      navigator?.clipboard?.writeText?.(path).catch(() => {});
+      try {
+        await navigator.clipboard.writeText(path);
+      } catch {
+        setTermError(tr(locale, 'copyFailed'));
+        return;
+      }
       setCopiedPath(true);
       clearTimeout(copyTimerRef.current);
       copyTimerRef.current = setTimeout(() => setCopiedPath(false), 1800);
-    }, []);
+    }, [locale]);
 
     const selectAgent = React.useCallback((id) => {
       setTermError('');
+      if (id === activeTerminalId) terminalHandleRef.current?.focus();
       onSelectTerminal(id);
       const found = terminals.find((t) => t.id === id);
       if (found) setSelectedSpaceKey(comparablePath(found.projectPath) || '::unknown');
       if (isNarrow) setDrawerOpen(false);
-    }, [terminals, onSelectTerminal, isNarrow]);
+    }, [terminals, onSelectTerminal, isNarrow, activeTerminalId]);
 
     const stepAgent = React.useCallback((delta) => {
       if (displayedAgents.length === 0) return;
@@ -827,7 +880,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 
     // Global workspace shortcuts (Section 6.6).
     const handleWorkspaceShortcut = React.useCallback((event) => {
-      const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
+      if (event.defaultPrevented || closeConfirm || createModal || renameModal) return false;
       const mod = isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
       if (!mod || !event.shiftKey || event.altKey) return false;
       const code = event.code;
@@ -852,7 +905,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
         return true;
       }
       return false;
-    }, [stepAgent, jumpUrgent, focusSidebar]);
+    }, [stepAgent, jumpUrgent, focusSidebar, isMac, closeConfirm, createModal, renameModal]);
 
     React.useEffect(() => {
       if (typeof window === 'undefined') return;
@@ -927,6 +980,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     async function executeClose(term) {
       try {
         await workspaceApi.close(term.id);
+        setCreateModal((prev) => prev?.code === 'limitReached' ? { ...prev, error: '', code: '' } : prev);
         setCloseConfirm(null);
         if (activeTerminalId === term.id) {
           const remaining = sortAgents(terminals.filter((t) => t.id !== term.id));
@@ -940,7 +994,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     function requestClose(term) {
       if (!term) return;
       const state = term.status?.state || 'unknown';
-      if (CONFIRM_CLOSE_STATES.has(state)) {
+      if (term.process !== 'exited' && CONFIRM_CLOSE_STATES.has(state)) {
         setCloseConfirm({ terminal: term, error: '', busy: false });
       } else {
         void executeClose(term);
@@ -988,6 +1042,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     function startResizeSidebar(event) {
       if (isNarrow || effectiveRail) return;
       event.preventDefault();
+      stopResizeRef.current?.();
       const startX = event.clientX;
       const startW = sidebarWidth;
       let lastW = startW;
@@ -997,11 +1052,17 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
         setSidebarWidth(lastW);
       };
       const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        stopResizeRef.current?.();
         setResizing(false);
         writeSidebarWidth(lastW);
       };
+      stopResizeRef.current = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        stopResizeRef.current = null;
+      };
+      window.addEventListener('pointercancel', onUp);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     }
@@ -1053,7 +1114,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'expandSidebar'),
               'aria-label': tr(locale, 'expandSidebar'), onClick: () => setSidebarCollapsed(false),
-            }, h(UiIcon, { name: 'chevronRight' })),
+            }, h(UiIcon, { name: 'sidebar' })),
           ),
           h('div', { className: 'dacw-rail-list', ref: agentListRef },
             sortAgents(terminals).map((term, idx) => {
@@ -1090,15 +1151,16 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
           h('div', { className: 'dacw-side-head' },
             h('button', {
               type: 'button', className: 'dacw-back-btn', onClick: onBackToCenter,
+              'aria-label': tr(locale, 'backToCenter'), title: tr(locale, 'backToCenter'),
             },
-            h(UiIcon, { name: 'chevronLeft' }),
+            h(UiIcon, { name: 'arrowLeft' }),
             h('span', null, tr(locale, 'backToCenter'))),
             h('button', {
               type: 'button', className: 'dacw-icon-btn',
               title: isNarrow ? tr(locale, 'close') : tr(locale, 'collapseSidebar'),
               'aria-label': isNarrow ? tr(locale, 'close') : tr(locale, 'collapseSidebar'),
               onClick: () => (isNarrow ? setDrawerOpen(false) : setSidebarCollapsed(true)),
-            }, h(UiIcon, { name: isNarrow ? 'close' : 'chevronLeft' })),
+            }, h(UiIcon, { name: isNarrow ? 'close' : 'sidebar' })),
           ),
           h('div', { className: 'dacw-spaces-section' },
             h('div', { className: 'dacw-section-head' },
@@ -1117,12 +1179,14 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                   type: 'button',
                   className: `dacw-space-row${selected ? ' is-selected' : ''}`,
                   title: space.path || space.displayName,
+                  'aria-current': selected ? 'true' : undefined,
                   onClick: () => {
                     setSelectedSpaceKey(space.key);
                     const sorted = sortAgents(space.terminals);
                     if (sorted[0]) selectAgent(sorted[0].id);
                   },
                 },
+                h(UiIcon, { name: 'folder' }),
                 h('span', { className: 'dacw-space-name' }, space.displayName),
                 h('span', { className: 'dacw-space-meta' },
                   h(StatusIcon, { state: st, color: statusColors[st], label: tr(locale, `status.${st}`) }),
@@ -1158,11 +1222,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
               h('span', { className: 'dacw-section-title' }, tr(locale, 'agents')),
               h('div', { className: 'dacw-scope-toggle', role: 'group', 'aria-label': tr(locale, 'agents') },
                 h('button', {
-                  type: 'button', className: agentScope === 'all' ? 'is-active' : '',
+                  type: 'button', 'aria-pressed': agentScope === 'all', className: agentScope === 'all' ? 'is-active' : '',
                   onClick: () => setAgentScope('all'),
                 }, tr(locale, 'scopeAll')),
                 h('button', {
-                  type: 'button', className: agentScope === 'current' ? 'is-active' : '',
+                  type: 'button', 'aria-pressed': agentScope === 'current', className: agentScope === 'current' ? 'is-active' : '',
                   onClick: () => setAgentScope('current'),
                 }, tr(locale, 'scopeCurrent')),
               ),
@@ -1171,14 +1235,14 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
               displayedAgents.map((term, idx) => {
                 const st = term.status?.state || 'unknown';
                 const stLabel = tr(locale, `status.${st}`);
-                const sub = agentSubtitle(term, locale, nowMs);
                 const termSpaceName = agentScope === 'all' && activeSpaces.length > 1
                   ? spaceNameByKey.get(comparablePath(term.projectPath) || '::unknown')
                   : null;
-                const line2 = termSpaceName ? `${term.agentName} · ${termSpaceName} · ${sub}` : `${term.agentName} · ${sub}`;
+                const line2 = agentDetail(term, locale, nowMs, termSpaceName);
                 return h('button', {
                   key: term.id,
                   type: 'button',
+                  title: [term.title, line2, term.projectPath].filter(Boolean).join('\n'),
                   className: `dacw-agent-row${term.id === activeTerminalId ? ' is-selected' : ''}`,
                   'aria-current': term.id === activeTerminalId ? 'true' : undefined,
                   onClick: () => selectAgent(term.id),
@@ -1200,7 +1264,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     const activeSubtext = activeTerminal ? agentSubtitle(activeTerminal, locale, nowMs) : '';
     const modPrefix = isMac ? '⌘⇧' : 'Ctrl+Shift+';
 
-    return h('div', { className: `dacw-root${resolvedTheme.uiDark ? ' is-dark' : ''}${resizing ? ' is-resizing' : ''}`, ref: rootRef },
+    return h('div', { style: { '--dacw-error': statusColors.error, '--dacw-done': statusColors.done }, className: `dacw-root${resolvedTheme.uiDark ? ' is-dark' : ''}${resizing ? ' is-resizing' : ''}`, ref: rootRef },
       h('style', null, sharedPanelCss('.dacw-root') + WORKSPACE_CSS),
       h('div', { className: 'dacw-sr-only', role: 'status', 'aria-live': 'polite', 'aria-atomic': 'true' }, liveAnnouncement),
 
@@ -1227,8 +1291,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             : null,
           h('span', { className: 'dacw-top-space', title: topBarSpace?.path || '' },
             topBarSpace?.displayName || tr(locale, 'allSpaces')),
-          h('span', { className: 'dacw-top-sep', 'aria-hidden': true }),
-          h('div', { className: 'dacw-top-tabs', role: 'tablist', 'aria-label': tr(locale, 'agents') },
+          topBarTabs.length ? h('span', { className: 'dacw-top-sep', 'aria-hidden': true }) : null,
+          h('div', { className: 'dacw-top-tabs', ref: tabsRef, role: 'tablist', 'aria-label': tr(locale, 'agents') },
             topBarTabs.map((tab, idx) => {
               const st = tab.status?.state || 'unknown';
               const stLabel = tr(locale, `status.${st}`);
@@ -1256,11 +1320,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                 }, h(UiIcon, { name: 'close', size: 12 })),
               );
             }),
-            h('button', {
-              type: 'button', className: 'dacw-icon-btn is-sm', title: tr(locale, 'newSession'),
-              'aria-label': tr(locale, 'newSession'), onClick: () => openCreateDialog(topBarSpace?.path),
-            }, h(UiIcon, { name: 'plus', size: 14 })),
           ),
+          h('button', {
+            type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'newSession'),
+            'aria-label': tr(locale, 'newSession'), onClick: () => openCreateDialog(topBarSpace?.path),
+          }, h(UiIcon, { name: 'plus' })),
           h('div', { className: 'dacw-menu-anchor' },
             h('button', {
               type: 'button', className: 'dacw-icon-btn', title: tr(locale, 'moreActions'),
@@ -1325,10 +1389,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 
         h('div', {
           className: `dacw-stage${alwaysDark ? ' is-fixed-dark' : ''}`,
-          style: { background: resolvedTheme.terminal.background },
+          style: activeTerminal ? { background: resolvedTheme.terminal.background } : undefined,
         },
           terminals.length === 0 && !isRestartedTerminal
             ? h('div', { className: 'dacw-empty' },
+                h('span', { className: 'dacw-empty-icon' }, h(UiIcon, { name: 'terminal', size: 24 })),
                 h('div', { className: 'dacw-empty-title' }, tr(locale, 'noTerminalsTitle')),
                 h('div', { className: 'dacw-empty-hint' }, tr(locale, 'noTerminalsHint')),
                 h('div', { className: 'dacw-empty-actions' },
@@ -1378,7 +1443,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             ? [
                 h('span', { key: 'l', className: 'dacw-status-left' },
                   h(StatusIcon, { state: activeState, color: statusColors[activeState], label: activeStateLabel, notified: activeTerminal.notified }),
-                  h('span', { className: 'dacw-status-text' }, activeSubtext || activeStateLabel)),
+                  h('strong', { className: 'dacw-status-agent' }, activeTerminal.agentName),
+                  h('span', { className: 'dacw-status-text', title: activeSubtext }, activeSubtext || activeStateLabel)),
                 activeTerminal.projectPath
                   ? h('button', {
                       key: 'r',
@@ -1386,10 +1452,12 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                       className: `dacw-status-path-btn${copiedPath ? ' is-copied' : ''}`,
                       title: `${activeTerminal.projectPath} (${tr(locale, 'copyPath')})`,
                       onClick: () => copyProjectPath(activeTerminal.projectPath),
-                    }, copiedPath ? tr(locale, 'pathCopied') : compactHomePath(activeTerminal.projectPath))
+                    },
+                    h('span', null, copiedPath ? tr(locale, 'pathCopied') : compactHomePath(activeTerminal.projectPath)),
+                    h(UiIcon, { name: copiedPath ? 'check' : 'copy', size: 14 }))
                   : null,
               ]
-            : h('span', { className: 'dacw-status-text' }, tr(locale, 'noTerminalsTitle')),
+            : null,
         ),
       ),
 
@@ -1446,10 +1514,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
                         h('span', null, `${t.title} · ${t.agentName}`),
                         h('button', {
                           type: 'button', className: 'dacw-btn',
-                          onClick: async () => {
-                            await executeClose(t);
-                            setCreateModal((prev) => (prev ? { ...prev, error: '', code: '' } : null));
-                          },
+                          onClick: () => requestClose(t),
                         }, tr(locale, 'close')))))
                   : null)
             : null,
@@ -1500,6 +1565,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
             onClick: (e) => e.stopPropagation(),
           },
           h('div', { className: 'dacw-dialog-title' }, tr(locale, 'closeConfirmTitle')),
+          h('div', { className: 'dacw-dialog-body' }, closePresence.value.terminal.title),
           h('div', { className: 'dacw-dialog-body' },
             closePresence.value.error || tr(locale, 'closeConfirmBody')),
           h('div', { className: 'dacw-dialog-foot' },
@@ -1526,6 +1592,10 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   background: var(--dsw-alias-bg-base); color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family, system-ui, sans-serif); font-size: 13px; line-height: 1.4;
 }
+.dacw-root :is(button, .dacw-sidebar, .dacw-side-head, .dacw-topbar, .dacw-statusbar, .dacw-dialog) { box-sizing: border-box; }
+.dacw-root button { margin: 0; }
+.dacw-root button svg { flex: none; }
+.dacw-root :is(.dacw-spaces-list, .dacw-agents-list, .dacw-rail-list, .dacw-dialog) { scrollbar-width: thin; }
 .dacw-root.is-resizing { user-select: none; cursor: col-resize; }
 .dacw-sr-only {
   position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden;
@@ -1550,9 +1620,17 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-side-head {
   display: flex; align-items: center; justify-content: space-between; flex: none;
   height: 44px; padding: 0 8px 0 max(8px, var(--dsh-frame-leading-clearance, 0px));
+  container: side-head / inline-size;
   border-bottom: 1px solid var(--dsw-alias-border-l1); gap: 4px;
 }
-.dacw-side-head.is-rail { justify-content: center; padding: 0; width: 100%; }
+.dacw-side-head.is-rail {
+  justify-content: center; padding: 0; width: 100%;
+  margin-top: min(var(--dsh-frame-leading-clearance, 0px), var(--dsh-frame-top-clearance, 48px));
+}
+@container side-head (max-width: 156px) {
+  .dacw-back-btn span { display: none; }
+  .dacw-back-btn { padding: 0 4px; }
+}
 .dacw-back-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
   display: inline-flex; align-items: center; gap: 4px; height: 28px; padding: 0 8px; border-radius: 6px;
@@ -1568,7 +1646,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-icon-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  width: 28px; height: 28px; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border-radius: 6px; display: inline-flex; align-items: center; justify-content: center;
   cursor: pointer; font: inherit; flex: none; transition: background-color 120ms ease, color 120ms ease;
 }
 .dacw-icon-btn.is-sm { width: 24px; height: 24px; }
@@ -1577,7 +1655,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   display: flex; align-items: center; justify-content: space-between; flex: none;
   padding: 12px 12px 4px 16px; gap: 8px;
 }
-.dacw-section-title { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.dacw-section-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dacw-spaces-section {
   display: flex; flex-direction: column; flex: 0 1 auto; max-height: 40%; min-height: 0;
   border-bottom: 1px solid var(--dsw-alias-border-l1);
@@ -1585,17 +1663,15 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-spaces-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 8px; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 .dacw-space-row {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  width: 100%; height: 32px; padding: 0 8px; border-radius: 6px;
+  flex: none; width: 100%; height: 32px; padding: 0 8px; border-radius: 6px;
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   cursor: pointer; font: inherit; font-size: 13px; text-align: left; position: relative;
   transition: background-color 120ms ease, color 120ms ease;
 }
 .dacw-space-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-space-row.is-selected { background: var(--dsw-alias-interactive-bg-active); font-weight: 500; }
-.dacw-space-row.is-selected::before {
-  content: ''; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2px; border-radius: 1px;
-  background: var(--dsw-alias-state-business-primary);
-}
+.dacw-space-row > svg { color: var(--dsw-alias-label-secondary); }
+.dacw-space-row.is-selected > svg { color: inherit; }
 .dacw-space-row.is-quiet { color: var(--dsw-alias-label-secondary); }
 .dacw-space-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1 1 auto; }
 .dacw-space-meta { display: inline-flex; align-items: center; gap: 4px; flex: none; }
@@ -1605,7 +1681,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   color: var(--dsw-alias-label-secondary); opacity: 0; transition: opacity 120ms ease;
 }
 .dacw-space-row:hover .dacw-space-add, .dacw-space-row:focus-visible .dacw-space-add { opacity: 1; }
-.dacw-other-projects { margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }
+.dacw-other-projects { flex: none; margin-top: 4px; display: flex; flex-direction: column; gap: 2px; }
 .dacw-other-toggle {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
   width: 100%; height: 28px; padding: 0 8px; border-radius: 6px; text-align: left;
@@ -1630,12 +1706,14 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-agents-list { flex: 1 1 auto; overflow-y: auto; padding: 4px 8px 8px; min-height: 0; display: flex; flex-direction: column; gap: 2px; }
 .dacw-agent-row {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  width: 100%; min-height: 48px; padding: 8px; border-radius: 6px;
+  flex: none; width: 100%; height: 48px; padding: 4px 8px; border-radius: 6px;
   display: flex; flex-direction: column; justify-content: center; gap: 2px;
   cursor: pointer; font: inherit; text-align: left; transition: background-color 120ms ease;
 }
 .dacw-agent-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-agent-row.is-selected { background: var(--dsw-alias-interactive-bg-active); }
+.dacw-agent-row.is-selected .dacw-agent-title { font-weight: 600; }
+.dacw-agent-row:has(.dacw-notify-dot) .dacw-agent-state { color: var(--dsw-alias-label-primary); }
 .dacw-agent-line1 { display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; }
 .dacw-agent-title { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 500; }
 .dacw-agent-state { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary); white-space: nowrap; }
@@ -1653,6 +1731,7 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-main { display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
 .dacw-topbar {
+  container: topbar / inline-size;
   display: flex; align-items: center; flex: none; height: 44px; padding: 0 12px; gap: 8px;
   border-bottom: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base); min-width: 0;
 }
@@ -1660,20 +1739,21 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-topbar.is-rail-cleared { padding-inline-start: max(12px, calc(var(--dsh-frame-leading-clearance, 0px) - 48px)); }
 .dacw-top-space {
   flex: none; font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary);
-  max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  max-width: min(180px, 24%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .dacw-top-sep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1); }
 .dacw-top-tabs {
   display: flex; align-items: center; flex: 1 1 auto; min-width: 0; gap: 4px; overflow-x: auto;
+  height: 100%; scrollbar-width: none; overscroll-behavior-x: contain;
 }
 .dacw-tab-wrap {
-  display: inline-flex; align-items: center; flex: none; max-width: 204px; height: 28px;
-  border-radius: 6px; border: 1px solid transparent; padding-right: 2px; box-sizing: border-box;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  display: inline-flex; align-items: center; flex: none; max-width: min(204px, 100%); height: 32px;
+  position: relative; border-radius: 6px; padding-right: 4px; box-sizing: border-box;
 }
 .dacw-tab-wrap:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dacw-tab-wrap.is-selected {
-  background: var(--dsw-alias-interactive-bg-active); border-color: var(--dsw-alias-border-l1);
+.dacw-tab-wrap.is-selected::after {
+  content: ''; position: absolute; bottom: -5px; inset-inline: 4px; height: 2px;
+  background: var(--dsw-alias-label-primary); border-radius: 1px;
 }
 .dacw-tab-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
@@ -1683,11 +1763,11 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-tab-wrap:hover .dacw-tab-btn,
 .dacw-tab-wrap.is-selected .dacw-tab-btn { color: var(--dsw-alias-label-primary); }
-.dacw-tab-wrap.is-selected .dacw-tab-btn { font-weight: 500; }
+.dacw-tab-wrap.is-selected .dacw-tab-btn { font-weight: 600; }
 .dacw-tab-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dacw-tab-close {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  width: 20px; height: 20px; border-radius: 4px; cursor: pointer; font: inherit;
+  width: 20px; height: 20px; padding: 0; border-radius: 4px; cursor: pointer; font: inherit;
   display: inline-flex; align-items: center; justify-content: center; flex: none;
   opacity: 0; transition: opacity 120ms ease, color 120ms ease, background-color 120ms ease;
 }
@@ -1695,14 +1775,21 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-tab-wrap:hover .dacw-tab-close,
 .dacw-tab-wrap:focus-within .dacw-tab-close { opacity: 0.72; }
 .dacw-tab-close:hover { opacity: 1 !important; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
+@container topbar (max-width: 320px) {
+  .dacw-top-space, .dacw-top-sep { display: none; }
+}
+@container topbar (max-width: 215px) {
+  .dacw-tab-wrap .dacw-tab-close { display: none; }
+  .dacw-tab-btn { padding-inline: 4px; gap: 4px; }
+}
 .dacw-menu-anchor { position: relative; flex: none; }
 .dacw-menu {
   position: absolute; top: 32px; right: 0; z-index: 30; min-width: 208px; padding: 4px;
   border-radius: 10px; border: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1); display: flex; flex-direction: column; gap: 2px;
-  animation: dacw-menu-in 120ms cubic-bezier(.2, .8, .2, 1);
+  max-height: calc(100vh - 64px); overflow: auto;
 }
-@keyframes dacw-menu-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
 .dacw-menu button {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-primary);
   height: 32px; padding: 0 10px; border-radius: 6px; text-align: left; font: inherit; font-size: 13px;
@@ -1710,25 +1797,24 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
   transition: background-color 120ms ease;
 }
 .dacw-menu button:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dacw-menu button.is-danger { color: #c4322b; }
-.dacw-root.is-dark .dacw-menu button.is-danger { color: #f2777a; }
+.dacw-menu button.is-danger { color: var(--dacw-error); }
 .dacw-check { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; color: var(--dsw-alias-label-primary); }
 .dacw-menu-sep { height: 1px; margin: 4px 6px; background: var(--dsw-alias-border-l1); }
 .dacw-menu-shortcuts {
   padding: 4px 10px 6px; display: flex; flex-direction: column; gap: 6px;
-  font-size: 11px; color: var(--dsw-alias-label-secondary);
+  font-size: 12px; color: var(--dsw-alias-label-secondary);
 }
 .dacw-shortcut-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .dacw-keycaps { display: inline-flex; align-items: center; gap: 4px; }
 .dacw-menu-shortcuts kbd {
   font-family: var(--dsh-font-family-terminal, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px; line-height: 16px; height: 18px; padding: 0 4px; border-radius: 4px;
+  font-size: 12px; line-height: 16px; height: 18px; padding: 0 4px; border-radius: 4px;
   border: 1px solid var(--dsw-alias-border-l1); background: var(--dsw-alias-bg-base);
   color: var(--dsw-alias-label-secondary); display: inline-flex; align-items: center; box-sizing: border-box;
 }
 .dacw-banner {
   display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none;
-  padding: 8px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1);
+  flex-wrap: wrap; overflow-wrap: anywhere; padding: 8px 16px; border-bottom: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-layer-1); font-size: 13px; color: var(--dsw-alias-label-primary);
 }
 .dacw-banner-actions { display: inline-flex; gap: 8px; flex: none; }
@@ -1738,30 +1824,34 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-stage .dac-terminal-view { flex: 1 1 auto; min-width: 0; min-height: 0; padding: 0; overflow: hidden; position: relative; }
 .dacw-empty {
-  margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center;
+  margin: auto; display: flex; flex-direction: column; align-items: center; text-align: center; overflow: auto;
   gap: 8px; max-width: 380px; padding: 24px;
 }
+.dacw-empty-icon { color: var(--dsw-alias-label-secondary); display: inline-flex; padding: 8px; }
 .dacw-empty-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary); }
 .dacw-empty-hint { font-size: 12px; color: var(--dsw-alias-label-secondary); }
-.dacw-empty-actions { display: flex; gap: 8px; margin-top: 8px; }
+.dacw-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 8px; }
 .dacw-statusbar {
   display: flex; align-items: center; justify-content: space-between; flex: none; height: 28px;
   padding: 0 16px; gap: 12px; border-top: 1px solid var(--dsw-alias-border-l1);
   background: var(--dsw-alias-bg-base); font-size: 12px; color: var(--dsw-alias-label-secondary); min-width: 0;
 }
+.dacw-statusbar:empty { display: none; }
 .dacw-status-left { display: inline-flex; align-items: center; gap: 6px; min-width: 0; flex: 1 1 auto; }
+.dacw-status-agent { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; }
 .dacw-status-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dacw-status-path-btn {
   appearance: none; border: 0; background: transparent; color: var(--dsw-alias-label-secondary);
-  flex: 0 1 auto; max-width: 48%; height: 20px; padding: 0 6px; border-radius: 4px;
+  display: inline-flex; align-items: center; gap: 8px; min-width: 0;
+  flex: 0 1 auto; max-width: 48%; height: 24px; padding: 0 4px; border-radius: 4px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer;
   font-family: var(--dsh-font-family-terminal, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11px; font-variant-numeric: tabular-nums;
+  font-size: 12px; font-variant-numeric: tabular-nums;
   transition: background-color 120ms ease, color 120ms ease;
 }
+.dacw-status-path-btn span { overflow: hidden; text-overflow: ellipsis; }
 .dacw-status-path-btn:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
-.dacw-status-path-btn.is-copied { color: #1a7f4b; font-family: var(--dsw-font-family, system-ui, sans-serif); font-size: 12px; }
-.dacw-root.is-dark .dacw-status-path-btn.is-copied { color: #7ccf97; }
+.dacw-status-path-btn.is-copied { color: var(--dacw-done); font-family: var(--dsw-font-family, system-ui, sans-serif); font-size: 12px; }
 .dacw-btn {
   appearance: none; border: 1px solid var(--dsw-alias-border-l1); background: transparent;
   color: var(--dsw-alias-label-primary); height: 32px; padding: 0 12px; border-radius: 6px;
@@ -1771,24 +1861,20 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 .dacw-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
 .dacw-btn:disabled { opacity: 0.45; cursor: default; }
 .dacw-btn.is-primary {
-  background: var(--dsw-alias-state-business-primary); border-color: var(--dsw-alias-state-business-primary); color: #ffffff;
+  background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-base); font-weight: 500;
 }
-.dacw-btn.is-primary:hover:not(:disabled) { opacity: 0.9; background: var(--dsw-alias-state-business-primary); }
-.dacw-root.is-dark .dacw-btn.is-primary {
-  background: #e8ecf4; border-color: #e8ecf4; color: #151517; font-weight: 500;
-}
-.dacw-root.is-dark .dacw-btn.is-primary:hover:not(:disabled) { background: #ffffff; border-color: #ffffff; opacity: 1; }
-.dacw-btn.is-danger { border-color: #c4322b; color: #c4322b; }
-.dacw-root.is-dark .dacw-btn.is-danger { border-color: #f2777a; color: #f2777a; }
+.dacw-btn.is-primary:hover:not(:disabled) { opacity: 0.9; background: var(--dsw-alias-label-primary); }
+.dacw-btn.is-danger { border-color: var(--dacw-error); color: var(--dacw-error); }
 .dacw-modal-backdrop {
   position: absolute; inset: 0; z-index: 40; background: rgba(0, 0, 0, 0.34);
   display: flex; align-items: center; justify-content: center; padding: 16px;
 }
 .dacw-dialog {
-  width: min(440px, 100%); background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
+  width: min(440px, 100%); min-width: 0; max-height: 100%; overflow: auto; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary);
   border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; padding: 20px;
   display: flex; flex-direction: column; gap: 16px;
 }
+.dacw-dialog > *, .dacw-agent-opt { flex: none; }
 .dacw-dialog-title { font-size: 13px; font-weight: 600; }
 .dacw-dialog-body { font-size: 13px; color: var(--dsw-alias-label-secondary); overflow-wrap: anywhere; }
 .dacw-dialog-foot { display: flex; justify-content: flex-end; gap: 8px; }
@@ -1821,9 +1907,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
 }
 .dacw-agent-opt-note { font-size: 12px; color: var(--dsw-alias-label-secondary); }
 .dacw-dialog-error {
-  font-size: 12px; color: #c4322b; overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 8px;
+  font-size: 12px; color: var(--dacw-error); overflow-wrap: anywhere; display: flex; flex-direction: column; gap: 8px;
 }
-.dacw-root.is-dark .dacw-dialog-error { color: #f2777a; }
 .dacw-limit-list { display: flex; flex-direction: column; gap: 4px; max-height: 140px; overflow-y: auto; }
 .dacw-limit-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -1839,6 +1924,8 @@ export function createWorkspaceClient(React, ctx, workspace, themeMod, createRen
     sortAgents,
     statusRank,
     agentSubtitle,
+    agentDetail,
+    sidebarWidthFrom,
     tr,
     DICT,
   };

@@ -1,163 +1,27 @@
-// Serialized by build.mjs. Must remain self-contained (no top-level imports or external variables).
+import { createRendererColorUtils } from './renderer/color-utils.js';
+import { createGlyphAtlasModule } from './renderer/glyph-atlas.js';
+import { createWebGLBackendModule } from './renderer/webgl-backend.js';
+import { createCanvas2DBackendModule } from './renderer/canvas2d-backend.js';
+
+// Serialized by build.mjs via createTerminalRendererFactory.toString().
+// Must remain self-contained (no references to top-level imports or variables inside this function).
 // Uses ONLY xterm.js public APIs (never touches terminal._core).
-export function createTerminalRendererModule() {
-  const DEFAULT_ANSI_DARK = [
-    '#5c6370', '#f2777a', '#7ccf97', '#e3b965',
-    '#7fa7f7', '#c79bf2', '#6cc7d3', '#c9ced8',
-    '#8b93a1', '#ff9a9c', '#9be3b2', '#f2cf87',
-    '#a3c1ff', '#dab8fa', '#93dde6', '#f1f3f7',
-  ];
-
-  // Build standard xterm 256-color palette (entries 16..255).
-  const CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
-  const PALETTE_16_255 = new Array(256);
-  for (let i = 16; i < 256; i += 1) {
-    if (i < 232) {
-      const idx = i - 16;
-      const r = CUBE_LEVELS[Math.floor(idx / 36)];
-      const g = CUBE_LEVELS[Math.floor((idx % 36) / 6)];
-      const b = CUBE_LEVELS[idx % 6];
-      PALETTE_16_255[i] = `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`;
-    } else {
-      const gray = 8 + (i - 232) * 10;
-      const hex = gray.toString(16).padStart(2, '0');
-      PALETTE_16_255[i] = `#${hex}${hex}${hex}`;
-    }
-  }
-
-  function ansi256ToHex(index, ansi16 = DEFAULT_ANSI_DARK, overrides = null) {
-    if (overrides && overrides.has(index)) return overrides.get(index);
-    if (index >= 0 && index < 16) return ansi16[index] || DEFAULT_ANSI_DARK[index];
-    if (index >= 16 && index < 256) return PALETTE_16_255[index];
-    return '#f1f3f7';
-  }
-
-  function rgbIntToHex(value) {
-    const n = (Number(value) >>> 0) & 0xffffff;
-    return `#${n.toString(16).padStart(6, '0')}`;
-  }
-
-  function hexToRgb(hex) {
-    if (typeof hex !== 'string' || hex.length !== 7 || hex[0] !== '#') return [241, 243, 247];
-    return [
-      parseInt(hex.slice(1, 3), 16) || 0,
-      parseInt(hex.slice(3, 5), 16) || 0,
-      parseInt(hex.slice(5, 7), 16) || 0,
-    ];
-  }
-
-  function rgbToHex(r, g, b) {
-    const clamp = (v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
-    return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
-  }
-
-  function relativeLuminance(hex) {
-    const [r, g, b] = hexToRgb(hex).map((c) => {
-      const s = c / 255;
-      return s <= 0.03928 ? s / 12.92 : Math.pow((s + 0.055) / 1.055, 2.4);
-    });
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-  }
-
-  function contrastRatio(hexA, hexB) {
-    const l1 = relativeLuminance(hexA);
-    const l2 = relativeLuminance(hexB);
-    const hi = Math.max(l1, l2);
-    const lo = Math.min(l1, l2);
-    return (hi + 0.05) / (lo + 0.05);
-  }
-
-  /**
-   * Adjust foreground hex toward white (dark bg) or black (light bg) when contrast < minRatio (4.5).
-   * Results are cached in `cache` (bounded Map) for O(1) cell rendering.
-   */
-  function ensureMinContrast(fgHex, bgHex, minRatio = 4.5, cache = null) {
-    const key = `${fgHex}|${bgHex}`;
-    if (cache && cache.has(key)) return cache.get(key);
-    let result = fgHex;
-    if (contrastRatio(fgHex, bgHex) < minRatio) {
-      const bgLum = relativeLuminance(bgHex);
-      const target = bgLum < 0.25 ? [255, 255, 255] : [0, 0, 0];
-      const [r0, g0, b0] = hexToRgb(fgHex);
-      let lo = 0;
-      let hi = 1;
-      let best = rgbToHex(target[0], target[1], target[2]);
-      for (let step = 0; step < 9; step += 1) {
-        const mid = (lo + hi) / 2;
-        const cand = rgbToHex(
-          r0 + (target[0] - r0) * mid,
-          g0 + (target[1] - g0) * mid,
-          b0 + (target[2] - b0) * mid,
-        );
-        if (contrastRatio(cand, bgHex) >= minRatio) {
-          best = cand;
-          hi = mid;
-        } else {
-          lo = mid;
-        }
-      }
-      result = best;
-    }
-    if (cache) {
-      if (cache.size > 4096) cache.clear();
-      cache.set(key, result);
-    }
-    return result;
-  }
-
-  function parseOscColorValue(raw) {
-    if (typeof raw !== 'string') return null;
-    const text = raw.trim();
-    const hex6 = /^#([0-9a-f]{6})$/i.exec(text);
-    if (hex6) return `#${hex6[1].toLowerCase()}`;
-    const rgbSpec = /^rgb:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})$/i.exec(text);
-    if (rgbSpec) {
-      const toByte = (part) => {
-        const max = (1 << (part.length * 4)) - 1;
-        return Math.round((parseInt(part, 16) / max) * 255);
-      };
-      return rgbToHex(toByte(rgbSpec[1]), toByte(rgbSpec[2]), toByte(rgbSpec[3]));
-    }
-    return null;
-  }
-
-  /**
-   * Resolve effective foreground and background hex colors for one IBufferCell.
-   */
-  function resolveCellColors(cell, theme, overrides = null) {
-    const defaultFg = overrides?.foreground || theme.foreground || '#f1f3f7';
-    const defaultBg = overrides?.background || theme.background || '#151517';
-    const ansi16 = theme.ansi || DEFAULT_ANSI_DARK;
-    const paletteOverrides = overrides?.palette || null;
-
-    let fg = defaultFg;
-    if (cell.isFgRGB()) {
-      fg = rgbIntToHex(cell.getFgColor());
-    } else if (cell.isFgPalette()) {
-      let idx = cell.getFgColor();
-      if (cell.isBold() && idx >= 0 && idx < 8) idx += 8;
-      fg = ansi256ToHex(idx, ansi16, paletteOverrides);
-    }
-
-    let bg = defaultBg;
-    let hasExplicitBg = false;
-    if (cell.isBgRGB()) {
-      bg = rgbIntToHex(cell.getBgColor());
-      hasExplicitBg = true;
-    } else if (cell.isBgPalette()) {
-      bg = ansi256ToHex(cell.getBgColor(), ansi16, paletteOverrides);
-      hasExplicitBg = true;
-    }
-
-    if (cell.isInverse()) {
-      const tmp = fg;
-      fg = bg;
-      bg = tmp;
-      hasExplicitBg = true;
-    }
-
-    return { fg, bg, hasExplicitBg };
-  }
+export function createTerminalRendererFactory(deps) {
+  const { colorUtils, glyphAtlasMod, webglBackendMod, canvas2dBackendMod } = deps;
+  const {
+    DEFAULT_ANSI_DARK,
+    ansi256ToHex,
+    rgbIntToHex,
+    hexToRgb,
+    relativeLuminance,
+    contrastRatio,
+    ensureMinContrast,
+    ensureMinContrastInt,
+    packAbgr,
+    parseOscColorValue,
+    resolveCellColors,
+    createColorTables,
+  } = colorUtils;
 
   /**
    * Compute physical-pixel-aligned cell metrics from `.xterm-screen` rect and cols/rows.
@@ -278,6 +142,27 @@ export function createTerminalRendererModule() {
       });
     }
     return results;
+  }
+
+  // Regex indices count UTF-16 units. xterm link ranges count buffer columns.
+  function findHttpLinksInBufferLine(line, reusableCell) {
+    const links = findHttpLinksInLine(line.translateToString(true));
+    if (!links.length) return links;
+    let offset = 0;
+    let col = 0;
+    const columnAt = (index) => {
+      while (col < line.length && offset < index) {
+        const cell = line.getCell(col, reusableCell);
+        offset += cell.getChars().length || 1;
+        col += Math.max(1, cell.getWidth());
+      }
+      return col;
+    };
+    for (const link of links) {
+      link.start = columnAt(link.start);
+      link.end = columnAt(link.end);
+    }
+    return links;
   }
 
   // Box-drawing (U+2500..U+257F) arm descriptor table: [left, right, up, down]
@@ -464,6 +349,8 @@ export function createTerminalRendererModule() {
     // 1. Braille patterns (U+2800..U+28FF): crisp uniform 2x4 dot matrix
     const braille = classifyBraille(code);
     if (braille !== null) {
+      ctx.fillStyle = color;
+      if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
       if (braille === 0) return true;
       const px = 1 / dpr;
       const dot = Math.max(px, snap(Math.min(cw * 0.28, ch * 0.14)));
@@ -475,8 +362,6 @@ export function createTerminalRendererModule() {
         snap(y0 + ch * 0.62 - dot / 2),
         snap(y0 + ch * 0.86 - dot / 2),
       ];
-      ctx.fillStyle = color;
-      if (ctx.globalAlpha !== baseAlpha) ctx.globalAlpha = baseAlpha;
       for (let i = 0; i < 8; i += 1) {
         const entry = BRAILLE_DOTS[i];
         if (braille & entry[0]) {
@@ -502,9 +387,9 @@ export function createTerminalRendererModule() {
         ctx.lineTo(x0, cy);
         ctx.lineTo(x1, y1);
       }
+      ctx.fillStyle = color;
       if (pl.filled) {
         ctx.closePath();
-        ctx.fillStyle = color;
         ctx.fill();
       } else {
         ctx.strokeStyle = color;
@@ -723,7 +608,7 @@ export function createTerminalRendererModule() {
    * Attach a custom Canvas overlay renderer to an xterm.js instance using ONLY public APIs.
    * Section 8.2 contract: createTerminalRenderer({ terminal, host, theme, locale }) -> { setTheme, setFocused, setLocale, refresh, dispose }
    */
-  function createTerminalRenderer({ terminal, host, theme: initialTheme, locale: initialLocale = 'zh' }) {
+  function createTerminalRenderer({ terminal, host, theme: initialTheme, locale: initialLocale = 'zh', preferCanvas2D = false }) {
     let theme = initialTheme || {
       dark: true,
       background: '#151517',
@@ -743,64 +628,53 @@ export function createTerminalRendererModule() {
     let lastCursorRow = -1;
     let dirtyAll = true;
     let scrollDirty = false;
+    let scrollUiDirty = true;
+    let bufferMutated = true;
+    let sizeDirty = true;
+    let layoutValid = false;
+    let hostVisible = typeof document === 'undefined' || !document.hidden;
     const dirtyRows = new Set();
     let rafId = 0;
     let lastPaintedViewportY = -1;
     let lastPaintedBaseY = -1;
+    let lastBufferType = '';
     let lastSelRange = null; // { startY, endY }
     let unreadLines = 0;
 
-    // Color & contrast caches
-    const contrastCache = new Map();
+    // Precomputed zero-allocation color & contrast tables
     const colorOverrides = { foreground: null, background: null, cursor: null, palette: new Map() };
-    const paletteHex = new Array(256);
-    const paletteContrastDefaultBg = new Array(256);
-    let cachedDefaultBg = '';
-    let cachedDefaultFg = '';
-    let cachedDefaultFgLifted = '';
+    const colorTables = createColorTables();
 
-    // Font & width measurement caches
+    // Font & baseline measurement cache (tiny dedicated 1x1 2D canvas, independent of WebGL2/2D backend)
+    const metricsCanvas = document.createElement('canvas');
+    metricsCanvas.width = 1;
+    metricsCanvas.height = 1;
+    const metricsCtx = metricsCanvas.getContext('2d');
     const fontCache = {
       key: '',
       fonts: ['', '', '', ''],
       maxBatchCols: [1, 1, 1, 1],
       baselineOffset: 12,
-      wideWidths: new Map(),
     };
 
     let hoveredLink = null; // { bufY, startCol, endCol, url }
     let metaHeld = false;
     let scrollRevealTimer = null;
+    let stopThumbDrag = null;
+    let cachedTrackH = 0;
+    let lastThumbTop = 0;
+    let lastThumbH = -1;
 
     const isMac = typeof navigator !== 'undefined' && /mac/i.test(navigator.platform || navigator.userAgent || '');
 
     function rebuildColorTables() {
-      cachedDefaultBg = colorOverrides.background || theme.background || '#151517';
-      cachedDefaultFg = colorOverrides.foreground || theme.foreground || '#f1f3f7';
-      const ansi16 = theme.ansi || DEFAULT_ANSI_DARK;
-      const overrides = colorOverrides.palette;
-      for (let i = 0; i < 256; i += 1) {
-        paletteHex[i] = overrides.has(i)
-          ? overrides.get(i)
-          : (i < 16 ? (ansi16[i] || DEFAULT_ANSI_DARK[i]) : PALETTE_16_255[i]);
-        paletteContrastDefaultBg[i] = null;
-      }
-      contrastCache.clear();
-      cachedDefaultFgLifted = ensureMinContrast(cachedDefaultFg, cachedDefaultBg, 4.5, contrastCache);
+      colorTables.rebuild(theme, colorOverrides);
+      backend?.markUniformsDirty?.();
+      backend?.invalidateHashes?.();
     }
 
-    function getPaletteContrastOnDefaultBg(idx) {
-      let cached = paletteContrastDefaultBg[idx];
-      if (cached === null) {
-        cached = ensureMinContrast(paletteHex[idx], cachedDefaultBg, 4.5, contrastCache);
-        paletteContrastDefaultBg[idx] = cached;
-      }
-      return cached;
-    }
-
-    rebuildColorTables();
-
-    // Inject scoped styles hiding xterm's DOM text/selection while keeping IME composition visible.
+    // Inject scoped styles hiding xterm's DOM text/selection cleanly without Blink layout/style thrashing,
+    // while keeping IME composition view (.composition-view inside .xterm-helpers) visible on top.
     host.classList.add('dacw-custom-renderer');
     host.classList.toggle('is-term-dark', Boolean(theme.dark));
     const styleEl = document.createElement('style');
@@ -809,7 +683,7 @@ export function createTerminalRendererModule() {
 .dacw-custom-renderer.is-link-hover .xterm-screen { cursor: pointer !important; }
 .dacw-custom-renderer .xterm { height: 100%; }
 .dacw-custom-renderer .xterm-rows,
-.dacw-custom-renderer .xterm-selection { opacity: 0 !important; }
+.dacw-custom-renderer .xterm-selection { display: none !important; contain: strict !important; }
 .dacw-custom-renderer .xterm-viewport { background: transparent !important; scrollbar-width: none !important; }
 .dacw-custom-renderer .xterm-viewport::-webkit-scrollbar { width: 0 !important; height: 0 !important; display: none !important; }
 .dacw-custom-renderer .xterm-scrollable-element > .scrollbar { display: none !important; }
@@ -819,16 +693,18 @@ export function createTerminalRendererModule() {
 }
 .dacw-term-canvas {
   position: absolute; top: 0; left: 0; pointer-events: none; z-index: 3; display: block;
+  contain: strict;
 }
 .dacw-scrollbar {
   position: absolute; top: 4px; right: 2px; bottom: 4px; width: 6px; z-index: 7;
-  opacity: 0; transition: opacity 120ms ease; border-radius: 3px;
+  opacity: 0; transition: opacity 120ms ease; border-radius: 3px; contain: strict;
 }
 .dacw-custom-renderer:hover .dacw-scrollbar.has-scroll,
 .dacw-scrollbar.is-active.has-scroll { opacity: 1; }
 .dacw-scrollbar-thumb {
-  position: absolute; left: 0; width: 6px; border-radius: 3px; cursor: pointer;
+  position: absolute; top: 0; left: 0; width: 6px; border-radius: 3px; cursor: pointer;
   background: rgba(36, 41, 47, 0.24); min-height: 24px; transition: background-color 120ms ease;
+  will-change: transform;
 }
 .dacw-scrollbar-thumb:hover { background: rgba(36, 41, 47, 0.44); }
 .dacw-custom-renderer.is-term-dark .dacw-scrollbar-thumb { background: rgba(201, 206, 216, 0.28); }
@@ -838,7 +714,7 @@ export function createTerminalRendererModule() {
   appearance: none; border: 1px solid rgba(36, 41, 47, 0.16);
   background: rgba(255, 255, 255, 0.94); color: #24292f;
   height: 28px; padding: 0 12px; border-radius: 6px; font-size: 12px; font-weight: 500;
-  font-variant-numeric: tabular-nums; cursor: pointer;
+  font-variant-numeric: tabular-nums; cursor: pointer; white-space: nowrap; contain: layout style;
   font-family: var(--dsw-font-family, system-ui, sans-serif);
   transition: background-color 120ms ease, border-color 120ms ease;
 }
@@ -853,13 +729,61 @@ export function createTerminalRendererModule() {
 `;
     host.appendChild(styleEl);
 
-    const canvas = document.createElement('canvas');
-    canvas.className = 'dacw-term-canvas';
-    canvas.setAttribute('aria-hidden', 'true');
     const screenTarget = host.querySelector('.xterm-screen') || host;
     screenTarget.style.position = 'relative';
+
+    function makeCanvasEl() {
+      const el = document.createElement('canvas');
+      el.className = 'dacw-term-canvas';
+      el.setAttribute('aria-hidden', 'true');
+      return el;
+    }
+
+    let canvas = makeCanvasEl();
     screenTarget.appendChild(canvas);
-    const ctx = canvas.getContext('2d', { alpha: false });
+    let backend = null;
+
+    function mountCanvas2DFallback() {
+      const prev = backend;
+      backend = null;
+      prev?.dispose?.();
+      const nextCanvas = makeCanvasEl();
+      canvas.replaceWith(nextCanvas);
+      canvas = nextCanvas;
+      backend = canvas2dBackendMod.createCanvas2DBackend({
+        canvas,
+        colorUtils,
+        canBatchAsciiCell,
+        isGeometricChar,
+        isHorizontalBatchGeo,
+        drawGeometricCell,
+        drawHorizontalBatchGeo,
+        drawUnderline,
+        computeSelectionColsForRow,
+      });
+      sizeDirty = true;
+      dirtyAll = true;
+      lastPaintedViewportY = -1;
+      lastPaintedBaseY = -1;
+    }
+
+    if (!preferCanvas2D && webglBackendMod && glyphAtlasMod) {
+      backend = webglBackendMod.createWebGLBackend({
+        canvas,
+        colorUtils,
+        glyphAtlasMod,
+        drawGeometricCell,
+        isGeometricChar,
+        onContextLost() {
+          if (disposed) return;
+          mountCanvas2DFallback();
+          schedulePaint();
+        },
+      });
+    }
+    if (!backend) mountCanvas2DFallback();
+
+    rebuildColorTables();
 
     const scrollbar = document.createElement('div');
     scrollbar.className = 'dacw-scrollbar';
@@ -890,51 +814,52 @@ export function createTerminalRendererModule() {
       fontCache.fonts[1] = `700 ${fontSize}px ${fontFamily}`;
       fontCache.fonts[2] = `italic ${fontSize}px ${fontFamily}`;
       fontCache.fonts[3] = `italic 700 ${fontSize}px ${fontFamily}`;
-      fontCache.wideWidths.clear();
 
-      if (ctx) {
-        ctx.font = fontCache.fonts[0];
-        const sampleMetrics = ctx.measureText('Mg');
+      if (metricsCtx) {
+        metricsCtx.font = fontCache.fonts[0];
+        const sampleMetrics = metricsCtx.measureText('Mg');
         fontCache.baselineOffset = computeFontBaseline(layout.cellH, fontSize, layout.dpr, sampleMetrics);
         for (let i = 0; i < 4; i += 1) {
-          ctx.font = fontCache.fonts[i];
-          const avgW = ctx.measureText('MMMMMMMMMM').width / 10;
+          metricsCtx.font = fontCache.fonts[i];
+          const avgW = metricsCtx.measureText('MMMMMMMMMM').width / 10;
           fontCache.maxBatchCols[i] = computeMaxBatchCols(avgW, layout.cellW, layout.dpr);
         }
       } else {
         fontCache.baselineOffset = computeFontBaseline(layout.cellH, fontSize, layout.dpr, null);
         fontCache.maxBatchCols.fill(1);
       }
-    }
-
-    function measureWideGlyph(fontIdx, chars) {
-      const key = `${fontIdx}|${chars}`;
-      const hit = fontCache.wideWidths.get(key);
-      if (hit !== undefined) return hit;
-      const width = ctx.measureText(chars).width;
-      if (fontCache.wideWidths.size > 1024) fontCache.wideWidths.clear();
-      fontCache.wideWidths.set(key, width);
-      return width;
+      backend?.invalidateHashes?.();
     }
 
     function syncCanvasSize() {
-      const screenEl = host.querySelector('.xterm-screen');
-      if (!screenEl) return false;
-      const rect = screenEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return false;
+      if (!sizeDirty && layoutValid && layout.cols === terminal.cols && layout.rows === terminal.rows) {
+        return true;
+      }
+      sizeDirty = false;
+      const rect = screenTarget.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) {
+        layoutValid = false;
+        return false;
+      }
+      cachedTrackH = Math.max(1, rect.height - 8);
       const dpr = window.devicePixelRatio || 1;
       const next = computeCellLayout(rect.width, rect.height, terminal.cols, terminal.rows, dpr);
-      const changed = next.pixelWidth !== layout.pixelWidth
+      const changed = !layoutValid || next.width !== layout.width || next.height !== layout.height
+        || next.pixelWidth !== layout.pixelWidth
         || next.pixelHeight !== layout.pixelHeight
         || next.cols !== layout.cols
         || next.rows !== layout.rows
         || next.dpr !== layout.dpr;
       layout = next;
+      layoutValid = true;
       if (changed || canvas.width !== next.pixelWidth || canvas.height !== next.pixelHeight) {
         canvas.width = next.pixelWidth;
         canvas.height = next.pixelHeight;
         canvas.style.width = `${next.width}px`;
         canvas.style.height = `${next.height}px`;
+        backend?.ensureCapacity?.(next.cols, next.rows);
+        backend?.markUniformsDirty?.();
+        backend?.invalidateHashes?.();
         dirtyAll = true;
         lastPaintedViewportY = -1;
         lastPaintedBaseY = -1;
@@ -947,7 +872,9 @@ export function createTerminalRendererModule() {
       if (row >= 0 && row < layout.rows) dirtyRows.add(row);
     }
 
+    let lastScrollState = '';
     function updateScrollbarUi() {
+      scrollUiDirty = false;
       const buf = terminal.buffer.active;
       const baseY = buf.baseY;
       const viewportY = buf.viewportY;
@@ -955,6 +882,9 @@ export function createTerminalRendererModule() {
       const scrolledUp = hasScroll && viewportY < baseY;
       if (!scrolledUp) unreadLines = 0;
 
+      const state = `${baseY}|${viewportY}|${terminal.rows}|${cachedTrackH}|${unreadLines}|${locale}`;
+      if (state === lastScrollState) return;
+      lastScrollState = state;
       scrollbar.classList.toggle('has-scroll', hasScroll);
       jumpBtn.classList.toggle('is-visible', scrolledUp);
       if (scrolledUp) {
@@ -962,13 +892,19 @@ export function createTerminalRendererModule() {
         if (jumpBtn.textContent !== nextLabel) jumpBtn.textContent = nextLabel;
       }
       if (!hasScroll) return;
-      const trackH = scrollbar.clientHeight || layout.height;
+      const trackH = cachedTrackH || layout.height;
       const totalLines = baseY + terminal.rows;
       const thumbH = Math.max(24, Math.round((terminal.rows / totalLines) * trackH));
       const maxTop = Math.max(0, trackH - thumbH);
       const thumbTop = Math.round((viewportY / baseY) * maxTop);
-      thumb.style.height = `${thumbH}px`;
-      thumb.style.top = `${thumbTop}px`;
+      if (thumbH !== lastThumbH) {
+        thumb.style.height = `${thumbH}px`;
+        lastThumbH = thumbH;
+      }
+      if (thumbTop !== lastThumbTop || lastThumbH === thumbH) {
+        thumb.style.transform = `translate3d(0, ${thumbTop}px, 0)`;
+        lastThumbTop = thumbTop;
+      }
     }
 
     function revealScrollbarBriefly() {
@@ -981,10 +917,11 @@ export function createTerminalRendererModule() {
     function onThumbPointerDown(event) {
       event.preventDefault();
       event.stopPropagation();
+      stopThumbDrag?.();
       const startY = event.clientY;
-      const startTop = parseFloat(thumb.style.top) || 0;
-      const trackH = scrollbar.clientHeight || layout.height;
-      const thumbH = thumb.clientHeight || 24;
+      const startTop = lastThumbTop;
+      const trackH = cachedTrackH || scrollbar.clientHeight || layout.height;
+      const thumbH = lastThumbH > 0 ? lastThumbH : (thumb.clientHeight || 24);
       const maxTop = Math.max(1, trackH - thumbH);
       scrollbar.classList.add('is-active');
       const onMove = (e) => {
@@ -993,658 +930,210 @@ export function createTerminalRendererModule() {
         if (baseY > 0) terminal.scrollToLine(Math.round((nextTop / maxTop) * baseY));
       };
       const onUp = () => {
-        window.removeEventListener('pointermove', onMove);
-        window.removeEventListener('pointerup', onUp);
+        stopThumbDrag?.();
         revealScrollbarBriefly();
       };
+      stopThumbDrag = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        stopThumbDrag = null;
+      };
+      window.addEventListener('pointercancel', onUp);
       window.addEventListener('pointermove', onMove);
       window.addEventListener('pointerup', onUp);
     }
     thumb.addEventListener('pointerdown', onThumbPointerDown);
 
-    function paintRow(buf, row, sel, fullCleared, state) {
-      const { cols, cellW, cellH, dpr, width } = layout;
-      const y = row * cellH;
-      const bufY = buf.viewportY + row;
-      const line = buf.getLine(bufY);
-      const defaultBg = cachedDefaultBg;
-      const px = Math.max(1, Math.round(dpr)) / dpr;
+    const cursorInfo = { visible: true, bufY: 0, col: 0, endCol: 1, modeCode: 1 };
+    let lastCursorBufY = -1;
+    let lastCursorCol = -1;
+    let lastCursorMode = -1;
+    let lastHoverKey = '';
+    let lastSelKey = '';
 
-      // 1. Background layer (skip full row clear if dirtyAll already cleared the whole canvas)
-      if (!fullCleared) {
-        if (state.fill !== defaultBg) {
-          ctx.fillStyle = defaultBg;
-          state.fill = defaultBg;
-        }
-        ctx.fillRect(0, y, width, Math.ceil(cellH) + 1 / dpr);
+    function fillCursorInfo(buf) {
+      const bufY = buf.baseY + buf.cursorY;
+      const col = Math.min(layout.cols - 1, Math.max(0, buf.cursorX));
+      let endCol = col + 1;
+      if (cursorVisible && bufY >= buf.viewportY && bufY < buf.viewportY + layout.rows) {
+        const line = buf.getLine(bufY);
+        const cell = line?.getCell(col, reusableCell);
+        if (cell?.getWidth() === 2) endCol = Math.min(layout.cols, col + 2);
       }
+      cursorInfo.visible = cursorVisible;
+      cursorInfo.bufY = bufY;
+      cursorInfo.col = col;
+      cursorInfo.endCol = endCol;
+      cursorInfo.modeCode = !cursorVisible ? 0 : (!focused ? 4 : (cursorStyle === 'bar' ? 2 : (cursorStyle === 'underline' ? 3 : 1)));
+      return cursorInfo;
+    }
 
-      let lastActiveCol = -1;
-      if (line) {
-        let runBg = null;
-        let runStart = 0;
-        const flushBg = (endCol) => {
-          if (runBg !== null && endCol > runStart) {
-            if (state.fill !== runBg) {
-              ctx.fillStyle = runBg;
-              state.fill = runBg;
-            }
-            ctx.fillRect(runStart * cellW, y, (endCol - runStart) * cellW + 0.5 / dpr, cellH + 0.5 / dpr);
-          }
-          runBg = null;
-        };
+    let forceClear2D = true;
 
-        for (let col = 0; col < cols; col += 1) {
-          const cell = line.getCell(col, reusableCell);
-          if (!cell) {
-            flushBg(col);
-            continue;
-          }
-          const isDef = typeof cell.isAttributeDefault === 'function' && cell.isAttributeDefault();
-          const code = cell.getCode();
-          if (code !== 0 && (code !== 0x20 || cell.getChars().length > 1)) lastActiveCol = col;
-
-          if (isDef) {
-            flushBg(col);
-            continue;
-          }
-
-          if (cell.isUnderline() || cell.isStrikethrough() || cell.isOverline()) {
-            lastActiveCol = col;
-          }
-
-          let cellBg = defaultBg;
-          let hasExplicitBg = false;
-          const inverse = Boolean(cell.isInverse());
-          if (inverse) {
-            if (cell.isFgRGB()) {
-              cellBg = rgbIntToHex(cell.getFgColor());
-            } else if (cell.isFgPalette()) {
-              let idx = cell.getFgColor();
-              if (cell.isBold() && idx >= 0 && idx < 8) idx += 8;
-              cellBg = paletteHex[idx] || cachedDefaultFg;
-            } else {
-              cellBg = cachedDefaultFg;
-            }
-            hasExplicitBg = true;
-          } else if (cell.isBgRGB()) {
-            cellBg = rgbIntToHex(cell.getBgColor());
-            hasExplicitBg = true;
-          } else if (cell.isBgPalette()) {
-            cellBg = paletteHex[cell.getBgColor()] || defaultBg;
-            hasExplicitBg = true;
-          }
-
-          if (hasExplicitBg && cellBg !== defaultBg) {
-            if (runBg !== cellBg) {
-              flushBg(col);
-              runBg = cellBg;
-              runStart = col;
-            }
-          } else {
-            flushBg(col);
-          }
-        }
-        flushBg(cols);
-      }
-
-      // 2. Selection layer
-      const selCols = computeSelectionColsForRow(sel, bufY, cols);
-      if (selCols) {
-        const selBg = theme.selectionBackground || 'rgba(127, 167, 247, 0.28)';
-        if (state.fill !== selBg) {
-          ctx.fillStyle = selBg;
-          state.fill = selBg;
-        }
-        ctx.fillRect(selCols.startCol * cellW, y, (selCols.endCol - selCols.startCol) * cellW, cellH);
-      }
-
-      // 3 & 4. Batched Text / Geometric Glyphs + Batched Underline, Strikethrough, Overline
-      if (line && lastActiveCol >= 0) {
-        const baselineY = y + fontCache.baselineOffset;
-        const underlineY = Math.min(y + cellH - px, baselineY + Math.max(1, Math.round(1.5 * dpr) / dpr));
-        const strikeY = Math.round((y + cellH * 0.52) * dpr) / dpr;
-        const overlineY = Math.round((y + px) * dpr) / dpr;
-
-        // Contiguous ASCII text batch state
-        let textStr = '';
-        let textStartCol = -1;
-        let textFontIdx = 0;
-        let textFg = '';
-        let textAlpha = 1;
-        let textSpaceRun = 0;
-
-        // Contiguous horizontal box/block batch state
-        let geoCode = 0;
-        let geoStartCol = -1;
-        let geoEndCol = -1;
-        let geoFg = '';
-        let geoAlpha = 1;
-
-        // Contiguous decoration batch states
-        let ulStart = -1;
-        let ulEnd = -1;
-        let ulFg = '';
-        let stStart = -1;
-        let stEnd = -1;
-        let stFg = '';
-        let olStart = -1;
-        let olEnd = -1;
-        let olFg = '';
-
-        const setPaintState = (fontIdx, fg, alpha) => {
-          if (fontIdx >= 0 && state.fontIdx !== fontIdx) {
-            ctx.font = fontCache.fonts[fontIdx];
-            state.fontIdx = fontIdx;
-          }
-          if (state.fill !== fg) {
-            ctx.fillStyle = fg;
-            state.fill = fg;
-          }
-          if (state.alpha !== alpha) {
-            ctx.globalAlpha = alpha;
-            state.alpha = alpha;
-          }
-        };
-
-        const flushTextRun = () => {
-          if (!textStr) return;
-          // Trim trailing spaces accumulated inside the run before drawing.
-          const trimmed = textSpaceRun > 0 ? textStr.slice(0, textStr.length - textSpaceRun) : textStr;
-          if (trimmed) {
-            setPaintState(textFontIdx, textFg, textAlpha);
-            ctx.fillText(trimmed, textStartCol * cellW, baselineY);
-          }
-          textStr = '';
-          textStartCol = -1;
-          textSpaceRun = 0;
-        };
-
-        const flushGeoRun = () => {
-          if (geoCode === 0) return;
-          drawHorizontalBatchGeo(ctx, geoCode, geoStartCol * cellW, y, (geoEndCol - geoStartCol) * cellW, cellH, cellW, geoFg, dpr, geoAlpha);
-          state.fill = geoFg;
-          state.alpha = geoAlpha;
-          geoCode = 0;
-          geoStartCol = -1;
-          geoEndCol = -1;
-        };
-
-        const flushDecorations = () => {
-          if (state.alpha !== 1) {
-            ctx.globalAlpha = 1;
-            state.alpha = 1;
-          }
-          if (ulStart >= 0) {
-            drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
-            state.fill = ulFg;
-            ulStart = -1;
-          }
-          if (stStart >= 0) {
-            if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
-            ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
-            stStart = -1;
-          }
-          if (olStart >= 0) {
-            if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
-            ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
-            olStart = -1;
-          }
-        };
-
-        const drawWideGlyph = (fontIdx, chars, x, spanW) => {
-          const measuredW = measureWideGlyph(fontIdx, chars);
-          if (measuredW > spanW + 0.5) {
-            ctx.save();
-            ctx.beginPath();
-            ctx.rect(x, y, spanW, cellH);
-            ctx.clip();
-            const scaleX = Math.max(0.65, spanW / measuredW);
-            ctx.translate(x, baselineY);
-            ctx.scale(scaleX, 1);
-            ctx.fillText(chars, 0, 0);
-            ctx.restore();
-          } else {
-            ctx.fillText(chars, x, baselineY);
-          }
-        };
-
-        const maxCol = Math.min(cols - 1, lastActiveCol);
-        for (let col = 0; col <= maxCol; col += 1) {
-          const cell = line.getCell(col, reusableCell);
-          if (!cell) {
-            flushTextRun();
-            flushGeoRun();
-            continue;
-          }
-          const cellWidth = cell.getWidth();
-          if (cellWidth === 0) continue; // trailing half of a wide glyph
-
-          const isDef = typeof cell.isAttributeDefault === 'function' && cell.isAttributeDefault();
-          const code = cell.getCode();
-          const chars = cell.getChars();
-
-          if (isDef) {
-            if (ulStart >= 0 || stStart >= 0 || olStart >= 0) flushDecorations();
-            if (!chars || code === 0 || code === 0x20) {
-              flushGeoRun();
-              if (textStr && textFontIdx === 0 && textFg === cachedDefaultFgLifted && textAlpha === 1
-                && textSpaceRun < 3 && textStr.length < fontCache.maxBatchCols[0]) {
-                textStr += ' ';
-                textSpaceRun += 1;
-              } else {
-                flushTextRun();
-              }
-              continue;
-            }
-            if (canBatchAsciiCell(code, chars, cellWidth)) {
-              flushGeoRun();
-              if (textStr && textFontIdx === 0 && textFg === cachedDefaultFgLifted && textAlpha === 1
-                && textStr.length < fontCache.maxBatchCols[0]) {
-                textStr += chars;
-                textSpaceRun = 0;
-              } else {
-                flushTextRun();
-                textStr = chars;
-                textStartCol = col;
-                textFontIdx = 0;
-                textFg = cachedDefaultFgLifted;
-                textAlpha = 1;
-                textSpaceRun = 0;
-              }
-              continue;
-            }
-            // Non-ASCII default-attribute glyph (CJK, emoji, box drawing, Braille, Powerline)
-            flushTextRun();
-            const geo = chars.length === 1 && isGeometricChar(code);
-            if (geo && isHorizontalBatchGeo(code)) {
-              if (geoCode === code && geoEndCol === col && geoFg === cachedDefaultFg && geoAlpha === 1) {
-                geoEndCol = col + 1;
-              } else {
-                flushGeoRun();
-                geoCode = code;
-                geoStartCol = col;
-                geoEndCol = col + 1;
-                geoFg = cachedDefaultFg;
-                geoAlpha = 1;
-              }
-              continue;
-            }
-            flushGeoRun();
-            const x = col * cellW;
-            const spanW = cellWidth * cellW;
-            if (geo && drawGeometricCell(ctx, code, x, y, spanW, cellH, cachedDefaultFg, dpr, 1)) {
-              state.fill = cachedDefaultFg;
-              state.alpha = 1;
-              continue;
-            }
-            setPaintState(0, cachedDefaultFgLifted, 1);
-            if (cellWidth > 1) {
-              drawWideGlyph(0, chars, x, spanW);
-            } else {
-              ctx.fillText(chars, x, baselineY);
-            }
-            continue;
-          }
-
-          // Styled (non-default attribute) cell
-          const hasUnderline = Boolean(cell.isUnderline());
-          const hasStrike = Boolean(cell.isStrikethrough());
-          const hasOverline = Boolean(cell.isOverline());
-          const invisible = Boolean(cell.isInvisible());
-          const isBlank = !chars || code === 0 || code === 0x20;
-
-          if (isBlank && !hasUnderline && !hasStrike && !hasOverline) {
-            flushGeoRun();
-            flushDecorations();
-            // Allow spaces inside a styled ASCII batch to avoid splitting words with the same fg/font
-            if (textStr && textSpaceRun < 3 && textStr.length < fontCache.maxBatchCols[textFontIdx]) {
-              const bold = cell.isBold() ? 1 : 0;
-              const italic = cell.isItalic() ? 2 : 0;
-              const fIdx = bold | italic;
-              const alpha = cell.isDim() ? 0.6 : 1;
-              if (fIdx === textFontIdx && alpha === textAlpha) {
-                textStr += ' ';
-                textSpaceRun += 1;
-                continue;
-              }
-            }
-            flushTextRun();
-            continue;
-          }
-
-          // Resolve styled fg & bg without allocating objects
-          const bold = Boolean(cell.isBold());
-          const italic = Boolean(cell.isItalic());
-          const inverse = Boolean(cell.isInverse());
-          let rawFg = cachedDefaultFg;
-          let fgPaletteIdx = -1;
-          if (cell.isFgRGB()) {
-            rawFg = rgbIntToHex(cell.getFgColor());
-          } else if (cell.isFgPalette()) {
-            fgPaletteIdx = cell.getFgColor();
-            if (bold && fgPaletteIdx >= 0 && fgPaletteIdx < 8) fgPaletteIdx += 8;
-            rawFg = paletteHex[fgPaletteIdx] || cachedDefaultFg;
-          }
-          let bg = defaultBg;
-          let hasExplicitBg = false;
-          if (cell.isBgRGB()) {
-            bg = rgbIntToHex(cell.getBgColor());
-            hasExplicitBg = true;
-          } else if (cell.isBgPalette()) {
-            bg = paletteHex[cell.getBgColor()] || defaultBg;
-            hasExplicitBg = true;
-          }
-          if (inverse) {
-            const tmp = rawFg;
-            rawFg = bg;
-            bg = tmp;
-            hasExplicitBg = true;
-            fgPaletteIdx = -1;
-          }
-
-          const geo = !isBlank && chars.length === 1 && isGeometricChar(code);
-          let fg;
-          if (geo) {
-            fg = rawFg;
-          } else if (!hasExplicitBg) {
-            fg = fgPaletteIdx >= 0 ? getPaletteContrastOnDefaultBg(fgPaletteIdx)
-              : (rawFg === cachedDefaultFg ? cachedDefaultFgLifted : ensureMinContrast(rawFg, defaultBg, 4.5, contrastCache));
-          } else {
-            fg = ensureMinContrast(rawFg, bg, 4.5, contrastCache);
-          }
-
-          // Update batched decoration runs
-          const spanEnd = col + cellWidth;
-          if (hasUnderline) {
-            if (ulStart >= 0 && ulEnd === col && ulFg === fg) ulEnd = spanEnd;
-            else {
-              if (ulStart >= 0) {
-                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-                drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
-                state.fill = ulFg;
-              }
-              ulStart = col; ulEnd = spanEnd; ulFg = fg;
-            }
-          } else if (ulStart >= 0) {
-            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-            drawUnderline(ctx, 'single', ulStart * cellW, underlineY, (ulEnd - ulStart) * cellW, ulFg, dpr);
-            state.fill = ulFg;
-            ulStart = -1;
-          }
-
-          if (hasStrike) {
-            if (stStart >= 0 && stEnd === col && stFg === fg) stEnd = spanEnd;
-            else {
-              if (stStart >= 0) {
-                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-                if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
-                ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
-              }
-              stStart = col; stEnd = spanEnd; stFg = fg;
-            }
-          } else if (stStart >= 0) {
-            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-            if (state.fill !== stFg) { ctx.fillStyle = stFg; state.fill = stFg; }
-            ctx.fillRect(stStart * cellW, strikeY, (stEnd - stStart) * cellW, px);
-            stStart = -1;
-          }
-
-          if (hasOverline) {
-            if (olStart >= 0 && olEnd === col && olFg === fg) olEnd = spanEnd;
-            else {
-              if (olStart >= 0) {
-                if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-                if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
-                ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
-              }
-              olStart = col; olEnd = spanEnd; olFg = fg;
-            }
-          } else if (olStart >= 0) {
-            if (state.alpha !== 1) { ctx.globalAlpha = 1; state.alpha = 1; }
-            if (state.fill !== olFg) { ctx.fillStyle = olFg; state.fill = olFg; }
-            ctx.fillRect(olStart * cellW, overlineY, (olEnd - olStart) * cellW, px);
-            olStart = -1;
-          }
-
-          if (invisible || isBlank) {
-            flushTextRun();
-            flushGeoRun();
-            continue;
-          }
-
-          const alpha = cell.isDim() ? 0.6 : 1;
-          const fontIdx = (bold ? 1 : 0) | (italic ? 2 : 0);
-
-          if (canBatchAsciiCell(code, chars, cellWidth)) {
-            flushGeoRun();
-            if (textStr && textFontIdx === fontIdx && textFg === fg && textAlpha === alpha
-              && textStr.length < fontCache.maxBatchCols[fontIdx]) {
-              textStr += chars;
-              textSpaceRun = 0;
-            } else {
-              flushTextRun();
-              textStr = chars;
-              textStartCol = col;
-              textFontIdx = fontIdx;
-              textFg = fg;
-              textAlpha = alpha;
-              textSpaceRun = 0;
-            }
-            continue;
-          }
-
-          flushTextRun();
-          if (geo && isHorizontalBatchGeo(code)) {
-            if (geoCode === code && geoEndCol === col && geoFg === fg && geoAlpha === alpha) {
-              geoEndCol = col + 1;
-            } else {
-              flushGeoRun();
-              geoCode = code;
-              geoStartCol = col;
-              geoEndCol = col + 1;
-              geoFg = fg;
-              geoAlpha = alpha;
-            }
-            continue;
-          }
-
-          flushGeoRun();
-          const x = col * cellW;
-          const spanW = cellWidth * cellW;
-          if (geo && drawGeometricCell(ctx, code, x, y, spanW, cellH, fg, dpr, alpha)) {
-            state.fill = fg;
-            state.alpha = alpha;
-            continue;
-          }
-
-          setPaintState(fontIdx, fg, alpha);
-          if (cellWidth > 1) {
-            drawWideGlyph(fontIdx, chars, x, spanW);
-          } else {
-            ctx.fillText(chars, x, baselineY);
-          }
-        }
-
-        flushTextRun();
-        flushGeoRun();
-        flushDecorations();
-        if (state.alpha !== 1) {
-          ctx.globalAlpha = 1;
-          state.alpha = 1;
-        }
-      }
-
-      // Hover link underline when Cmd/Ctrl is held
-      if (metaHeld && hoveredLink && hoveredLink.bufY === bufY) {
-        const linkX = hoveredLink.startCol * cellW;
-        const linkW = (hoveredLink.endCol - hoveredLink.startCol) * cellW;
-        const linkColor = theme.blue || '#2f62d9';
-        drawUnderline(ctx, 'single', linkX, y + cellH - 2, linkW, linkColor, dpr);
-        state.fill = linkColor;
-      }
-
-      // 5. Cursor layer (wide-char aware + contrast-safe inverted glyph)
-      const cursorBufY = buf.baseY + buf.cursorY;
-      if (cursorVisible && bufY === cursorBufY) {
-        const cx = Math.min(cols - 1, Math.max(0, buf.cursorX));
-        const cursorCell = line?.getCell(cx, reusableCell);
-        const cursorCols = cursorCell?.getWidth() === 2 ? Math.min(2, cols - cx) : 1;
-        const cursorW = cursorCols * cellW;
-        const x = cx * cellW;
-        const cursorColor = colorOverrides.cursor || theme.cursor || theme.foreground || '#f1f3f7';
-
-        if (!focused) {
-          ctx.strokeStyle = cursorColor;
-          ctx.lineWidth = px;
-          ctx.strokeRect(x + px / 2, y + px / 2, cursorW - px, cellH - px);
-        } else if (cursorStyle === 'bar') {
-          ctx.fillStyle = cursorColor;
-          state.fill = cursorColor;
-          ctx.fillRect(x, y + 1, Math.max(2, Math.round(2 * dpr)) / dpr, cellH - 2);
-        } else if (cursorStyle === 'underline') {
-          const hPx = Math.max(2, Math.round(2 * dpr)) / dpr;
-          ctx.fillStyle = cursorColor;
-          state.fill = cursorColor;
-          ctx.fillRect(x, y + cellH - hPx, cursorW, hPx);
-        } else {
-          // Block cursor: draw solid block + guaranteed-legible inverted glyph on top.
-          ctx.fillStyle = cursorColor;
-          state.fill = cursorColor;
-          ctx.fillRect(x, y, cursorW, cellH);
-          const ch = cursorCell?.getChars();
-          const code = cursorCell?.getCode() || 0;
-          if (cursorCell && ch && ch !== ' ' && !cursorCell.isInvisible()) {
-            const invFg = contrastRatio(defaultBg, cursorColor) >= 4.5
-              ? defaultBg
-              : (relativeLuminance(cursorColor) > 0.35 ? '#000000' : '#ffffff');
-            if (ch.length === 1 && isGeometricChar(code) && drawGeometricCell(ctx, code, x, y, cursorW, cellH, invFg, dpr, 1)) {
-              state.fill = invFg;
-            } else {
-              const fIdx = (cursorCell.isBold() ? 1 : 0) | (cursorCell.isItalic() ? 2 : 0);
-              ctx.fillStyle = invFg;
-              state.fill = invFg;
-              if (state.fontIdx !== fIdx) {
-                ctx.font = fontCache.fonts[fIdx];
-                state.fontIdx = fIdx;
-              }
-              const baselineY = y + fontCache.baselineOffset;
-              if (cursorCols > 1) {
-                const measuredW = measureWideGlyph(fIdx, ch);
-                if (measuredW > cursorW + 0.5) {
-                  ctx.save();
-                  ctx.beginPath();
-                  ctx.rect(x, y, cursorW, cellH);
-                  ctx.clip();
-                  const scaleX = Math.max(0.65, cursorW / measuredW);
-                  ctx.translate(x, baselineY);
-                  ctx.scale(scaleX, 1);
-                  ctx.fillText(ch, 0, 0);
-                  ctx.restore();
-                } else {
-                  ctx.fillText(ch, x, baselineY);
-                }
-              } else {
-                ctx.fillText(ch, x, baselineY);
-              }
-            }
-          }
-        }
-        lastCursorRow = row;
-      }
+    function isRenderable() {
+      return !disposed && hostVisible && (typeof document === 'undefined' || !document.hidden);
     }
 
     function paintNow() {
       rafId = 0;
-      if (disposed || !ctx) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      if (host.clientWidth === 0 || host.clientHeight === 0) return;
+      if (!isRenderable() || !backend) return;
+      if (terminal.modes.synchronizedOutputMode) return;
+
+      const hasCanvasWork = dirtyAll || dirtyRows.size > 0 || scrollDirty || sizeDirty || forceClear2D;
+      if (!hasCanvasWork) {
+        if (scrollUiDirty) updateScrollbarUi();
+        return;
+      }
+
+      const prevWidth = layout.pixelWidth;
+      const prevHeight = layout.pixelHeight;
       if (!syncCanvasSize()) return;
+      const resized = prevWidth !== layout.pixelWidth || prevHeight !== layout.pixelHeight;
 
       const buf = terminal.buffer.active;
-      const defaultBg = cachedDefaultBg;
       const fontFamily = theme.fontFamily || terminal.options?.fontFamily || 'monospace';
       const fontSize = theme.fontSize || terminal.options?.fontSize || 13;
       syncFontCache(fontFamily, fontSize);
+
+      let forceFullRepack = resized || forceClear2D;
+      if (backend.kind === 'webgl2') {
+        if (backend.syncAtlas(layout, fontCache)) forceFullRepack = true;
+      }
+
       const sel = terminal.getSelectionPosition();
+      const selKey = sel ? `${sel.start.x},${sel.start.y},${sel.end.x},${sel.end.y}` : '';
+      const hoverKey = metaHeld && hoveredLink ? `${hoveredLink.bufY},${hoveredLink.startCol},${hoveredLink.endCol}` : '';
+      const delta = lastPaintedViewportY >= 0 ? buf.viewportY - lastPaintedViewportY : 0;
+      const sameBuffer = lastBufferType === buf.type && lastPaintedBaseY === buf.baseY;
+      const curInfo = fillCursorInfo(buf);
 
-      // Try GPU-accelerated canvas blit when user scrolls scrollback history without buffer eviction.
-      if (!dirtyAll && scrollDirty) {
-        const delta = buf.viewportY - lastPaintedViewportY;
-        const rowPx = layout.cellH * layout.dpr;
-        const pixelExactRows = Math.abs(rowPx - Math.round(rowPx)) < 0.01;
-        const canBlit = pixelExactRows
-          && lastPaintedViewportY >= 0
-          && lastPaintedBaseY === buf.baseY
-          && delta !== 0
-          && Math.abs(delta) < Math.floor(layout.rows * 0.65)
-          && !sel
-          && !lastSelRange
-          && !hoveredLink;
-        if (canBlit) {
-          const shiftPx = Math.round(Math.abs(delta) * layout.cellH * layout.dpr);
-          const copyH = layout.pixelHeight - shiftPx;
-          if (copyH > 0) {
-            ctx.save();
-            ctx.setTransform(1, 0, 0, 1, 0, 0);
-            if (delta > 0) {
-              // Scrolled down: move existing content UP and repaint bottom `delta` rows.
-              ctx.drawImage(canvas, 0, shiftPx, layout.pixelWidth, copyH, 0, 0, layout.pixelWidth, copyH);
-              for (let r = layout.rows - delta; r < layout.rows; r += 1) dirtyRows.add(r);
-            } else {
-              // Scrolled up: move existing content DOWN and repaint top `|delta|` rows.
-              ctx.drawImage(canvas, 0, 0, layout.pixelWidth, copyH, 0, shiftPx, layout.pixelWidth, copyH);
-              for (let r = 0; r < -delta; r += 1) dirtyRows.add(r);
-            }
-            ctx.restore();
-            // Repaint shifted old cursor row and current cursor row so cursor artifacts never linger.
-            if (lastCursorRow >= 0) {
-              const shiftedOld = lastCursorRow - delta;
-              if (shiftedOld >= 0 && shiftedOld < layout.rows) dirtyRows.add(shiftedOld);
-            }
-            dirtyBufRow(buf.baseY + buf.cursorY);
+      // Zero-cost skip when refresh() or redundant event fires with zero state/buffer mutations.
+      if (!forceFullRepack && !bufferMutated && delta === 0 && sameBuffer && lastPaintedViewportY >= 0
+        && selKey === lastSelKey && hoverKey === lastHoverKey
+        && curInfo.bufY === lastCursorBufY && curInfo.col === lastCursorCol && curInfo.modeCode === lastCursorMode) {
+        dirtyAll = false;
+        dirtyRows.clear();
+        scrollDirty = false;
+        if (scrollUiDirty) updateScrollbarUi();
+        return;
+      }
+
+      // Pure scrollback shift fast-path: when buffer was NOT mutated and only viewportY shifted,
+      // shift existing rows (O(1) GPU ring offset in WebGL2 / drawImage in Canvas2D) and scan ONLY |delta| rows.
+      if (!forceFullRepack && scrollDirty && !bufferMutated && sameBuffer && delta !== 0) {
+        const canShift = Math.abs(delta) < Math.floor(layout.rows * 0.75)
+          && !sel && !lastSelRange && !hoveredLink;
+        if (canShift && backend.shiftRows(delta, layout)) {
+          dirtyAll = false;
+          dirtyRows.clear();
+          if (delta > 0) {
+            for (let r = layout.rows - delta; r < layout.rows; r += 1) dirtyRows.add(r);
           } else {
-            dirtyAll = true;
+            for (let r = 0; r < -delta; r += 1) dirtyRows.add(r);
           }
-        } else if (delta !== 0 || lastPaintedBaseY !== buf.baseY) {
+          if (lastCursorRow >= 0) {
+            const shiftedOld = lastCursorRow - delta;
+            if (shiftedOld >= 0 && shiftedOld < layout.rows) dirtyRows.add(shiftedOld);
+          }
+          dirtyBufRow(buf.baseY + buf.cursorY);
+        } else {
           dirtyAll = true;
+          if (backend.kind === '2d') forceClear2D = true;
         }
+      } else if (!forceFullRepack && (delta !== 0 || !sameBuffer) && lastPaintedViewportY >= 0) {
+        dirtyAll = true;
+        if (backend.kind === '2d' && (delta !== 0 || lastBufferType !== buf.type)) forceClear2D = true;
       }
 
-      ctx.save();
-      ctx.setTransform(layout.dpr, 0, 0, layout.dpr, 0, 0);
-      ctx.textBaseline = 'alphabetic';
-      const paintState = { fontIdx: -1, fill: '', alpha: 1 };
+      if (forceFullRepack) dirtyAll = true;
 
-      if (dirtyAll) {
-        ctx.fillStyle = defaultBg;
-        paintState.fill = defaultBg;
-        ctx.fillRect(0, 0, layout.width, layout.height);
-        for (let row = 0; row < layout.rows; row += 1) {
-          paintRow(buf, row, sel, true, paintState);
+      if (backend.kind === 'webgl2') {
+        if (dirtyAll) {
+          for (let row = 0; row < layout.rows; row += 1) {
+            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+          }
+        } else {
+          for (const row of dirtyRows) {
+            if (row >= 0 && row < layout.rows) {
+              backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+            }
+          }
         }
+        // If glyph atlas grew (1024 -> 2048) or wrapped mid-frame, re-pack active viewport once into fresh atlas.
+        if (backend.atlas.didReset) {
+          backend.atlas.didReset = false;
+          for (let row = 0; row < layout.rows; row += 1) {
+            backend.packRow(buf, row, sel, hoveredLink, metaHeld, curInfo, colorTables, reusableCell);
+          }
+          backend.markAllDirty();
+        }
+        backend.commit(layout, fontCache, colorTables, forceFullRepack);
       } else {
-        for (const row of dirtyRows) {
-          if (row >= 0 && row < layout.rows) {
-            paintRow(buf, row, sel, false, paintState);
+        const doFullClear = forceClear2D;
+        if (doFullClear) backend.invalidateHashes();
+        const paintState = backend.beginFrame(layout, colorTables, doFullClear);
+        if (dirtyAll || doFullClear) {
+          for (let row = 0; row < layout.rows; row += 1) {
+            backend.paintRow(buf, row, sel, hoveredLink, metaHeld, curInfo, layout, fontCache, colorTables, theme, doFullClear, paintState, reusableCell);
+          }
+        } else {
+          for (const row of dirtyRows) {
+            if (row >= 0 && row < layout.rows) {
+              backend.paintRow(buf, row, sel, hoveredLink, metaHeld, curInfo, layout, fontCache, colorTables, theme, false, paintState, reusableCell);
+            }
           }
         }
       }
-      ctx.restore();
 
+      lastCursorRow = (curInfo.visible && curInfo.bufY >= buf.viewportY && curInfo.bufY < buf.viewportY + layout.rows)
+        ? (curInfo.bufY - buf.viewportY) : -1;
+      lastCursorBufY = curInfo.bufY;
+      lastCursorCol = curInfo.col;
+      lastCursorMode = curInfo.modeCode;
+      lastSelKey = selKey;
+      lastHoverKey = hoverKey;
       lastPaintedViewportY = buf.viewportY;
       lastPaintedBaseY = buf.baseY;
+      lastBufferType = buf.type;
       lastSelRange = sel ? { startY: sel.start.y, endY: sel.end.y } : null;
       dirtyAll = false;
-      scrollDirty = false;
+      forceClear2D = false;
+      bufferMutated = false;
       dirtyRows.clear();
       updateScrollbarUi();
+      if (scrollDirty) revealScrollbarBriefly();
+      scrollDirty = false;
     }
 
     function schedulePaint() {
-      if (disposed || rafId) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (!isRenderable() || rafId) return;
       rafId = requestAnimationFrame(paintNow);
+    }
+
+    function dirtyCursor() {
+      const buf = terminal.buffer.active;
+      dirtyBufRow(buf.baseY + buf.cursorY);
+    }
+
+    function reset() {
+      cursorVisible = true;
+      cursorStyle = terminal.options?.cursorStyle || 'block';
+      lastCursorRow = -1;
+      lastSelRange = null;
+      lastPaintedViewportY = -1;
+      lastPaintedBaseY = -1;
+      unreadLines = 0;
+      hoveredLink = null;
+      updateLinkCursor();
+      colorOverrides.palette.clear();
+      colorOverrides.foreground = colorOverrides.background = colorOverrides.cursor = null;
+      rebuildColorTables();
+      dirtyAll = true;
+      forceClear2D = true;
+      bufferMutated = true;
+      scrollUiDirty = true;
+      schedulePaint();
     }
 
     function updateLinkCursor() {
@@ -1653,20 +1142,44 @@ export function createTerminalRendererModule() {
 
     // Track xterm events using public APIs only.
     const disposers = [
-      terminal.onRender(({ start, end }) => {
-        for (let r = start; r <= end; r += 1) dirtyRows.add(r);
+      terminal.onWriteParsed(() => {
+        bufferMutated = true;
+        scrollUiDirty = true;
+      }),
+      ...(terminal.buffer?.onBufferChange ? [terminal.buffer.onBufferChange(() => {
+        bufferMutated = true;
+        dirtyAll = true;
+        forceClear2D = true;
+        scrollUiDirty = true;
         schedulePaint();
+      })] : []),
+      terminal.onRender(({ start, end }) => {
+        if (start === 0 && end >= layout.rows - 1) {
+          dirtyAll = true;
+        } else if (!dirtyAll) {
+          for (let r = start; r <= end; r += 1) dirtyRows.add(r);
+        }
+        scrollUiDirty = true;
+        if (!isRenderable()) return;
+        // xterm 6 already batches onRender inside rAF. Paint synchronously in the same frame
+        // so echo latency drops by a full 16.6ms vsync interval.
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        paintNow();
       }),
       terminal.onLineFeed(() => {
         const buf = terminal.buffer.active;
         if (buf.viewportY < buf.baseY) {
           unreadLines += 1;
-          updateScrollbarUi();
+          scrollUiDirty = true;
+          schedulePaint();
         }
       }),
       terminal.onScroll(() => {
         scrollDirty = true;
-        revealScrollbarBriefly();
+        scrollUiDirty = true;
         schedulePaint();
       }),
       terminal.onSelectionChange(() => {
@@ -1685,19 +1198,27 @@ export function createTerminalRendererModule() {
       }),
       terminal.onCursorMove(() => {
         if (lastCursorRow >= 0) dirtyRows.add(lastCursorRow);
-        dirtyRows.add(terminal.buffer.active.cursorY);
-        schedulePaint();
+        dirtyCursor();
+        queueMicrotask(schedulePaint);
       }),
       terminal.onResize(() => {
+        sizeDirty = true;
         dirtyAll = true;
+        forceClear2D = true;
+        bufferMutated = true;
         lastPaintedViewportY = -1;
+        scrollUiDirty = true;
         schedulePaint();
+      }),
+      terminal.parser.registerEscHandler({ final: 'c' }, () => {
+        reset();
+        return false;
       }),
       // Track DECTCEM cursor visibility (?25h / ?25l) without consuming.
       terminal.parser.registerCsiHandler({ prefix: '?', final: 'h' }, (params) => {
         if (params.includes(25)) {
           cursorVisible = true;
-          dirtyRows.add(terminal.buffer.active.cursorY);
+          dirtyCursor();
           schedulePaint();
         }
         return false;
@@ -1705,7 +1226,7 @@ export function createTerminalRendererModule() {
       terminal.parser.registerCsiHandler({ prefix: '?', final: 'l' }, (params) => {
         if (params.includes(25)) {
           cursorVisible = false;
-          dirtyRows.add(terminal.buffer.active.cursorY);
+          dirtyCursor();
           schedulePaint();
         }
         return false;
@@ -1716,7 +1237,7 @@ export function createTerminalRendererModule() {
         if (p === 0 || p === 1 || p === 2) cursorStyle = 'block';
         else if (p === 3 || p === 4) cursorStyle = 'underline';
         else if (p === 5 || p === 6) cursorStyle = 'bar';
-        dirtyRows.add(terminal.buffer.active.cursorY);
+        dirtyCursor();
         schedulePaint();
         return false;
       }),
@@ -1736,6 +1257,7 @@ export function createTerminalRendererModule() {
         if (changed) {
           rebuildColorTables();
           dirtyAll = true;
+          forceClear2D = true;
           schedulePaint();
         }
         return false;
@@ -1751,6 +1273,7 @@ export function createTerminalRendererModule() {
         }
         rebuildColorTables();
         dirtyAll = true;
+        forceClear2D = true;
         schedulePaint();
         return false;
       }),
@@ -1762,6 +1285,7 @@ export function createTerminalRendererModule() {
             colorOverrides[key] = parsed;
             rebuildColorTables();
             dirtyAll = true;
+            forceClear2D = true;
             schedulePaint();
           }
           return false;
@@ -1770,6 +1294,7 @@ export function createTerminalRendererModule() {
           colorOverrides[key] = null;
           rebuildColorTables();
           dirtyAll = true;
+          forceClear2D = true;
           schedulePaint();
           return false;
         }),
@@ -1780,8 +1305,7 @@ export function createTerminalRendererModule() {
           const bufY = bufferLineNumber - 1;
           const line = terminal.buffer.active.getLine(bufY);
           if (!line) return callback(undefined);
-          const text = line.translateToString(true);
-          const found = findHttpLinksInLine(text);
+          const found = findHttpLinksInBufferLine(line, reusableCell);
           if (found.length === 0) return callback(undefined);
           callback(found.map((item) => ({
             range: {
@@ -1835,8 +1359,14 @@ export function createTerminalRendererModule() {
       }
     };
     const onVisibility = () => {
-      if (!document.hidden) {
+      if (document.hidden) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
         dirtyAll = true;
+        forceClear2D = true;
         schedulePaint();
       }
     };
@@ -1853,30 +1383,70 @@ export function createTerminalRendererModule() {
     };
     const onDprChange = () => {
       if (disposed) return;
+      sizeDirty = true;
       dirtyAll = true;
+      forceClear2D = true;
       lastPaintedViewportY = -1;
       schedulePaint();
       armDprWatcher();
     };
     armDprWatcher();
 
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => {
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      const cr = entry?.contentRect;
+      if (cr && (cr.width <= 0 || cr.height <= 0)) {
+        hostVisible = false;
+        layoutValid = false;
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+        return;
+      }
+      hostVisible = true;
+      sizeDirty = true;
       dirtyAll = true;
+      forceClear2D = true;
       lastPaintedViewportY = -1;
       schedulePaint();
     }) : null;
     ro?.observe(host);
 
+    const io = typeof IntersectionObserver !== 'undefined' ? new IntersectionObserver((entries) => {
+      const entry = entries[entries.length - 1];
+      if (!entry) return;
+      const nextVis = Boolean(entry.isIntersecting && entry.boundingClientRect.width > 0 && entry.boundingClientRect.height > 0);
+      if (nextVis === hostVisible) return;
+      hostVisible = nextVis;
+      if (!hostVisible) {
+        if (rafId) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        sizeDirty = true;
+        dirtyAll = true;
+        forceClear2D = true;
+        schedulePaint();
+      }
+    }, { threshold: 0 }) : null;
+    io?.observe(host);
+
     schedulePaint();
 
     return {
+      reset,
+      getBackendKind: () => backend?.kind || 'none',
       setTheme(nextTheme) {
         if (!nextTheme) return;
         theme = nextTheme;
         host.classList.toggle('is-term-dark', Boolean(theme.dark));
         rebuildColorTables();
         fontCache.key = '';
+        sizeDirty = true;
         dirtyAll = true;
+        forceClear2D = true;
         lastPaintedViewportY = -1;
         schedulePaint();
       },
@@ -1884,7 +1454,7 @@ export function createTerminalRendererModule() {
         const val = Boolean(nextFocused);
         if (val === focused) return;
         focused = val;
-        dirtyRows.add(terminal.buffer.active.cursorY);
+        dirtyCursor();
         schedulePaint();
       },
       setLocale(nextLocale) {
@@ -1897,7 +1467,7 @@ export function createTerminalRendererModule() {
         const buf = terminal.buffer.active;
         if (buf.baseY === 0 || buf.viewportY >= buf.baseY) unreadLines = 0;
         dirtyAll = true;
-        lastPaintedViewportY = -1;
+        scrollUiDirty = true;
         schedulePaint();
       },
       dispose() {
@@ -1907,11 +1477,15 @@ export function createTerminalRendererModule() {
         clearTimeout(scrollRevealTimer);
         dprMql?.removeEventListener('change', onDprChange);
         ro?.disconnect();
+        io?.disconnect();
         window.removeEventListener('keydown', onModKey);
         window.removeEventListener('keyup', onModKey);
         document.removeEventListener('visibilitychange', onVisibility);
+        stopThumbDrag?.();
         thumb.removeEventListener('pointerdown', onThumbPointerDown);
         for (const d of disposers) d.dispose();
+        backend?.dispose?.();
+        backend = null;
         canvas.remove();
         scrollbar.remove();
         jumpBtn.remove();
@@ -1929,6 +1503,8 @@ export function createTerminalRendererModule() {
     relativeLuminance,
     contrastRatio,
     ensureMinContrast,
+    ensureMinContrastInt,
+    packAbgr,
     parseOscColorValue,
     resolveCellColors,
     computeCellLayout,
@@ -1938,6 +1514,7 @@ export function createTerminalRendererModule() {
     computeSelectionColsForRow,
     formatJumpBottomLabel,
     findHttpLinksInLine,
+    findHttpLinksInBufferLine,
     classifyBoxDrawing,
     classifyBlockElement,
     classifyBraille,
@@ -1945,5 +1522,17 @@ export function createTerminalRendererModule() {
     drawGeometricCell,
     drawHorizontalBatchGeo,
     drawUnderline,
+    createAtlasAllocator: glyphAtlasMod?.createAtlasAllocator,
+    mightBeColorEmoji: glyphAtlasMod?.mightBeColorEmoji,
+    packAtlasWord: glyphAtlasMod?.packAtlasWord,
   };
+}
+
+export function createTerminalRendererModule(deps) {
+  return createTerminalRendererFactory(deps || {
+    colorUtils: createRendererColorUtils(),
+    glyphAtlasMod: createGlyphAtlasModule(),
+    webglBackendMod: createWebGLBackendModule(),
+    canvas2dBackendMod: createCanvas2DBackendModule(),
+  });
 }

@@ -5,6 +5,7 @@ export const MAX_RUNNING_TERMINALS = 8;
 const MAX_EXITED_TERMINALS = 20;
 const ROSTER_COALESCE_MS = 100;
 const OUTPUT_COALESCE_MS = 12;
+const OUTPUT_FLUSH_BYTES = 64 * 1024;
 const HEARTBEAT_MS = 15_000;
 const MAX_SUBSCRIBER_BUFFER = 2 * 1024 * 1024;
 
@@ -165,6 +166,7 @@ export class TerminalRegistry {
       response,
       attachedId: null,
       attachedSeq: 0,
+      generation: 0,
       snapshotting: false,
       queuedAfterSnap: [],
       pendingOutput: '',
@@ -289,35 +291,48 @@ export class TerminalRegistry {
   }
 
   #onSessionOutput(id, seq, data) {
-    const bytes = Buffer.byteLength(data, 'utf8');
-    for (const sub of [...this.#subscribers.values()]) {
+    if (this.#subscribers.size === 0) return;
+    let bytes = -1;
+    for (const sub of this.#subscribers.values()) {
       if (sub.closed || sub.attachedId !== id) continue;
-      if (sub.dropping) continue;
-      if (sub.snapshotting) {
-        sub.queuedAfterSnap.push({ seq, data, bytes });
-        sub.pendingBytes += bytes;
-        if (sub.pendingBytes > MAX_SUBSCRIBER_BUFFER) this.#enterDropMode(sub);
-        continue;
-      }
-      if (seq <= sub.attachedSeq) continue;
-      if (sub.pendingBytes + bytes + (sub.response.writableLength || 0) > MAX_SUBSCRIBER_BUFFER) {
-        this.#enterDropMode(sub);
-        continue;
-      }
-      sub.pendingOutput += data;
-      sub.pendingSeq = seq;
+      if (bytes < 0) bytes = Buffer.byteLength(data, 'utf8');
+      this.#queueOutput(sub, seq, data, bytes);
+    }
+  }
+
+  #queueOutput(sub, seq, data, bytes) {
+    if (sub.dropping) return;
+    if (sub.snapshotting) {
+      sub.queuedAfterSnap.push({ seq, data, bytes });
       sub.pendingBytes += bytes;
-      if (!sub.outputTimer) {
-        const elapsed = this.#now() - sub.lastOutputAt;
-        if (elapsed >= OUTPUT_COALESCE_MS) {
+      if (sub.pendingBytes > MAX_SUBSCRIBER_BUFFER) this.#enterDropMode(sub);
+      return;
+    }
+    if (seq <= sub.attachedSeq) return;
+    if (sub.pendingBytes + bytes + (sub.response.writableLength || 0) > MAX_SUBSCRIBER_BUFFER) {
+      this.#enterDropMode(sub);
+      return;
+    }
+    if (!sub.pendingOutput) sub.startSeq = seq;
+    sub.pendingOutput += data;
+    sub.pendingSeq = seq;
+    sub.pendingBytes += bytes;
+    if (sub.pendingBytes >= OUTPUT_FLUSH_BYTES && !sub.response.writableNeedDrain) {
+      clearTimeout(sub.outputTimer);
+      sub.outputTimer = null;
+      this.#flushSubscriberOutput(sub);
+      return;
+    }
+    if (!sub.outputTimer) {
+      const elapsed = this.#now() - sub.lastOutputAt;
+      if (elapsed >= OUTPUT_COALESCE_MS) {
+        this.#flushSubscriberOutput(sub);
+      } else {
+        sub.outputTimer = setTimeout(() => {
+          sub.outputTimer = null;
           this.#flushSubscriberOutput(sub);
-        } else {
-          sub.outputTimer = setTimeout(() => {
-            sub.outputTimer = null;
-            this.#flushSubscriberOutput(sub);
-          }, Math.max(1, OUTPUT_COALESCE_MS - elapsed));
-          sub.outputTimer.unref?.();
-        }
+        }, Math.max(1, OUTPUT_COALESCE_MS - elapsed));
+        sub.outputTimer.unref?.();
       }
     }
   }
@@ -332,10 +347,13 @@ export class TerminalRegistry {
     sub.pendingBytes = 0;
     sub.lastOutputAt = this.#now();
     sub.attachedSeq = Math.max(sub.attachedSeq, seq);
-    this.#writeFrame(sub, sseFrame('output', { id, seq, data }));
+    this.#writeFrame(sub, sseFrame('output', { id, startSeq: sub.startSeq, seq, data }));
   }
 
-  async #sendSnapshot(sub, session) {
+  async #sendSnapshot(sub, session, size) {
+    // Invalidate pending batches and older requests before yielding to the PTY.
+    const generation = ++sub.generation;
+    sub.attachedId = session.id;
     sub.snapshotting = true;
     sub.queuedAfterSnap = [];
     clearTimeout(sub.outputTimer);
@@ -344,17 +362,31 @@ export class TerminalRegistry {
     sub.pendingSeq = 0;
     sub.pendingBytes = 0;
 
-    const snap = await session.snapshot();
-    if (sub.closed || sub.attachedId !== session.id) return;
+    const stale = () => sub.closed || sub.generation !== generation || sub.attachedId !== session.id || sub.dropping;
+    let snap;
+    try {
+      if (size) await session.resize(size.cols, size.rows);
+      if (stale()) return;
+      snap = await session.snapshot();
+    } catch (error) {
+      if (!stale()) {
+        sub.attachedId = null;
+        sub.snapshotting = false;
+        sub.queuedAfterSnap = [];
+        sub.pendingBytes = 0;
+      }
+      throw error;
+    }
+    if (stale()) return;
     sub.snapshotting = false;
-    if (sub.dropping) return;
     sub.attachedSeq = snap.seq;
     this.#writeFrame(sub, sseFrame('snapshot', snap));
 
     const trailing = sub.queuedAfterSnap;
     sub.queuedAfterSnap = [];
+    sub.pendingBytes = 0;
     for (const item of trailing) {
-      if (item.seq > snap.seq) this.#onSessionOutput(session.id, item.seq, item.data);
+      if (item.seq > snap.seq) this.#queueOutput(sub, item.seq, item.data, item.bytes);
     }
   }
 
@@ -378,11 +410,8 @@ export class TerminalRegistry {
     if (!session || session.aborted) {
       throw Object.assign(new Error('Terminal is no longer available'), { status: 404 });
     }
-    sub.attachedId = session.id;
-    if (cols !== undefined && rows !== undefined && session.process === 'running') {
-      await session.resize(cols, rows);
-    }
-    await this.#sendSnapshot(sub, session);
+    const size = cols !== undefined && rows !== undefined && session.process === 'running' ? { cols, rows } : null;
+    await this.#sendSnapshot(sub, session, size);
     return {};
   }
 

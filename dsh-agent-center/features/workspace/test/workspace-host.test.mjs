@@ -354,3 +354,84 @@ test('security: loopback + Referer + JSON fences and command argument isolation 
   assert.equal((await harness.request('POST', 'resume', { sessionId: 'demo:42' }, { 'content-type': 'text/plain' })).status, 403);
   assert.equal((await harness.request('GET', 'health')).status, 200);
 });
+
+test('SSE output declares its full sequence range and snapshots retain cursor mode', async (t) => {
+  const output = new PassThrough();
+  const harness = await createWorkspaceHarness(t, {
+    spawnImpl: async () => ({
+      output, done: Promise.withResolvers().promise,
+      async write() {}, async resize() {}, async terminate() {},
+    }),
+  });
+  const { json: { id } } = await harness.request('POST', 'resume', { sessionId: 'demo:42', cols: 80, rows: 24 });
+  const win = harness.openSse('win-range');
+  const attach = () => harness.request('POST', 'attach', { client: 'win-range', id });
+  await attach();
+  for (const data of ['A', 'B', 'C', '\x1b[5 q\x1b[?25l']) output.write(data);
+  await new Promise((resolve) => setTimeout(resolve, 45));
+  const frames = win.frames().filter((f) => f.event === 'output');
+  let next = 1;
+  for (const { data } of frames) {
+    assert.equal(data.startSeq, next);
+    next = data.seq + 1;
+  }
+  assert.equal(next, 5);
+  await attach();
+  const screen = win.frames().at(-1).data.screen;
+  assert.ok(screen.includes('\x1b[?25l'));
+  assert.ok(screen.includes('\x1b[5 q'));
+});
+
+test('host and serialized screen use two columns for 😀 and Chinese, one for combining e', async (t) => {
+  const output = new PassThrough();
+  const replies = [];
+  const harness = await createWorkspaceHarness(t, {
+    spawnImpl: async () => ({
+      output, done: Promise.withResolvers().promise,
+      async write(data) { replies.push(data); }, async resize() {}, async terminate() {},
+    }),
+  });
+  const { json: { id } } = await harness.request('POST', 'resume', { sessionId: 'demo:42', cols: 80, rows: 24 });
+  const win = harness.openSse('win-unicode');
+  output.write('中😀e\u0301A\x1b[6n');
+  await harness.request('POST', 'attach', { client: 'win-unicode', id });
+  assert.deepEqual(replies, ['\x1b[1;7R']);
+  const snap = win.frames().find((f) => f.event === 'snapshot');
+  assert.ok(snap.data.screen.includes('中😀e\u0301A'));
+});
+
+test('a delayed resize cannot replace a newer attach or block its live output', async (t) => {
+  const started = Promise.withResolvers();
+  const gate = Promise.withResolvers();
+  const outputs = [];
+  const harness = await createWorkspaceHarness(t, {
+    spawnImpl: async () => {
+      const output = new PassThrough();
+      outputs.push(output);
+      return {
+        output, done: Promise.withResolvers().promise,
+        async write() {}, async terminate() {},
+        async resize() {
+          started.resolve();
+          await gate.promise;
+        },
+      };
+    },
+  });
+  const create = async () => (await harness.request('POST', 'create', {
+    agentId: 'demo', projectPath: harness.dataDir, cols: 80, rows: 24,
+  })).json.id;
+  const first = await create();
+  const second = await create();
+  const win = harness.openSse('win-switch');
+  const slow = harness.request('POST', 'attach', { client: 'win-switch', id: first, cols: 81, rows: 24 });
+  await started.promise;
+  await harness.request('POST', 'attach', { client: 'win-switch', id: second });
+  gate.resolve();
+  await slow;
+  outputs[0].write('OLD');
+  outputs[1].write('NEW');
+  await new Promise((resolve) => setTimeout(resolve, 35));
+  assert.deepEqual(win.frames().filter((frame) => frame.event === 'snapshot').map(({ data }) => data.id), [second]);
+  assert.deepEqual(win.frames().filter((frame) => frame.event === 'output').map(({ data }) => data.data), ['NEW']);
+});
