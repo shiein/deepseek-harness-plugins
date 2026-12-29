@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -354,6 +354,44 @@ test('a failed turn is an error, not an answer built from its mid-work message',
   assert.match(result.body.error.message, /did not finish \(error: model overloaded\)/);
 });
 
+test('a token-limit terminator does not make a partial draft successful', async () => {
+  const controller = fakeController({ answerFor: () => 'unfinished draft', endReason: { kind: 'max-tokens' } });
+  const result = await call(mountPlugin(controller), '/draft', draftBody('REQ-x anything'));
+  assert.equal(result.status, 502);
+  assert.match(result.body.error.message, /did not finish \(max-tokens\)/);
+});
+
+for (const delivery of ['incomplete', 'snapshot', 'snapshot and live']) {
+  test(`draft requires a terminal event from ${delivery} delivery`, async () => {
+    let submit;
+    const submitted = new Promise((resolve) => { submit = resolve; });
+    const controller = {
+      async prompt(request) { submit(request); },
+      async *follow() {
+        const request = await submitted;
+        const events = [
+          { seq: 1, type: 'user/message', data: { message: { source: { rpcId: request.requestId } } } },
+          { seq: 2, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'a draft' }] } } },
+          { seq: 3, type: 'turn/end', data: { reason: { kind: 'completed' } } },
+        ];
+        const count = delivery === 'snapshot' ? 3 : delivery === 'snapshot and live' ? 2 : 0;
+        yield { type: 'snapshot', records: events.slice(0, count).map((event) => ({ event })) };
+        for (const event of events.slice(count, delivery === 'incomplete' ? 2 : undefined)) {
+          yield { type: 'event', event };
+        }
+      },
+    };
+    const result = await call(mountPlugin(controller), '/draft', draftBody('REQ-x anything'));
+    if (delivery === 'incomplete') {
+      assert.equal(result.status, 502);
+      assert.match(result.body.error.message, /no turn\/end/);
+    } else {
+      assert.equal(result.status, 200);
+      assert.equal(result.body.prompt, 'a draft');
+    }
+  });
+}
+
 for (const [label, wrap] of [
   ['a stray unbalanced brace', (json) => `路由写法是 /api/{id 这样。\n${json}`],
   ['prose in balanced braces', (json) => `{说明 ${json} 结束}`],
@@ -456,4 +494,104 @@ test('a table is "not checked" rather than "not found" when the read limit cut t
   const result = await call(mountPlugin(controller), '/analyze', { projectPath: dir, business: 'b' });
   assert.equal(result.body.graph.nodes[0].tables[0].foundIn, null);
   assert.equal(result.body.graph.nodes[0].tables[0].unchecked, true);
+});
+
+test('a table is marked unchecked when its only associated file exceeds the byte limit', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-file-size-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'orders.sql'), `select * from orders;\n${' '.repeat(400_000)}`);
+  const nodes = [{ id: 'n1', name: 'Orders', kind: 'data', files: ['orders.sql'], tables: [{ name: 'orders' }] }];
+  const controller = fakeController({ answerFor: () => JSON.stringify({ business: 'orders', nodes, edges: [] }) });
+  const { status, body } = await call(mountPlugin(controller), '/analyze', { projectPath: dir, business: 'orders' });
+  assert.equal(status, 200);
+  assert.equal(body.graph.nodes[0].tables[0].foundIn, null);
+  assert.equal(body.graph.nodes[0].tables[0].unchecked, true);
+});
+
+test('a symlink inside the project never brings an outside file into a prompt or table evidence', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-link-'));
+  cleanupDirs.push(dir);
+  const project = join(dir, 'project');
+  mkdirSync(project);
+  writeFileSync(join(dir, 'outside.js'), 'export const leaked = "outsidesecret"; // table: outside_orders\n');
+  symlinkSync(join(dir, 'outside.js'), join(project, 'linked.js'));
+  writeFileSync(join(project, 'inside.js'), 'select * from inside_orders;\n');
+  const nodes = [{ id: 'n1', name: 'Order', kind: 'data', files: ['linked.js', 'inside.js'],
+    tables: [{ name: 'outside_orders' }, { name: 'inside_orders' }] }];
+  const controller = fakeController({ answerFor: () => JSON.stringify({ business: 'b', nodes, edges: [] }) });
+  const analyzed = await call(mountPlugin(controller), '/analyze', { projectPath: project, business: 'orders' });
+  assert.equal(analyzed.status, 200);
+  const [outside, inside] = analyzed.body.graph.nodes[0].tables;
+  assert.equal(outside.foundIn, null);
+  assert.equal(inside.foundIn, 'inside.js');
+  const draftController = fakeController({ answerFor: () => 'a prompt' });
+  await call(mountPlugin(draftController), '/draft', {
+    projectPath: project,
+    node: { id: 'n1', name: 'Order', files: ['linked.js', 'inside.js'] },
+    requirement: 'x',
+  });
+  const draftPrompt = draftController.prompts[0].content[0].text;
+  assert.ok(!draftPrompt.includes('outsidesecret'));
+  assert.ok(draftPrompt.includes('inside_orders'));
+});
+
+test('absent business never requests a substitute, including after JSON repair', async () => {
+  for (const malformed of [true, false]) {
+    let count = 0;
+    const controller = fakeController({ answerFor: () => {
+      count++;
+      return malformed && count === 1 ? 'incomplete' : '{"status":"not_found","nodes":[],"edges":[]}';
+    } });
+    const result = await call(mountPlugin(controller), '/analyze', analyzeBody());
+    assert.equal(result.body.status, 'not_found');
+    assert.equal(result.body.graph, null);
+    assert.equal(count, malformed ? 2 : 1);
+    for (const request of controller.prompts) assert.doesNotMatch(request.content[0].text, /最接近的真实|至少 6 个/);
+  }
+});
+
+test('focused logic checks node and branch symbols in the named lines and keeps retry and state', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-rules-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'order.js'), 'function check() {\n  return amount > 5000;\n}');
+  const evidence = { file: 'order.js', line: 2, symbol: 'amount' };
+  const controller = fakeController({ answerFor: () => JSON.stringify({
+    nodes: [
+      { id: 'a', kind: 'decision', name: '金额判断', actor: '经理', before: '已提交', after: '审批中', evidence },
+      { id: 'b', kind: 'end', evidence: { ...evidence, line: 3 }, confidence: 'located' },
+    ],
+    edges: [{ from: 'a', to: 'b', condition: '超过 5000', state: '已批准', evidence },
+      { from: 'a', to: 'a', condition: '重试', evidence: { ...evidence, file: '../outside' } }],
+  }) });
+  const result = await call(mountPlugin(controller), '/analyze', {
+    ...analyzeBody(dir), focus: { name: '审批', files: ['order.js'] },
+  });
+  const { nodes, edges } = result.body.graph;
+  assert.deepEqual(nodes.map(n => n.confidence), ['located', 'inferred']);
+  assert.deepEqual([nodes[0].kind, nodes[0].actor, nodes[0].before, nodes[0].after],
+    ['decision', '经理', '已提交', '审批中']);
+  assert.deepEqual(edges.map(e => [e.label, e.state, e.confidence]),
+    [['超过 5000', '已批准', 'located'], ['重试', '', 'unchecked']]);
+  assert.match(controller.prompts[0].content[0].text, /仅展开该节点内部步骤和分支：审批/);
+});
+
+test('explicit not_found wins over a suggested alternative and empty nodes do not count as a graph', async () => {
+  const controller = fakeController({ answerFor: () => graphJson + '\n{"status":"not_found"}' });
+  const result = await call(mountPlugin(controller), '/analyze', analyzeBody());
+  assert.equal(result.body.status, 'not_found');
+  const invalid = fakeController({ answerFor: () => '{"nodes":[{}]}' });
+  assert.equal((await call(mountPlugin(invalid), '/analyze', analyzeBody())).status, 502);
+});
+
+test('a symbol inside another identifier is not evidence and an action survives its condition', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-symbol-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'order.js'), 'const amountDue = 1');
+  const controller = fakeController({ answerFor: () => JSON.stringify({
+    nodes: [{ id: 'a', name: 'Amount', evidence: { file: 'order.js', line: 1, symbol: 'amount' } }],
+    edges: [{ from: 'a', to: 'a', label: '重试', condition: '失败' }],
+  }) });
+  const { body } = await call(mountPlugin(controller), '/analyze', analyzeBody(dir));
+  assert.equal(body.graph.nodes[0].confidence, 'inferred');
+  assert.equal(body.graph.edges[0].label, '失败 · 重试');
 });

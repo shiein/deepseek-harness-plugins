@@ -28,7 +28,7 @@ const ANALYSIS_TIMEOUT_MS = 8 * 60 * 1000;
 /** Live analysis agents kept for follow-up drafts; each holds memory until disposed. */
 const MAX_LIVE_SESSIONS = 8;
 
-const NODE_KINDS = new Set(['entry', 'process', 'data', 'permission', 'external']);
+const NODE_KINDS = new Set(['entry', 'process', 'decision', 'end', 'data', 'permission', 'external']);
 const EDGE_KINDS = new Set(['flow', 'data', 'auth']);
 /** Table access as the model reports it, folded onto the three values the panel shows. */
 const TABLE_ACCESS = new Map([
@@ -177,8 +177,40 @@ async function safeRead(fullPath, maxBytes) {
   }
 }
 
+/**
+ * Resolve `rel` (a model-listed path) inside the project, or return `undefined`. The path is fenced to the
+ * root both as written and after resolving links, so a symlink inside a cloned project cannot pull a
+ * file from elsewhere on the machine into the prompt. `realRoot` is the root's own real path.
+ */
+async function resolveProjectFile(absoluteRoot, realRoot, rel) {
+  const full = resolve(absoluteRoot, rel);
+  if (!full.startsWith(`${absoluteRoot}${sep}`)) return undefined;
+  let real;
+  try {
+    real = await realpath(full);
+  } catch {
+    return undefined;
+  }
+  if (!real.startsWith(`${realRoot}${sep}`)) return undefined;
+  return real;
+}
+
+/** Real path of a project root, or the path itself when it cannot be resolved. */
+async function realRootOf(absoluteRoot) {
+  try {
+    return await realpath(absoluteRoot);
+  } catch {
+    return absoluteRoot;
+  }
+}
+
 /** Files that exist to hold secrets or production settings: never excerpted into a prompt. */
 const SECRET_FILE_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
+
+function isSecretFile(path) {
+  return SECRET_FILE_RE.test(path.split(sep).join('/'));
+}
+
 const CONFIG_EXT = new Set(['.yml', '.yaml', '.properties', '.toml', '.xml']);
 const SECRET_KEY = '(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)';
 /** Any value of a secret-looking key: config files carry literal values on these lines. */
@@ -215,7 +247,7 @@ function linesAroundHits(lines, keywords, maxLines) {
   let previous = -1;
   for (const index of [...keep].sort((a, b) => a - b)) {
     if (index !== previous + 1) chosen.push('…');
-    chosen.push(lines[index]);
+    chosen.push(`${index + 1}| ${lines[index]}`);
     previous = index;
   }
   return chosen;
@@ -226,7 +258,7 @@ function linesAroundHits(lines, keywords, maxLines) {
  * contains one is excerpted around those lines; otherwise it is its first `maxLines` lines.
  */
 function excerptOf(rel, text, maxLines, keywords = []) {
-  if (SECRET_FILE_RE.test(rel.split(sep).join('/'))) return '';
+  if (isSecretFile(rel)) return '';
   // Clip first: the redaction patterns must only ever see short lines.
   const clipped = text.split('\n')
     .map((line) => (line.length > EXCERPT_LINE_CHARS ? `${line.slice(0, EXCERPT_LINE_CHARS)}…` : line))
@@ -236,7 +268,7 @@ function excerptOf(rel, text, maxLines, keywords = []) {
     const lower = line.toLowerCase();
     return keywords.some((keyword) => lower.includes(keyword));
   });
-  return (hit ? linesAroundHits(lines, keywords, maxLines) : lines.slice(0, maxLines)).join('\n').trim();
+  return (hit ? linesAroundHits(lines, keywords, maxLines) : lines.slice(0, maxLines).map((line, i) => `${i + 1}| ${line}`)).join('\n').trim();
 }
 
 /** Every regular file under `root`, skipping build/dependency directories; breadth first, so a large directory cannot use up the limit. */
@@ -322,7 +354,7 @@ async function buildProjectDigest(root, business) {
   let scannedBytes = 0;
   for (const item of ranked.slice(0, MAX_SCANNED_FILES)) {
     if (scannedBytes >= MAX_SCANNED_BYTES) break;
-    if (SECRET_FILE_RE.test(item.rel)) continue;
+    if (isSecretFile(item.rel)) continue;
     const text = await safeRead(join(absoluteRoot, item.rel), 200_000);
     if (text === undefined) continue;
     scannedBytes += text.length;
@@ -351,16 +383,21 @@ async function buildProjectDigest(root, business) {
 /** Excerpts of the files the graph associates with one node (fenced to the root). */
 async function buildNodeDigest(root, files) {
   const absoluteRoot = resolve(root);
+  const realRoot = await realRootOf(absoluteRoot);
   const parts = [];
   let total = 0;
   const list = Array.isArray(files) ? files.slice(0, 10) : [];
   for (const rel of list) {
     if (typeof rel !== 'string' || rel === '') continue;
-    const full = resolve(absoluteRoot, rel);
-    if (full !== absoluteRoot && !full.startsWith(`${absoluteRoot}${sep}`)) continue;
-    const text = await safeRead(full, 200_000);
+    const requested = relative(absoluteRoot, resolve(absoluteRoot, rel));
+    if (isSecretFile(requested)) continue;
+    const real = await resolveProjectFile(absoluteRoot, realRoot, rel);
+    if (real === undefined) continue;
+    const actual = relative(realRoot, real);
+    if (isSecretFile(actual)) continue;
+    const text = await safeRead(real, 200_000);
     if (text === undefined) continue;
-    const excerpt = excerptOf(relative(absoluteRoot, full), text, 160);
+    const excerpt = excerptOf(actual, text, 160);
     if (excerpt === '') continue;
     const block = `--- ${rel} ---\n${excerpt}`;
     if (total + block.length > MAX_NODE_DIGEST_CHARS) break;
@@ -517,7 +554,7 @@ function promptOwner(event, requestId, promptMarker) {
   const message = eventMessage(event);
   const rpcId = message?.source?.rpcId;
   if (typeof rpcId === 'string' && rpcId !== '') return rpcId === requestId ? 'mine' : 'other';
-  return messageText(message).replace(/\s+/g, ' ').includes(promptMarker) ? 'mine' : 'unknown';
+  return messageText(message).replace(/\s+/g, ' ').trim() === promptMarker ? 'mine' : 'unknown';
 }
 
 /** True when a `user/message` carries a prompt correlation id, i.e. ownership is decidable. */
@@ -530,7 +567,7 @@ function hasRpcId(event) {
 function describeTurnEnd(event) {
   const reason = event.data?.reason ?? event.reason;
   const kind = typeof reason?.kind === 'string' ? reason.kind : 'unknown';
-  if (kind !== 'error' && kind !== 'aborted') return { detail: kind, failed: false };
+  if (kind !== 'error' && kind !== 'aborted') return { detail: kind, failed: kind !== 'completed' };
   const failure = reason?.error ?? reason?.reason;
   return { detail: `${kind}: ${failure?.message ?? failure?.kind ?? 'unknown'}`, failed: true };
 }
@@ -577,10 +614,9 @@ async function runSessionTurn(controller, sessionId, promptText, signal) {
   const seenTypes = new Map();
   const followError = { value: undefined };
 
-  // A reused analysis agent replays its earlier turns in the first snapshot, so
-  // only events after that snapshot's watermark belong to this call's prompt.
-  const promptMarker = promptText.replace(/\s+/g, ' ').trim().slice(0, 60);
-  const snapshotRecords = [];
+  // A reused analysis agent can replay earlier turns in the first snapshot. Only its own correlated
+  // prompt can start this call's turn in the snapshot. Live events use the watermark as a fallback.
+  const promptMarker = promptText.replace(/\s+/g, ' ').trim();
   let baselineSeq = -1;
   let armed = false;
   // This call's own user/message has been seen; once true, only events of that turn are taken.
@@ -645,44 +681,19 @@ async function runSessionTurn(controller, sessionId, promptText, signal) {
         if (frame === undefined || frame === null) continue;
         if (frame.type === 'snapshot' && Array.isArray(frame.records)) {
           for (const record of frame.records) {
-            snapshotRecords.push(record);
-            if (record?.event?.type === 'user/message' && hasRpcId(record.event)) rpcVisible = true;
-            const seq = record?.event?.seq;
+            const event = record?.event;
+            const isUser = event?.type === 'user/message';
+            if (isUser && hasRpcId(event)) rpcVisible = true;
+            const seq = event?.seq;
             if (typeof seq === 'number' && seq > baselineSeq) baselineSeq = seq;
+            // Text can only correlate live events because an older turn may contain the same full prompt.
+            if (ownSeen || (isUser && eventMessage(event)?.source?.rpcId === requestId)) take(event);
+            if (turnEnded) return;
           }
           continue;
         }
         if (frame.type === 'event') take(frame.event);
         if (turnEnded) return;
-      }
-      // The whole turn can land inside the first snapshot when it finishes before
-      // any live frame arrives; use its last assistant message then.
-      // Only records after this call's own user/message count — a reused Session's snapshot also
-      // holds earlier turns whose answers must never be returned for this prompt.
-      if (!sawMessage) {
-        let mine = false;
-        for (const record of snapshotRecords) {
-          const event = record?.event;
-          if (event?.type === 'user/message') {
-            const owner = promptOwner(event, requestId, promptMarker);
-            if (owner !== 'unknown') mine = owner === 'mine';
-            if (owner === 'mine') {
-              sawMessage = false;
-              answer = '';
-            }
-            continue;
-          }
-          if (mine && event?.type === 'turn/end') {
-            ({ detail: turnDetail, failed: turnFailed } = describeTurnEnd(event));
-            continue;
-          }
-          if (!mine || event?.type !== 'assistant/message') continue;
-          const text = messageText(eventMessage(record.event));
-          if (text.trim() !== '') {
-            sawMessage = true;
-            answer = text;
-          }
-        }
       }
     } catch (error) {
       followError.value = error;
@@ -697,6 +708,9 @@ async function runSessionTurn(controller, sessionId, promptText, signal) {
       content: [{ type: 'text', text: promptText }],
     }, combined);
     await collect;
+  } catch (error) {
+    if (combined.aborted) throw bizError('analysis timed out or was cancelled', 504);
+    throw error;
   } finally {
     // The session is left in the workspace for transparency; detach the follower.
     try {
@@ -706,9 +720,13 @@ async function runSessionTurn(controller, sessionId, promptText, signal) {
     }
   }
 
-  if (followError.value !== undefined && !turnEnded) {
+  if (!turnEnded) {
     if (combined.aborted) throw bizError('analysis timed out or was cancelled', 504);
-    throw bizError(`session follow failed: ${followError.value?.message ?? String(followError.value)}`, 502);
+    if (followError.value !== undefined) {
+      throw bizError(`session follow failed: ${followError.value?.message ?? String(followError.value)}`, 502);
+    }
+    const seen = [...seenTypes.entries()].map(([type, count]) => `${type}×${count}`).join(', ') || 'none';
+    throw bizError(`agent turn did not finish (no turn/end; events: ${seen}) — retry`, 502);
   }
   if (!sawMessage) {
     const seen = [...seenTypes.entries()].map(([type, count]) => `${type}×${count}`).join(', ') || 'none';
@@ -772,18 +790,20 @@ function extractJsonObjects(text) {
   return found;
 }
 
-/** The first object that looks like a graph with nodes, else the first object. */
+/** An explicit negative answer takes precedence over any alternative graph. */
 function pickGraphObject(text) {
   const objects = extractJsonObjects(text);
   if (objects.length === 0) return undefined;
-  return objects.find((value) => Array.isArray(value?.nodes) && value.nodes.length > 0) ?? objects[0];
+  return objects.find(value => value?.status === 'not_found')
+    ?? objects.find(value => Array.isArray(value?.nodes))
+    ?? objects[0];
 }
 
 /** Whether a parsed value carries at least one node object. */
 function usableGraph(value) {
   if (typeof value !== 'object' || value === null) return false;
   const nodes = Array.isArray(value.nodes) ? value.nodes : [];
-  return nodes.some((node) => typeof node === 'object' && node !== null);
+  return nodes.some(node => field(node?.name) !== '');
 }
 
 function clip(text, max) {
@@ -841,9 +861,8 @@ function identifierMatcher(name) {
  */
 async function attachTableEvidence(graph, rootPath) {
   const absoluteRoot = resolve(rootPath);
+  const realRoot = await realRootOf(absoluteRoot);
   const cache = new Map();
-  /** Files skipped because of the read limit: "not found" would claim more than was checked. */
-  const overLimit = new Set();
   let reads = 0;
   const textOf = async (rel) => {
     if (cache.has(rel)) return cache.get(rel);
@@ -852,9 +871,8 @@ async function attachTableEvidence(graph, rootPath) {
     const inside = full === absoluteRoot || full.startsWith(`${absoluteRoot}${sep}`);
     if (inside && reads < TABLE_EVIDENCE_FILE_LIMIT) {
       reads += 1;
-      text = await safeRead(full, TABLE_EVIDENCE_FILE_BYTES);
-    } else if (inside) {
-      overLimit.add(rel);
+      const real = await resolveProjectFile(absoluteRoot, realRoot, rel);
+      if (real !== undefined) text = await safeRead(real, TABLE_EVIDENCE_FILE_BYTES);
     }
     cache.set(rel, text);
     return text;
@@ -865,17 +883,60 @@ async function attachTableEvidence(graph, rootPath) {
     for (const table of node.tables) {
       const matches = identifierMatcher(table.name);
       table.foundIn = null;
+      let unchecked = false;
       for (const rel of order) {
         const text = await textOf(rel);
-        if (text !== undefined && matches(text)) {
+        if (text === undefined) {
+          unchecked = true;
+          continue;
+        }
+        if (matches(text)) {
           table.foundIn = rel;
           break;
         }
       }
-      if (table.foundIn === null && order.some((rel) => overLimit.has(rel))) table.unchecked = true;
+      if (table.foundIn === null && unchecked) table.unchecked = true;
       // Cached files never reach the event loop on their own; let other requests run between tables.
       await yieldToEventLoop();
     }
+  }
+  return graph;
+}
+
+function field(value, limit = 100) {
+  return typeof value === 'string' ? value.trim().slice(0, limit) : '';
+}
+
+// A source hit proves only that the named symbol occurs on this line. Never trust a model's "verified" flag.
+function reference(raw) {
+  const file = field(raw?.file, 400);
+  const symbol = field(raw?.symbol);
+  if (!file || !symbol || !Number.isSafeInteger(raw.line) || raw.line < 1) return null;
+  if (isSecretFile(file) || file.startsWith('/') || file.includes('\\') || file.split('/').includes('..')) return null;
+  return { file, symbol, line: raw.line };
+}
+
+async function checkReferences(graph, root) {
+  const realRoot = await realRootOf(root);
+  const cache = new Map();
+  for (const item of [...graph.nodes, ...graph.edges]) {
+    const ref = item.evidence;
+    item.confidence = 'unchecked';
+    if (!ref) continue;
+    if (!cache.has(ref.file) && cache.size < TABLE_EVIDENCE_FILE_LIMIT) {
+      const real = await resolveProjectFile(root, realRoot, ref.file);
+      const text = real && !isSecretFile(real) ? await safeRead(real, TABLE_EVIDENCE_FILE_BYTES) : undefined;
+      cache.set(ref.file, text?.split('\n'));
+    }
+    const lines = cache.get(ref.file);
+    if (!lines) continue;
+    const line = lines[ref.line - 1];
+    // A standalone identifier must not be just a substring of a different identifier.
+    const identifier = /^[\p{L}_$][\p{L}\p{N}_$]*$/u.test(ref.symbol);
+    const matched = identifier
+      ? new RegExp('(?<![\\p{L}\\p{N}_$])' + ref.symbol.replaceAll('$', '\\$') + '(?![\\p{L}\\p{N}_$])', 'u').test(line ?? '')
+      : line?.includes(ref.symbol);
+    item.confidence = matched ? 'located' : 'inferred';
   }
   return graph;
 }
@@ -886,7 +947,7 @@ function normalizeGraph(value, rootPath) {
   const ids = new Set();
   const rawNodes = Array.isArray(value.nodes) ? value.nodes : [];
   for (const raw of rawNodes) {
-    if (typeof raw !== 'object' || raw === null) continue;
+    if (!field(raw?.name) && !field(raw?.id)) continue;
     const id = typeof raw.id === 'string' && raw.id !== '' ? raw.id : `n${nodes.length + 1}`;
     if (ids.has(id)) continue;
     ids.add(id);
@@ -897,17 +958,20 @@ function normalizeGraph(value, rootPath) {
       summary: typeof raw.summary === 'string' ? raw.summary : '',
       files: Array.isArray(raw.files) ? raw.files.filter((f) => typeof f === 'string').slice(0, 12) : [],
       tables: normalizeTables(raw.tables),
+      actor: field(raw.actor), before: field(raw.before), after: field(raw.after),
+      evidence: reference(raw.evidence),
     });
   }
   const edges = [];
   const rawEdges = Array.isArray(value.edges) ? value.edges : [];
   for (const raw of rawEdges) {
     if (typeof raw !== 'object' || raw === null) continue;
-    if (!ids.has(raw.from) || !ids.has(raw.to) || raw.from === raw.to) continue;
+    if (!ids.has(raw.from) || !ids.has(raw.to) || (raw.from === raw.to && !field(raw.condition) && !field(raw.label))) continue;
     edges.push({
       from: raw.from,
       to: raw.to,
-      label: typeof raw.label === 'string' ? raw.label.slice(0, 60) : '',
+      label: [...new Set([field(raw.condition), field(raw.label)].filter(Boolean))].join(' · '),
+      condition: field(raw.condition), state: field(raw.state), evidence: reference(raw.evidence),
       kind: EDGE_KINDS.has(raw.kind) ? raw.kind : 'flow',
     });
   }
@@ -917,6 +981,7 @@ function normalizeGraph(value, rootPath) {
   return {
     business: typeof value.business === 'string' && value.business !== '' ? value.business : '',
     rootPath,
+    truncated: nodes.length > 40 || edges.length > 80,
     nodes: keptNodes,
     edges: edges.filter((edge) => keptIds.has(edge.from) && keptIds.has(edge.to)).slice(0, 80),
   };
@@ -937,34 +1002,16 @@ const ANALYZE_PROMPT = (business, digest) => [
     : '（项目文件未命中业务关键词，以下只是通用入口文件；请先用工具搜索定位相关代码）',
   digest.excerpts === '' ? '(无可用摘录，请自行用工具少量查看)' : digest.excerpts,
   '',
-  '然后回复且仅回复一个 JSON 对象（不要 markdown 代码围栏，不要多余文字）：',
-  '{',
-  '  "business": "<规范化的业务名>",',
-  '  "nodes": [{"id": "n1", "name": "<简短名称>", "kind": "...", "summary": "<一两句话>", "files": ["相对路径"],',
-  '             "tables": [{"name": "<表名>", "access": "read|write|readwrite", "note": "<可选，一句话说明用途>"}]}],',
-  '  "edges": [{"from": "n1", "to": "n2", "label": "<短标签>", "kind": "..."}]',
-  '}',
-  '',
-  '节点 kind 只能是：entry（用户/API/任务入口）、process（业务步骤/服务）、data（模型/表/存储/文件）、permission（鉴权/角色/租户边界）、external（第三方服务）。',
-  '边 kind 只能是：flow（调用/控制顺序）、data（读写/产出）、auth（鉴权约束）。',
-  '图保持可读：6-20 个节点，从入口排到数据落点；节点尽量使用项目里真实的模块/文件名。',
-  'nodes 绝不能是空数组：若该项目没有直接实现该业务，就分析其中最接近的真实数据流程，并在 business 字段里注明。',
-  '每个节点必须带上实现它的项目相对路径文件（能识别时）。',
-  'tables 列出该节点直接读写的数据库表或集合：从 SQL、ORM 实体/模型的表名映射、Mapper、迁移脚本中识别，',
-  '名称必须与项目代码里的写法完全一致（带 schema 前缀时保留）；access 写 read、write 或 readwrite。',
-  '该节点不访问数据库或无法确认时给空数组，不要编造表名；data 类节点代表某个库时，列出其中与该业务相关的表。',
+  FLOW_FORMAT,
 ].join('\n');
 
-/** One retry when the previous answer carried no nodes at all. */
-const ANALYZE_REPAIR_PROMPT = [
-  '你上一条回答没有给出任何节点（nodes 为空），这不是可用结果。',
-  '请重新输出，务必保证 nodes 至少 6 个：',
-  '- 若该业务在本项目中确实没有实现，就改为分析项目中「最接近的真实数据流程」，并在 business 字段中注明；',
-  '- 若信息不足，可用工具补充查看，最多 3 次只读调用；',
-  '- 不要返回空数组，不要解释。',
-  '只输出一个 JSON 对象，结构：',
-  '{"business":"...","nodes":[{"id":"n1","name":"...","kind":"entry|process|data|permission|external","summary":"...","files":["相对路径"],"tables":[{"name":"表名","access":"read|write|readwrite"}]}],"edges":[{"from":"n1","to":"n2","label":"...","kind":"flow|data|auth"}]}',
-  'tables 只写项目代码中真实出现的表名，没有就给空数组。',
+const FLOW_FORMAT = [
+  '严格限定指定业务。没有找到实现时只输出 {"status":"not_found","nodes":[],"edges":[]}。禁止换成相近业务、凑节点或编造代码。',
+  '仅返回 JSON。业务动作优先于技术模块。按实际代码展示入口、判断、分支条件、状态流转、角色、驳回/异常/重试及结束。无法确定的字段留空。',
+  '每个节点和判断分支尽量带 evidence，file 是项目相对路径，line 是从 1 开始的原文件行号（摘录行号在 | 前），symbol 是该行真实函数名、字段或条件片段，不含敏感值。',
+  '{"business":"业务名","nodes":[{"id":"n1","name":"业务动作","kind":"entry|process|decision|end|data|permission|external","actor":"操作角色","before":"前置状态","after":"完成状态","summary":"说明","files":["相对路径"],"tables":[{"name":"原始表名","access":"read|write|readwrite"}],"evidence":{"file":"相对路径","line":1,"symbol":"标识符"}}],',
+  '"edges":[{"from":"n1","to":"n2","kind":"flow|data|auth","label":"动作","condition":"分支条件","state":"目标状态","evidence":{"file":"相对路径","line":1,"symbol":"标识符"}}]}',
+  '业务顺序和回退用 flow。每条判断出口都写具体条件。只列该节点直接读写且源码可查的表，否则 tables 为空数组。主图最多 40 节点、80 条边。',
 ].join('\n');
 
 const TABLE_ACCESS_LABEL = { read: '读', write: '写', readwrite: '读写' };
@@ -988,6 +1035,7 @@ const DRAFT_PROMPT = ({ business, node, neighbors, requirement, filesDigest }) =
   typeof node.summary === 'string' && node.summary !== '' ? `节点说明：${node.summary}` : '',
   neighbors === '' ? '' : `业务相邻关系：\n${neighbors}`,
   Array.isArray(node.files) && node.files.length > 0 ? `节点关联文件：${node.files.join(', ')}` : '',
+  [node.actor, node.before, node.after].filter(Boolean).join(' → '),
   tablesLine(node.tables),
   '',
   '服务端已摘录节点关联文件，通常可直接据此输出；确需确认细节时最多 2 次只读工具调用。',
@@ -1015,30 +1063,29 @@ async function handleAnalyze(ctx, liveSessions, body, signal) {
   } catch (error) {
     throw bizError(`cannot read project directory: ${error?.message ?? String(error)}`);
   }
+  if (body.focus?.name) {
+    const details = await buildNodeDigest(projectPath, body.focus.files);
+    digest.excerpts = '仅展开该节点内部步骤和分支：' + field(body.focus.name)
+      + '\n' + details + '\n' + digest.excerpts;
+  }
   const entry = await createAnalysisSession(ctx, liveSessions, projectPath);
   let { answer } = await runAgentTurn(ctx, liveSessions, entry, ANALYZE_PROMPT(business, digest), signal);
   let parsed = pickGraphObject(answer);
-  if (!usableGraph(parsed)) {
-    // The model sometimes answers with an empty graph when it believes the
-    // business is absent; one repair turn asks for the closest real flow.
-    let retryAnswer = '';
-    try {
-      const retry = await runAgentTurn(ctx, liveSessions, entry, ANALYZE_REPAIR_PROMPT, signal);
-      retryAnswer = retry.answer;
-    } catch {
-      /* keep the first answer's diagnostics */
-    }
-    const retried = pickGraphObject(retryAnswer);
-    if (usableGraph(retried)) parsed = retried;
-    else if (retryAnswer.trim() !== '') answer = retryAnswer;
+  const absent = data => data?.status === 'not_found' || (Array.isArray(data?.nodes) && data.nodes.length === 0);
+  if (!absent(parsed) && !usableGraph(parsed)) {
+    const retry = await runAgentTurn(ctx, liveSessions, entry, '上一条格式无效，请修正。\n' + FLOW_FORMAT, signal);
+    parsed = pickGraphObject(retry.answer);
+  }
+  if (absent(parsed)) {
+    disposeAnalysisSession(liveSessions, entry);
+    return { status: 'not_found', graph: null };
   }
   if (!usableGraph(parsed)) {
-    throw bizError(
-      `agent returned no usable nodes — got: ${answer.replace(/\s+/g, ' ').slice(0, 400)}`,
-      502,
-    );
+    disposeAnalysisSession(liveSessions, entry);
+    throw bizError('agent returned no usable graph', 502);
   }
   const graph = await attachTableEvidence(normalizeGraph(parsed, projectPath), projectPath);
+  await checkReferences(graph, projectPath);
   return { graph, sessionId: entry.sessionId };
 }
 

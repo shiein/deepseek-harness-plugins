@@ -78,6 +78,11 @@ window.__ModuleLoader__.load({
     const { useState, useEffect, useMemo, useCallback, useRef } = React;
 
     const EN = {
+      legendDecision: 'Decision', legendEnd: 'End', expand: 'Explore this step', back: 'Back to parent',
+      located: 'Source located', unchecked: 'Unverified', inferred: 'Inferred', actor: 'Actor', states: 'State',
+      unchanged: 'The previous graph is still displayed.',
+      noMatch: 'No implementation found for this request. Try a page, action or API name.',
+      truncated: 'Partial graph · expand a step for more detail',
       panelTitle: 'Flow Analyst',
       pageTitle: 'Business Flow Analyst',
       pickProject: 'Choose project…',
@@ -179,7 +184,7 @@ window.__ModuleLoader__.load({
       edges: 'edges',
       viewSwitch: 'Topology view',
       viewAll: 'Overview',
-      viewFlow: 'Call chain',
+      viewFlow: 'Business logic',
       viewData: 'Data',
       viewAuth: 'Access',
       viewExternal: 'External',
@@ -217,6 +222,11 @@ window.__ModuleLoader__.load({
       step4: 'Refine',
     };
     const ZH = {
+      legendDecision: '判断', legendEnd: '结束', expand: '展开内部流程', back: '返回上一级',
+      located: '源码已定位', unchecked: '未核实', inferred: '推断', actor: '操作角色', states: '状态变化',
+      unchanged: '当前保留原图。',
+      noMatch: '未找到该业务的实现。可补充页面名、操作或接口名后再分析。',
+      truncated: '仅展示部分流程，可选中节点展开',
       panelTitle: '流程分析',
       pageTitle: '业务流程分析',
       pickProject: '选择项目目录…',
@@ -318,7 +328,7 @@ window.__ModuleLoader__.load({
       edges: '连线',
       viewSwitch: '拓扑视图',
       viewAll: '全貌',
-      viewFlow: '调用链',
+      viewFlow: '业务逻辑',
       viewData: '数据',
       viewAuth: '权限',
       viewExternal: '外部',
@@ -359,7 +369,7 @@ window.__ModuleLoader__.load({
     /** Raw kind colours: CSS token defaults and Mermaid export (which cannot read CSS variables). */
     const KIND_HEX = {
       entry: '#2f9e6e',
-      process: '#2f6fed',
+      process: '#2f6fed', decision: '#bb650b', end: '#00878e',
       data: '#b98000',
       permission: '#d64545',
       external: '#7a5af8',
@@ -371,7 +381,7 @@ window.__ModuleLoader__.load({
      * and dark backgrounds alike (a mid-tone hue alone is too dark on dark themes).
      */
     const KIND_TEXT = Object.fromEntries(Object.keys(KIND_HEX).map((kind) => [kind, `color-mix(in srgb, ${KIND_COLOR[kind]} 76%, var(--bf-ink))`]));
-    const KIND_ORDER = ['entry', 'process', 'data', 'permission', 'external'];
+    const KIND_ORDER = ['entry', 'process', 'decision', 'end', 'data', 'permission', 'external'];
     const EDGE_COLOR = { flow: 'var(--bf-edge-flow, #8b949e)', data: KIND_COLOR.data, auth: KIND_COLOR.permission };
 
     // Browser cache key of versions before the Host history file; only read to migrate it.
@@ -797,13 +807,19 @@ window.__ModuleLoader__.load({
         .filter((node) => node && typeof node === 'object' && typeof node.id === 'string')
         .map((node) => ({
           ...node,
+          actor: typeof node.actor === 'string' ? node.actor : '',
+          before: typeof node.before === 'string' ? node.before : '',
+          after: typeof node.after === 'string' ? node.after : '',
           name: typeof node.name === 'string' && node.name !== '' ? node.name : node.id,
           summary: typeof node.summary === 'string' ? node.summary : '',
           files: Array.isArray(node.files) ? node.files.filter((file) => typeof file === 'string') : [],
         }));
       const edges = Array.isArray(graph.edges)
         ? graph.edges.filter((edge) => edge && typeof edge === 'object')
-          .map((edge) => ({ ...edge, label: typeof edge.label === 'string' ? edge.label : '' }))
+          .map(edge => ({ ...edge,
+            state: typeof edge.state === 'string' ? edge.state : '',
+            label: typeof edge.label === 'string' ? edge.label : '',
+          }))
         : [];
       return { ...entry, graph: { ...graph, nodes, edges } };
     }
@@ -1057,7 +1073,7 @@ window.__ModuleLoader__.load({
       return {
         pos,
         routes,
-        width: (vertical ? span : depth) + 16,
+        width: (vertical ? span : depth) + (edges.some(e => e.from === e.to) ? 60 : 16),
         height: (vertical ? depth : span) + 16,
         NODE_W,
         NODE_H,
@@ -1164,6 +1180,10 @@ window.__ModuleLoader__.load({
       const lines = ['flowchart TD'];
       for (const node of graph.nodes) {
         const kind = KIND_COLOR[node.kind] ? node.kind : 'process';
+        if (kind === 'decision') {
+          lines.push(`  ${ids.get(node.id)}{"${text(node.name)}"}:::decision`);
+          continue;
+        }
         lines.push(`  ${ids.get(node.id)}["${text(node.name)}<br/><small>${text(kindLabel(kind, t))}</small>"]:::${kind}`);
       }
       for (const edge of graph.edges) {
@@ -1171,7 +1191,8 @@ window.__ModuleLoader__.load({
         const to = ids.get(edge.to);
         if (!from || !to) continue;
         const arrow = MERMAID_ARROW[edge.kind] ?? MERMAID_ARROW.flow;
-        const label = edge.label ? `|"${text(edge.label).replace(/\|/g, '#124;')}"|` : '';
+        const detail = [edge.label, edge.state].filter(Boolean).join(' → ');
+        const label = detail ? `|"${text(detail).replace(/\|/g, '#124;')}"|` : '';
         lines.push(`  ${from} ${arrow}${label} ${to}`);
       }
       for (const [kind, color] of Object.entries(KIND_HEX)) {
@@ -1246,6 +1267,7 @@ window.__ModuleLoader__.load({
     }
 
     const KIND_GLYPH = {
+      decision: 'M8 1L15 8L8 15L1 8Z', end: 'M3 3H13V13H3Z',
       entry: 'M2.5 8h6.5 M6.5 5.3 9.2 8l-2.7 2.7 M10.5 3.2h1.8a1.2 1.2 0 0 1 1.2 1.2v7.2a1.2 1.2 0 0 1-1.2 1.2h-1.8',
       process: 'M3.5 3h9v3.6h-9z M3.5 9.4h9V13h-9z M8 6.6v2.8',
       data: 'M3 4.2c0-.9 2.2-1.6 5-1.6s5 .7 5 1.6v7.6c0 .9-2.2 1.6-5 1.6s-5-.7-5-1.6z'
@@ -1270,7 +1292,7 @@ window.__ModuleLoader__.load({
      */
     const VIEWS = [
       { id: 'all' },
-      { id: 'flow', coreKinds: ['entry', 'process'], edgeKinds: ['flow'] },
+      { id: 'flow', coreKinds: ['entry', 'process', 'decision', 'end'], edgeKinds: ['flow'] },
       { id: 'data', coreKinds: ['data'], edgeKinds: ['data'], withTables: true },
       { id: 'auth', coreKinds: ['permission'], edgeKinds: ['auth'] },
       { id: 'external', coreKinds: ['external'], touchingCore: true },
@@ -1295,7 +1317,7 @@ window.__ModuleLoader__.load({
 
     /**
      * What changed between two analyses of a business. Node ids are model-chosen per run, so nodes are
-     * matched by name (case-insensitive) and edges by their endpoint names and kind.
+     * matched by name (case-insensitive) and edges by their endpoint names, kind and rule.
      */
     function graphDiff(base, next) {
       const key = (node) => String(node?.name ?? '').trim().toLowerCase();
@@ -1307,7 +1329,7 @@ window.__ModuleLoader__.load({
         for (const edge of graph.edges) {
           const from = names.get(edge.from);
           const to = names.get(edge.to);
-          if (from && to) out.set(`${key(from)}\u0000${key(to)}\u0000${edge.kind}`, { from: from.name, to: to.name, kind: edge.kind });
+          if (from && to) out.set(`${key(from)}\u0000${key(to)}\u0000${edge.kind}\u0000${JSON.stringify([edge.label || "", edge.state || ""])}`, { from: from.name, to: to.name, kind: edge.kind, label: edge.label, state: edge.state });
         }
         return out;
       };
@@ -1336,9 +1358,9 @@ window.__ModuleLoader__.load({
         diff.removedNodes.length ? h('div', { className: 'bf-diff-group is-removed' }, t('diffRemovedNodes', { n: diff.removedNodes.length })) : null,
         list(diff.removedNodes, (node) => node.name),
         diff.addedEdges.length ? h('div', { className: 'bf-diff-group is-added' }, t('diffAddedEdges', { n: diff.addedEdges.length })) : null,
-        list(diff.addedEdges, (edge) => `${edge.from} → ${edge.to}`),
+        list(diff.addedEdges, (edge) => [edge.from, edge.label, edge.to, edge.state].filter(Boolean).join(' → ')),
         diff.removedEdges.length ? h('div', { className: 'bf-diff-group is-removed' }, t('diffRemovedEdges', { n: diff.removedEdges.length })) : null,
-        list(diff.removedEdges, (edge) => `${edge.from} → ${edge.to}`));
+        list(diff.removedEdges, (edge) => [edge.from, edge.label, edge.to, edge.state].filter(Boolean).join(' → ')));
     }
 
     function tableUsage(graph) {
@@ -1369,24 +1391,25 @@ window.__ModuleLoader__.load({
       const { pos, routes, NODE_W: W, NODE_H: H } = layout;
       const vertical = layout.orientation !== 'horizontal';
       const centre = (box) => ({ x: box.x + W / 2, y: box.y + H / 2 });
+      const diamonds = new Set(graph.nodes.filter(n => n.kind === 'decision').map(n => n.id));
       const groups = new Map();
       const ends = new Map();
       const add = (edgeIndex, end, id, box, toward) => {
         const c = centre(box);
         const side = vertical ? (toward.y >= c.y ? 'b' : 't') : (toward.x >= c.x ? 'r' : 'l');
         const key = `${id}\u0000${side}`;
-        if (!groups.has(key)) groups.set(key, { box, side, members: [] });
+        if (!groups.has(key)) groups.set(key, { box, side, diamond: diamonds.has(id), members: [] });
         groups.get(key).members.push({ edgeIndex, end, cross: vertical ? toward.x : toward.y });
       };
       graph.edges.forEach((e, i) => {
         const a = pos.get(e.from);
         const b = pos.get(e.to);
-        if (!a || !b) return;
+        if (!a || !b || e.from === e.to) return;
         const via = routes.get(i) ?? [];
         add(i, 'from', e.from, a, via[0] ?? centre(b));
         add(i, 'to', e.to, b, via[via.length - 1] ?? centre(a));
       });
-      for (const { box, side, members } of groups.values()) {
+      for (const { box, side, diamond, members } of groups.values()) {
         members.sort((m, n) => m.cross - n.cross);
         const length = vertical ? W : H;
         const step = vertical ? 18 : 12;
@@ -1396,6 +1419,9 @@ window.__ModuleLoader__.load({
           const point = vertical
             ? { x: box.x + W / 2 + offset, y: side === 'b' ? box.y + H : box.y }
             : { x: side === 'r' ? box.x + W : box.x, y: box.y + H / 2 + offset };
+          // Bring fan-out ports back to the sloping side of the decision diamond.
+          if (diamond && vertical) point.y += (side === 'b' ? -1 : 1) * Math.abs(offset) * H / W;
+          if (diamond && !vertical) point.x += (side === 'r' ? -1 : 1) * Math.abs(offset) * W / H;
           if (!ends.has(member.edgeIndex)) ends.set(member.edgeIndex, {});
           ends.get(member.edgeIndex)[member.end] = point;
         });
@@ -1484,7 +1510,15 @@ window.__ModuleLoader__.load({
         const a = pos.get(e.from);
         const b = pos.get(e.to);
         const end = ports.get(i);
-        if (!a || !b || !end?.from || !end?.to) return null;
+        if (!a || !b) return null;
+        if (e.from === e.to) {
+          const y = a.y + H / 2, right = a.x + W;
+          const diamond = graph.nodes.some(n => n.id === e.from && n.kind === 'decision');
+          const x = diamond ? right - 10 * W / H : right;
+          return { e, i, points: [{ x, y: y - 10 }, { x: right + 22, y: y - 10 },
+            { x: right + 22, y: y + 10 }, { x, y: y + 10 }] };
+        }
+        if (!end?.from || !end?.to) return null;
         return { e, i, points: [end.from, ...(routes.get(i) ?? []), end.to] };
       });
 
@@ -1495,7 +1529,7 @@ window.__ModuleLoader__.load({
       const labels = new Map();
       const order = drawn.filter(Boolean).sort((p, q) => Number(litEdges.has(q.i)) - Number(litEdges.has(p.i)));
       for (const item of order) {
-        const text = item.e.label;
+        const text = [item.e.label, item.e.state].filter(Boolean).join(' → ');
         if (text === '') continue;
         const forced = litEdges.has(item.i);
         if (emphasis && !forced) continue;
@@ -1529,7 +1563,8 @@ window.__ModuleLoader__.load({
           style: { opacity: emphasis && !on ? 0.16 : 1 },
           onMouseEnter: () => setHoverEdge(i), onMouseLeave: () => setHoverEdge(null),
         },
-          h('title', null, e.label === '' ? t(`edge${kind[0].toUpperCase()}${kind.slice(1)}`) : e.label),
+          h('title', null, [e.label, e.state].filter(Boolean).join(' → ')
+            || t(`edge${kind[0].toUpperCase()}${kind.slice(1)}`)),
           h('path', { d, fill: 'none', stroke: 'transparent', strokeWidth: 12 }),
           h('path', {
             // The CSS `d` mirrors the attribute so a re-layout can morph the curve (Chromium).
@@ -1563,7 +1598,9 @@ window.__ModuleLoader__.load({
         const focused = focusIds !== null && focusIds.includes(n.id);
         const dim = emphasis && !lit.has(n.id);
         const tableCount = tablesOf(n).length;
-        const sub = n.summary === '' ? kindLabel(kind, t) : n.summary;
+        const transition = n.before || n.after ? (n.before || '…') + ' → ' + (n.after || '…') : '';
+        const sub = transition || n.summary || kindLabel(kind, t);
+        const caption = [n.actor || kindLabel(kind, t), t(n.confidence || 'unchecked')].join(' · ');
         return h('g', {
           key: n.id, className: 'bf-node', 'data-id': n.id,
           // Attribute for exported files, style for the browser: a CSS transform can transition.
@@ -1598,6 +1635,11 @@ window.__ModuleLoader__.load({
             x: -4, y: -4, width: W + 8, height: H + 8, rx: 15, fill: 'none',
             stroke: selected ? ACCENT : KIND_COLOR.data, strokeOpacity: 0.28, strokeWidth: 4,
           }) : null,
+          kind === 'decision' ? h('g', null,
+            h('polygon', { points: `0,${H/2} ${W/2},0 ${W},${H/2} ${W/2},${H}`,
+              fill: 'var(--dsw-alias-bg-layer-2, #fff)', stroke: selected ? ACCENT : color, strokeWidth: 1.6 }),
+            h('text', { x: W / 2, y: H / 2 + 4, textAnchor: 'middle', fontSize: 12, fontWeight: 600,
+              fill: KIND_TEXT.decision }, fitText(n.name, 12, W * .72))) : h('g', null,
           h('rect', {
             width: W, height: H, rx: 12,
             fill: 'var(--dsw-alias-bg-layer-2, #fff)',
@@ -1619,7 +1661,7 @@ window.__ModuleLoader__.load({
             x: 46, y: 41, fontSize: 10.5,
             fill: 'var(--dsw-alias-label-secondary, #57606a)',
           }, fitText(sub, 10.5, W - 58)),
-          h('text', { x: 46, y: 59, fontSize: 9.5, fontWeight: 600, fill: KIND_TEXT[kind] }, kindLabel(kind, t)),
+          h('text', { x: 46, y: 59, fontSize: 9.5, fontWeight: 600, fill: KIND_TEXT[kind] }, fitText(caption, 9.5, W - 90))),
           tableCount === 0 ? null : h('g', { transform: `translate(${W - 12},0)` },
             h('title', null, t('tableCount', { n: tableCount })),
             h('path', {
@@ -1880,7 +1922,8 @@ window.__ModuleLoader__.load({
         const [zoomTouched, setZoomTouched] = useState(false);
         const [fullscreen, setFullscreen] = useState('');
         const [focusTable, setFocusTable] = useState(null);
-        const [view, setView] = usePersisted('view', 'all');
+        const [view, setView] = usePersisted('view', 'flow');
+        const [parents, setParents] = usePersisted('parents', []);
         /** History record the graph on screen is compared with, if any. */
         const [compareId, setCompareId] = usePersisted('compareId', null);
         const [, setLocaleTick] = useState(0);
@@ -2186,7 +2229,7 @@ window.__ModuleLoader__.load({
           }
         }, []);
 
-        const runAnalysis = useCallback(async (path, text, keepId) => {
+        const runAnalysis = useCallback(async (path, text, keepId, focus) => {
           const controller = new AbortController();
           runControl.current = controller;
           setBusy(keepId ? 'update' : 'analyze');
@@ -2195,10 +2238,22 @@ window.__ModuleLoader__.load({
           try {
             // Aborting closes the request; the Host then stops the agent turn and disposes its Session.
             const value = await api('/analyze', {
-              method: 'POST', body: { projectPath: path, business: text }, signal: controller.signal,
+              method: 'POST', body: { projectPath: path, business: text, focus }, signal: controller.signal,
             });
             const nextGraph = value.graph ?? null;
-            if (nextGraph === null) return;
+            if (nextGraph === null) {
+              if (!focus && !keepId) {
+                setGraph(null); setSelectedId(null); setCurrentId(null); setParents([]); setPrompt('');
+              }
+              setError(t('noMatch') + (focus || keepId ? ' ' + t('unchanged') : ''));
+              return;
+            }
+            if (focus) {
+              setParents([...parents, { graph, graphProject, currentId, selectedId, view,
+                requirement, prompt, promptShown, session: analysisSession.current }]);
+            } else if (!keepId) setParents([]);
+            setView('flow');
+            setCompareId(null);
             analysisSession.current = value.sessionId ?? '';
             const id = keepId || newEntryId();
             setGraph(nextGraph);
@@ -2209,12 +2264,12 @@ window.__ModuleLoader__.load({
             setPromptShown(false);
             setZoomTouched(false);
             await remember({ id, at: Date.now(), projectPath: path, business: text, graph: nextGraph });
-          } catch (e) { failWith(e, () => runAnalysis(path, text, keepId)); }
+          } catch (e) { failWith(e, () => runAnalysis(path, text, keepId, focus)); }
           finally {
             if (runControl.current === controller) runControl.current = null;
             setBusy('');
           }
-        }, [remember]);
+        }, [remember, graph, graphProject, currentId, selectedId, view, parents, requirement, prompt, promptShown]);
 
         const analyze = useCallback(() => runAnalysis(projectPath, business.trim(), null), [runAnalysis, projectPath, business]);
         const current = history.find((entry) => entry.id === currentId) ?? null;
@@ -2320,6 +2375,7 @@ window.__ModuleLoader__.load({
           analysisSession.current = '';
           setProjectPath(entry.projectPath);
           setBusiness(entry.business || entry.graph.business || '');
+          setParents([]); setView('flow');
           setGraph(entry.graph);
           setGraphProject(entry.projectPath);
           setCurrentId(entry.id);
@@ -2355,6 +2411,13 @@ window.__ModuleLoader__.load({
         const step = prompt !== '' ? 4 : graph !== null ? 3 : business.trim() !== '' ? 2 : 1;
         const maximised = fullscreen !== '';
 
+        const reference = item => {
+          const ref = item.evidence;
+          const status = t(['located', 'inferred'].includes(item.confidence) ? item.confidence : 'unchecked');
+          if (!ref || typeof ref.file !== 'string') return h('span', { className: 'bf-summary' }, status);
+          return h('button', { className: 'bf-file', onClick: () => openFile(ref.file), title: t('openFile') },
+            status + ' · ' + ref.file + ':' + ref.line + ' · ' + ref.symbol);
+        };
         const nodeCard = selected === null ? null : [
           h('div', { key: 'head', className: 'bf-card' },
             h('div', { className: 'bf-node-head' },
@@ -2367,6 +2430,20 @@ window.__ModuleLoader__.load({
                   onClick: () => setSelectedId(null),
                 }, '×'))),
             selected.summary === '' ? null : h('div', { className: 'bf-summary' }, selected.summary),
+            selected.actor ? h('div', { className: 'bf-summary' }, t('actor') + ' · ' + selected.actor) : null,
+            selected.before || selected.after ? h('div', { className: 'bf-summary' },
+              t('states') + ' · ' + (selected.before || '…') + ' → ' + (selected.after || '…')) : null,
+            reference(selected),
+            graph.edges.filter(e => e.from === selected.id && e.kind === 'flow').map((edge, i) => {
+              const target = graph.nodes.find(n => n.id === edge.to);
+              if (!target) return null;
+              return h('div', { key: i, className: 'bf-files' },
+                h('button', { className: 'bf-file', onClick: () => { setView('flow'); setSelectedId(target.id); } },
+                  [edge.label, target.name, edge.state].filter(Boolean).join(' → ')), reference(edge));
+            }),
+            h('button', { className: 'bf-btn bf-btn-block', disabled: busy !== '', onClick: () =>
+              runAnalysis(graphProject, (current?.business || graph.business || business) + ' / ' + selected.name,
+                null, { name: selected.name, files: [...new Set([selected.evidence?.file, ...selected.files].filter(Boolean))] }) }, t('expand')),
             h(TablesSection, { node: selected, usage, focusTable, setFocusTable, known: tablesKnown, t }),
             selected.files.length > 0 ? h('div', { className: 'bf-files' },
               h('div', { className: 'bf-section-label' }, t('relatedFiles')),
@@ -2498,6 +2575,16 @@ window.__ModuleLoader__.load({
                         onClick: () => switchView(item.id),
                       }, label);
                     })),
+                  parents.length ? h('button', { className: 'bf-btn bf-btn-sm', disabled: busy !== '', onClick: () => {
+                    const prev = parents[parents.length - 1];
+                    setParents(parents.slice(0, -1)); setGraph(prev.graph); setGraphProject(prev.graphProject);
+                    setCurrentId(prev.currentId); setSelectedId(prev.selectedId); setView(prev.view);
+                    analysisSession.current = prev.session;
+                    lastSelected.current = prev.selectedId;
+                    setCompareId(null); setZoomTouched(false); setError('');
+                    setPrompt(prev.prompt); setRequirement(prev.requirement); setPromptShown(prev.promptShown);
+                  } }, '← ' + t('back')) : null,
+                  graph.truncated ? h('span', { className: 'bf-count' }, t('truncated')) : null,
                   h('span', { className: 'bf-graph-title', title: graph.business || business }, graph.business || business),
                   h('span', { className: 'bf-count' },
                     `${shown.nodes.length} ${t('nodes')} · ${shown.edges.length} ${t('edges')}${current ? ` · ${formatWhen(current.at)}` : ''}`),
