@@ -14,6 +14,11 @@ import { join } from 'node:path'
 
 const WINDOWS_BASE_KEYS = ['SystemRoot', 'windir', 'SystemDrive', 'TEMP', 'TMP', 'PATHEXT', 'ComSpec'] as const
 
+function environmentValue(source: NodeJS.ProcessEnv, key: string) {
+  const found = Object.keys(source).find(name => name.toLowerCase() === key.toLowerCase())
+  return found === undefined ? undefined : source[found]
+}
+
 export function platformBaseEnv(
   platform: NodeJS.Platform = process.platform,
   source: NodeJS.ProcessEnv = process.env,
@@ -21,7 +26,7 @@ export function platformBaseEnv(
   if (platform !== 'win32') return {}
   const env: Record<string, string> = {}
   for (const key of WINDOWS_BASE_KEYS) {
-    const value = source[key]
+    const value = environmentValue(source, key)
     if (typeof value === 'string' && value !== '') env[key] = value
   }
   return env
@@ -32,7 +37,10 @@ export function withPlatformBase(
   env: Record<string, string>,
   platform: NodeJS.Platform = process.platform,
 ): Record<string, string> {
-  return { ...platformBaseEnv(platform), ...env }
+  if (platform !== 'win32') return { ...env }
+  const base = platformBaseEnv(platform)
+  for (const key of Object.keys(base)) if (environmentValue(env, key) !== undefined) delete base[key]
+  return { ...base, ...env }
 }
 
 /** Runner 在 PATH 中查找 Node 时的文件名。 */
@@ -62,11 +70,12 @@ export function launchCommand(
 ): LaunchCommand {
   if (platform !== 'win32' || !/\.(?:cmd|bat)$/i.test(executable)) return { executable, args }
   const line = [executable, ...args].map(cmdQuote).join(' ')
-  const comspec = env.ComSpec || join(env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe')
+  const comspec = environmentValue(env, 'ComSpec')
+    || join(environmentValue(env, 'SystemRoot') || 'C:\\Windows', 'System32', 'cmd.exe')
   return { executable: comspec, args: ['/d', '/s', '/c', '"' + line + '"'], windowsVerbatimArguments: true }
 }
 
 function cmdQuote(value: string): string {
   if (/[%"\r\n\0]/.test(value)) throw new UnsafeWindowsArgumentError(value)
-  return /[\s&|<>^(),;=!]/.test(value) || value === '' ? '"' + value + '"' : value
+  return /[\s&|<>^(),;=!]/.test(value) || value === '' ? '"' + value.replace(/\\+$/, '$&$&') + '"' : value
 }

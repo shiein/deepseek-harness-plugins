@@ -1,6 +1,6 @@
 /**
  * Client apply 的 Remote 访问边界（docs/phase0-verification.md）：动态 $mount 后 Cordis 只允许经
- * ctx.inject(['remote.pagePreview', ...]) 的 scope 访问该命名空间。2026-11-03 实机：直接访问使面板与自动打开失效。
+ * ctx.inject(['remote.pagePreview']) 的 scope 访问该命名空间。2026-11-03 实机：直接访问使面板与自动打开失效。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -60,12 +60,12 @@ test('client apply reaches remote.pagePreview only through the injected scope an
     ...base, remote,
     async inject(names: string[], callback: (scope: unknown) => Promise<void>) {
       calls.push('inject:' + names.join(','))
-      await callback({ ...base, remote: scopedRemote, sessions: { async refresh() { calls.push('refresh') } } })
+      await callback({ ...base, remote: scopedRemote })
     },
   }
   // 测试替身只实现 apply 用到的字段；完整 Cordis Context 与本边界无关。
   await (await loadClient()).apply(ctx)
-  assert.deepEqual(calls, ['mount', 'inject:remote.pagePreview,sessions', 'refresh'])
+  assert.deepEqual(calls, ['mount', 'inject:remote.pagePreview'])
   assert.deepEqual(followed, ['S1'], 'auto-open follows the on-screen session through the scope')
   assert.ok(mountedListener, 'auto-open subscribes to on-screen session changes')
   for (const dispose of disposers) dispose()

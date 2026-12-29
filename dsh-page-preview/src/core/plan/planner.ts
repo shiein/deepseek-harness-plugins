@@ -89,6 +89,8 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
   const candidates: Array<{ adapter: PlanInput['adapters'][number]; strategy: Strategy }> = []
   for (const adapter of input.adapters) {
     if (runtime.adapter !== undefined && runtime.adapter !== adapter.id || strategy !== undefined && !adapter.strategies.includes(strategy)) continue
+    // static 优先级最高。继续核对同策略歧义，跳过不可能被选中的框架探测。
+    if (!adapter.strategies.includes('static') && candidates.some(item => item.strategy === 'static')) continue
     const probe = await adapter.probe(context, target)
     if (!probe.matched) continue
     const chosen = strategy ?? (adapter.strategies.length === 1 ? adapter.strategies[0] : undefined)

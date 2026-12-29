@@ -68,7 +68,9 @@
 
 ## 6. projects[].scenarios[name]
 
-启用 roles 后，场景键长 1–175 个字符，保留前缀 `@role:`。组合名 `@role:viewer:normal` 使用 viewer 身份和 normal 数据，`@role:viewer:` 仅切入角色。数据场景不能自带 identity 或 permissions。没有 roles 的项目沿用原有场景命名与绑定。
+默认场景键长 1–256 个字符。旧配置中的空键或超长键需要重命名，并同步修改项目和目标的 `defaultScenario` 等引用。
+
+启用 roles 后，场景键长 1–175 个字符，保留前缀 `@role:`。组合名 `@role:viewer:normal` 使用 viewer 身份和 normal 数据，`@role:viewer:` 仅切入角色。数据场景不能自带 identity 或 permissions。
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |

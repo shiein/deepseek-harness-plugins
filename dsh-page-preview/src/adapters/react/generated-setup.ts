@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto'
 import { projectPath, projectRelative } from '../../shared/config/paths.ts'
 import { isAbsoluteFile } from '../vite/paths.ts'
+import ts from 'typescript'
 import { parseEntryRegistrations } from './entry-replay.ts'
 import type { EntryReplayResult } from './entry-replay.ts'
 import type { ReactMajor } from './detect.ts'
@@ -41,8 +42,13 @@ export function generateSetupDraft(replay: EntryReplayResult, options: EmitOptio
   lines.push("import { createElement as __e } from 'react'")
   if (draft.layers.some(layer => layer.kind === 'strict'))
     lines.push("import { StrictMode as __StrictMode } from 'react'")
-  if (draft.layers.some(layer => layer.kind === 'router'))
-    lines.push("import { MemoryRouter as __MemoryRouter } from 'react-router-dom'")
+  const router = draft.layers.find(layer => layer.kind === 'router')
+  if (router) {
+    const direct = draft.imports.some(item => item.source === 'react-router'
+      && item.bindings.some(binding => binding.local === router.name))
+    const pkg = direct ? 'react-router' : 'react-router-dom'
+    lines.push("import { MemoryRouter as __MemoryRouter } from '" + pkg + "'")
+  }
   for (const item of draft.imports) {
     const bindings = item.bindings.filter(binding => needed.has(binding.local))
     if (!bindings.length) continue
@@ -69,7 +75,12 @@ export function generateSetupDraft(replay: EntryReplayResult, options: EmitOptio
     for (const name of layer.declarations) {
       if (emittedDeclarations.has(name)) continue
       const declaration = draft.declarations.find(value => value.name === name)
-      if (declaration) { emittedDeclarations.add(name); lines.push(declaration.source) }
+      if (declaration) {
+        emittedDeclarations.add(name)
+        lines.push(ts.transpileModule(declaration.source, {
+          compilerOptions: { target: ts.ScriptTarget.ES2018, module: ts.ModuleKind.ESNext },
+        }).outputText.trim())
+      }
     }
   }
   lines.push('var __pending = [' + JSON.stringify('/') + ']')
@@ -108,8 +119,9 @@ export function generateSetupDraft(replay: EntryReplayResult, options: EmitOptio
  */
 export async function buildGeneratedSetup(
   appRoot: string, entry: string, major: ReactMajor | 'unknown', importPath?: (file: string) => string,
+  config?: Parameters<typeof parseEntryRegistrations>[2],
 ): Promise<GeneratedSetup | { reason: string, replay?: EntryReplayResult }> {
-  const replay = await parseEntryRegistrations(appRoot, entry)
+  const replay = await parseEntryRegistrations(appRoot, entry, config)
   if (replay.invalid) return { reason: 'Entry syntax is invalid', replay }
   if (major === 'unknown') return { reason: 'Installed React major version is unknown', replay }
   if (!replay.draft.leaf) return { reason: 'The entry has no replayable React render tree', replay }
@@ -125,10 +137,11 @@ export async function buildGeneratedSetup(
 export async function verifiedGeneratedSetup(
   appRoot: string, planned: { entry: string, hash: string }, reactVersion: string | undefined,
   importPath?: (file: string) => string,
+  config?: Parameters<typeof parseEntryRegistrations>[2],
 ): Promise<string> {
   const major: ReactMajor | 'unknown' = reactVersion?.startsWith('18.') ? '18'
     : reactVersion?.startsWith('19.') ? '19' : 'unknown'
-  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath)
+  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath, config)
   if ('reason' in built) throw new Error('The generated setup can no longer be built: ' + built.reason)
   if (built.hash !== planned.hash) {
     throw new Error('The application entry changed after the generated setup was approved; open the preview again')

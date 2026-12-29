@@ -4,6 +4,7 @@
 
 **写法约定：**每项只写一行状态加证据链接。详细的完成说明写进提交信息或 `docs/progress-log.md`，不要再在本文件里写长段落。
 
+- 2026-12-29 按需加载解析器、合并面板订阅并修复执行复核和资源回收，见[启动对照与验证范围](evidence/2026-12-29-preview-startup.md)。
 - 2026-12-29 DSH 0.4.0-rc.1 的工具、会话、审批与 Remote 适配见[方案 §4.1](../dsh-page-preview-development-plan.md#41-核对到的宿主机制)与[Host 回归](../tests/unit/dsh-host.test.mjs)，新版桌面 UI 待实测。
 - 2026-12-16 [离线快捷预览](guide.md#改完一个界面直接看)已接入自动触发、模拟权限、临时数据和尺寸对比，见 [Vue 回归](../tests/unit/toolchain-scenario.test.mjs)、[React 回归](../tests/unit/react-vite-runtime.test.ts)和[验证边界](limitations.md)。
 - 2026-12-15 页面目录、权限 Tab、数据场景与路由同步已实现，见[指南](guide.md#离线目录与权限-tab)和[场景回归](../tests/unit/toolchain-scenario.test.mjs)，[原生宿主及其他框架的角色验收仍待补充](limitations.md)。

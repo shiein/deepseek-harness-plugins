@@ -217,3 +217,38 @@ test('recover archives residual and corrupt records so the workspace is never pe
   assert.deepEqual(clean.corrupt, [])
   assert.equal(await readFile(foreign, 'utf8'), 'not ours')
 })
+
+test('reconciliation and recovery leave live preview paths and ports registered', darwin, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-preview-ledger-'))
+  const path = await mkdtemp(join(tmpdir(), 'dsh-preview-vue-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const ledger = createFileLedger(dir)
+  const held = await spawnIdle(t)
+  await ledger.record({ ...owner(dir), resource: { kind: 'process', ...held, command: 'live' } })
+  await ledger.record({ ...owner(dir), resource: { kind: 'port', port: 12345, pid: held.pid } })
+  await ledger.record({ ...owner(dir), resource: { kind: 'path', path } })
+  const report = await ledger.reconcile({ archiveResidual: true })
+  assert.equal(report.residual.filter(item => item.active).length, 3)
+  assert.deepEqual(report.archived, [])
+  assert.equal((await ledger.listByPreview('preview')).length, 3)
+  assert.ok((await lstat(path)).isDirectory())
+})
+
+test('unverified process ownership preserves the associated temporary path', darwin, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-preview-ledger-'))
+  const path = await mkdtemp(join(tmpdir(), 'dsh-preview-vue-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  t.after(() => rm(path, { recursive: true, force: true }))
+  const ledger = createFileLedger(dir)
+  await ledger.record({ ...owner(dir), resource: {
+    kind: 'process', pid: process.pid, startTime: 'unverified start time', command: 'live',
+  } })
+  await ledger.record({ ...owner(dir), resource: { kind: 'path', path } })
+  const report = await ledger.reconcile()
+  assert.equal(report.reclaimed.length, 0)
+  assert.equal(report.residual.length, 2)
+  assert.ok((await lstat(path)).isDirectory())
+  assert.equal((await ledger.reconcile({ archiveResidual: true })).archived.length, 2)
+  assert.ok((await lstat(path)).isDirectory())
+})

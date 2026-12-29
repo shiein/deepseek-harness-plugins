@@ -78,9 +78,6 @@ import type { RunnerReply, RunnerSnapshot, RunnerToHost } from '../shared/ipc.ts
 import type { OpenTiming } from '../shared/preview-timing.ts'
 import { draftFixtures } from '../scenario/fixture-draft.ts'
 import type { UnmatchedForDraft } from '../scenario/fixture-draft.ts'
-import { collectFixtureSources } from '../scenario/fixture-sources.ts'
-import { collectEnvelopeHint } from '../scenario/envelope-hint.ts'
-import { collectCallSiteContext } from '../scenario/call-site-context.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
 import type { UnmatchedRequestEntry } from '../shared/unmatched.ts'
 import { postMountPageText } from './page-text.ts'
@@ -217,7 +214,20 @@ export class SessionRegistry {
 
   /** 面板订阅版本：只随 Runner 会话事实消息前进；快照本身始终来自 inspect 实时投影。 */
   private panelVersion = 0
-  private readonly panelListeners = new Set<() => void>()
+  private readonly panelListeners = new Map<string, Set<() => void>>()
+  private readonly choices = new Map<string, {
+    until: number
+    roles: Map<string, ReturnType<typeof roleChoices>>
+    scenes: Map<string, string[]>
+  }>()
+
+  private wakePanel(owner?: string): void {
+    this.panelVersion++
+    for (const [id, listeners] of this.panelListeners) {
+      if (owner && id && id !== owner) continue
+      for (const listener of listeners) listener()
+    }
+  }
 
   constructor(runner: RunnerClient, resolveCaller: CallerResolver = exec => resolvePreviewCaller(exec.agent?.session), options: SessionRegistryOptions = {}) {
     if (options.openWaitMs !== undefined && (!Number.isSafeInteger(options.openWaitMs) || options.openWaitMs < 0 || options.openWaitMs > OPEN_WAIT_MS)) throw new Error('Invalid preview open wait window')
@@ -231,8 +241,7 @@ export class SessionRegistry {
     this.debugLog = options.debugLog ?? createDebugLog(hostLogFile(options.dataDir), createRedactor())
     this.runner.onMessage(message => {
       if (message.type === 'state' || message.type === 'diagnostic' || message.type === 'stopped') {
-        this.panelVersion++
-        for (const listener of this.panelListeners) listener()
+        this.wakePanel(this.runner.ownerOf?.(message.previewId))
       }
     })
   }
@@ -548,15 +557,15 @@ export class SessionRegistry {
       const [sources, envelopeHint, callSites] = draftContext === undefined
         ? [undefined, undefined, undefined] as const
         : await Promise.all([
-            collectFixtureSources(draftContext.appRoot,
+            (await import('../scenario/fixture-sources.ts')).collectFixtureSources(draftContext.appRoot,
               scanned === undefined ? undefined : { scannedFiles: scanned.files }).catch(() => undefined),
             declaredEnvelope === undefined
-              ? collectEnvelopeHint(draftContext.appRoot, {
+              ? (await import('../scenario/envelope-hint.ts')).collectEnvelopeHint(draftContext.appRoot, {
                   redact: draftContext.redact,
                   ...(scanned === undefined ? {} : { scannedFiles: scanned.files }),
                 }).catch(() => undefined)
               : Promise.resolve(undefined),
-            collectCallSiteContext(draftContext.appRoot,
+            (await import('../scenario/call-site-context.ts')).collectCallSiteContext(draftContext.appRoot,
               unmatchedEntries.map(entry => ({ method: entry.method, path: entry.path })), undefined, {
                 redact: draftContext.redact,
                 ...(scanned === undefined ? {} : { scannedFiles: scanned.files, scanLimited: scanned.limited }),
@@ -889,17 +898,20 @@ export class SessionRegistry {
   }
 
   /** 等待 since 之后的下一次会话事实变化；signal 中止时返回 undefined（§4.3 面板流）。 */
-  panelChanges(since: number, signal: AbortSignal): Promise<number | undefined> {
+  panelChanges(since: number, signal: AbortSignal, owner = ''): Promise<number | undefined> {
     if (this.panelVersion !== since) return Promise.resolve(this.panelVersion)
     return new Promise(resolve => {
       const finish = (value: number | undefined) => {
-        this.panelListeners.delete(wake)
+        listeners.delete(wake)
+        if (!listeners.size) this.panelListeners.delete(owner)
         signal.removeEventListener('abort', abort)
         resolve(value)
       }
       const wake = () => finish(this.panelVersion)
       const abort = () => finish(undefined)
-      this.panelListeners.add(wake)
+      const listeners = this.panelListeners.get(owner) ?? new Set<() => void>()
+      this.panelListeners.set(owner, listeners)
+      listeners.add(wake)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) abort()
     })
@@ -938,15 +950,22 @@ export class SessionRegistry {
       // 面板点击原样回传；Host 仍按 openRequestSchema 严格校验后才进 openAttempt。
       open: { projectId: candidate.projectId, target: JSON.stringify(candidate.selector) },
     }))
-    const roleMap = new Map<string, ReturnType<typeof roleChoices>>()
-    const scenarioMap = new Map<string, string[]>()
-    if (result.previews.length > 0) {
+    // 仅缓存展示名称，执行与切换仍独立重读配置、核对授权。
+    const cached = this.choices.get(caller.workspaceRoot)
+    const fresh = cached && cached.until > Date.now() ? cached : undefined
+    const roleMap = fresh?.roles ?? new Map<string, ReturnType<typeof roleChoices>>()
+    const scenarioMap = fresh?.scenes ?? new Map<string, string[]>()
+    if (!fresh && result.previews.length > 0) {
       const configs = await loadEffectiveConfigs(caller.workspaceRoot, undefined,
         this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir }).catch(() => {
           all.unshift(diagnostic(DiagnosticCode.configInvalid, 'scenario',
             'Cannot read role and scenario choices', 'Check page-preview.config.json and reload the panel'))
           return []
         })
+      if (configs.length) {
+        if (this.choices.size >= 16) this.choices.delete(this.choices.keys().next().value!)
+        this.choices.set(caller.workspaceRoot, { roles: roleMap, scenes: scenarioMap, until: Date.now() + 1000 })
+      }
       for (const entry of configs) {
         roleMap.set(entry.project.id, roleChoices(entry.project))
         const names = Object.keys(entry.project.scenarios ?? {}).slice(0, 32)
@@ -1071,8 +1090,7 @@ export class SessionRegistry {
   reportTriggerFailure(sessionId: string): void {
     this.hostDiagnostics.set(sessionId, [diagnostic(DiagnosticCode.impactIncomplete, 'resolve',
       'Preview trigger failed', 'Use page_preview_open with a page file or route')])
-    this.panelVersion++
-    for (const listener of this.panelListeners) listener()
+    this.wakePanel(sessionId)
   }
 
   /**
@@ -1099,8 +1117,7 @@ export class SessionRegistry {
         this.runner.inputsChanged(action.previewId, sessionId, action.paths)
       } else if (action.kind === 'recommend') {
         // 面板唤醒：R3-6 在快照中呈现 suggestions；status 已可读到同一结果。
-        this.panelVersion++
-        for (const listener of this.panelListeners) listener()
+        this.wakePanel(sessionId)
       } else if (action.kind === 'auto-open') {
         if (!context || context.session.id !== sessionId || !this.followers.has(sessionId)) {
           diagnostics.push(diagnostic(DiagnosticCode.unsupportedCapability, 'plan',
@@ -1119,8 +1136,7 @@ export class SessionRegistry {
           if (!opened.diagnostics.length) diagnostics.push(diagnostic(DiagnosticCode.unsupportedCapability,
             'plan', 'Automatic preview: ' + opened.status, 'Select the page in the preview panel to retry'))
           this.hostDiagnostics.set(sessionId, diagnostics)
-          this.panelVersion++
-          for (const listener of this.panelListeners) listener()
+          this.wakePanel(sessionId)
         }
       }
     }

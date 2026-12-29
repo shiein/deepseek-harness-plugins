@@ -16,9 +16,6 @@
  */
 
 import type { Adapter } from '../../types.ts'
-import { discoverVue, planVue, probeVue } from '../preflight.ts'
-import { impactVue } from '../impact/index.ts'
-import { startVueCli } from './runtime.ts'
 
 /** 已实测的 @vue/cli-service 主版本范围：4.5.19（wds v3，vue26-cli4）与 5.0.9
  * （wds v4，vue26-cli/vue27-cli）全链路通过；未验证版本照常执行并带 unverified_toolchain。 */
@@ -30,9 +27,12 @@ export const vueCliAdapter: Adapter = {
   strategies: ['isolated'],
   // 与旧 ID 分支一致：vue-* 全部接受。
   features: { scenarios: true, targetAssertions: true, isolatedTarget: true },
-  probe: (ctx, target) => probeVue(ctx, 'vue-cli', target),
-  discover: discoverVue,
-  plan: (ctx, target, scenario, options) => planVue(ctx, target, 'vue-cli', scenario, options),
-  start: ctx => startVueCli(ctx),
-  impact: impactVue,
+  probe: async (ctx, target) =>
+    (await import('../preflight.ts')).probeVue(ctx, 'vue-cli', target),
+  discover: async (...args) => (await import('../preflight.ts')).discoverVue(...args),
+  plan: async (ctx, target, scenario, options) =>
+    (await import('../preflight.ts')).planVue(ctx, target, 'vue-cli', scenario, options),
+  start: async ctx =>
+    (await import('./runtime.ts')).startVueCli(ctx),
+  impact: async (...args) => (await import('../impact/index.ts')).impactVue(...args),
 }

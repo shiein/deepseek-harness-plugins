@@ -8,8 +8,8 @@ import type { EffectiveProjectConfig } from '../shared/config/loader.ts'
 import {
   collectExecutionItems, executionFingerprint, requiresExecutionApproval, runsProjectBuildConfig,
 } from '../shared/config/fingerprint.ts'
-import { loadWorkspaceProjects } from '../shared/config/projects.ts'
-import { ProjectReadError } from '../shared/profile.ts'
+import { selectConfig } from '../shared/config/projects.ts'
+import { ProjectReadError, inspectApp } from '../shared/profile.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import { fingerprintJson } from '../shared/fingerprint.ts'
 import { DiagnosticCode } from '../shared/errors.ts'
@@ -75,10 +75,10 @@ export class RunnerController {
           await this.reconcile()
           if (this.recovery.length) return reply({ status: 'error', residual: [...this.recovery] }, [diag(DiagnosticCode.cleanupFailed, 'ledger', 'Previous resources require explicit ownership verification')])
         }
-        const projects = await loadWorkspaceProjects(this.workspaceRoot, message.configFile, { dataDir: this.dataDir })
-        const selected = projects.find(value => value.config.project.id === message.plan.projectId)
+        const selected = await selectConfig(
+          this.workspaceRoot, message.configFile, this.dataDir, message.plan.projectId)
         if (!selected) throw problem(DiagnosticCode.configInvalid, 'config', 'Configured project was not found')
-        const { config, profile } = selected
+        const { config } = selected
         startProject = config.project
         const runtime = config.project.runtime
         await this.verifyApproval(config, message.plan, message.approval)
@@ -98,6 +98,7 @@ export class RunnerController {
             'Requested initialization, isolated rendering or target assertion is not implemented on this command path')
         }
         const appRoot = await resolveProjectPath(this.workspaceRoot, config.project.root)
+        const profile = 'profile' in selected ? selected.profile : await inspectApp(this.workspaceRoot, appRoot)
         const result = await this.workspace.open(message.previewId, message.plan, adapter, {
           workspaceRoot: this.workspaceRoot, appRoot, ownerSessionId: message.ownerSessionId, config, profile, ledger: this.ledger,
           buildCacheRoot: join(this.dataDir, 'build-cache',
@@ -165,6 +166,10 @@ export class RunnerController {
         error }, createRedactor({ secrets: [...secrets] }))
       return reply({ status: diagnostic.code === DiagnosticCode.unsupportedCapability ? 'unsupported' : 'error' }, [diagnostic])
     }
+  }
+  logFatal(error: unknown): void {
+    this.debugLog.write({ level: 'error', scope: 'runner', event: 'runner.fatal', error },
+      createRedactor({ secrets: this.workspace.redactionSecrets() }))
   }
   async shutdown(): Promise<RunnerReply> {
     const sessions = await this.workspace.shutdown()

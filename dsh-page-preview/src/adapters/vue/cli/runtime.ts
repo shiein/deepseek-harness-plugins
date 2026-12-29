@@ -34,7 +34,7 @@ export function startVueCli(ctx: StartContext): Promise<RunningHandle> {
     verifyBindings: (c, plan) => planVue(c,
       { projectId: plan.projectId, targetId: plan.targetId, selector: plan.selector, scope: plan.scope },
       'vue-cli', plan.scenario, {
-        requirements: plan.requirements,
+        verifyBindings: true, requirements: plan.requirements,
         ...(plan.viewport ? { viewport: plan.viewport } : {}),
         ...(plan.route ? { route: plan.route } : {}),
       }).then(outcome => outcome.kind === 'plan' ? outcome.plan : undefined),

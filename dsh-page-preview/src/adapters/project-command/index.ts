@@ -7,8 +7,6 @@
  */
 
 import type { Adapter } from '../types.ts'
-import { planProjectCommand, projectCommandCapabilities } from './preflight.ts'
-import { startProjectCommand } from './runtime.ts'
 
 export const projectCommandAdapter: Adapter = {
   id: 'project-command',
@@ -17,11 +15,12 @@ export const projectCommandAdapter: Adapter = {
   // 与旧 ID 分支一致：project 策略不接受场景、断言或 isolated-target。
   features: { scenarios: false, targetAssertions: false, isolatedTarget: false },
   async probe(ctx) {
+    const { projectCommandCapabilities } = await import('./preflight.ts')
     return { matched: Boolean(ctx.config.project.runtime.command), capabilities: projectCommandCapabilities(), evidence: ['Explicit command metadata only; no script/configuration was executed'], limits: ['Project data access and compilation are uncontrolled; an exact user-approved fingerprint is required'] }
   },
   async discover(ctx) {
     return { candidates: (ctx.config.project.targets ?? []).map(target => ({ projectId: ctx.config.project.id, selector: { kind: 'registered', id: target.id }, relation: ['Explicit project service target mapping'], evidence: 'strong' })), manualOnly: true, unresolved: ['No route-to-source or compilation/HMR graph is inferred from command names'] }
   },
-  plan: planProjectCommand,
-  start: startProjectCommand,
+  plan: async (...args) => (await import('./preflight.ts')).planProjectCommand(...args),
+  start: async (...args) => (await import('./runtime.ts')).startProjectCommand(...args),
 }

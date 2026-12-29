@@ -59,12 +59,12 @@ export async function impactStatic(ctx: AdapterContext, changes: readonly FileCh
   }
   const directories = [root]
   let entries = 0
-  while (directories.length) {
+  scan: while (directories.length) {
     const directory = directories.shift()!
     const names: string[] = []
     try {
       for await (const entry of await opendir(directory)) {
-        if (++entries > SCAN_BUDGET) { gaps.push('Static impact scan reached its 5000-entry budget'); break }
+        if (++entries > SCAN_BUDGET) { gaps.push('Static impact scan reached its 5000-entry budget'); break scan }
         if (entry.name.startsWith('.') || SKIP_DIRS.has(entry.name)) continue
         const file = join(directory, entry.name)
         if (entry.isDirectory()) directories.push(file)

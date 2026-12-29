@@ -13,9 +13,10 @@ export async function findStaticFile(root: string, pathname: string): Promise<st
   let parts: string[]
   try { parts = decodeURIComponent(pathname).split('/') } catch { return undefined }
   if (parts.some(part => part.startsWith('.') || part.includes('\\') || part.includes('\0'))) return undefined
-  const candidate = resolve(root, '.' + parts.join('/'))
-  if (!isWithinRoot(root, candidate)) return undefined
   try {
+    root = await realpath(root)
+    const candidate = resolve(root, '.' + parts.join('/'))
+    if (!isWithinRoot(root, candidate)) return undefined
     const canonical = await realpath(candidate)
     if (!isWithinRoot(root, canonical) || relative(root, canonical).split(sep).some(part => part.startsWith('.'))) return undefined
     const info = await stat(canonical)

@@ -8,7 +8,7 @@ import semver from 'semver'
 import {
   installedPackageVersion, projectDependencyNames, readProjectManifest, readProjectText,
 } from '../../shared/profile.ts'
-import { isWithinRoot, resolveProjectPath } from '../../shared/config/paths.ts'
+import { isWithinRoot, projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { parseHtmlSource } from '../../shared/html.ts'
 import { readReactBuildConfig } from './readonly-config.ts'
 import { findUiKitProfile, isolationExcludedPackages, uiKitProfiles } from './ui-kits/registry.ts'
@@ -33,6 +33,7 @@ export interface ReactAppInfo {
   unresolved: string[]
 }
 export interface ReactDetectionOptions {
+  config?: Awaited<ReturnType<typeof readReactBuildConfig>>
   workspaceRoot?: string
   entry?: string
 }
@@ -68,7 +69,7 @@ export async function detectReactApp(
     result.unresolved.push('react and react-dom majors differ; the mounted runtime would be mixed')
   if (result.isolationExcluded.length)
     result.unresolved.push('Framework requires project strategy; isolation is excluded')
-  const config = await readReactBuildConfig(root)
+  const config = options.config ?? await readReactBuildConfig(root)
   result.unresolved.push(...config.unresolved)
   const hostCandidates = dependencies.has('vite') || config.files.length > 0 ? ['vite' as const] : []
   if (hostCandidates.length === 1) {
@@ -103,7 +104,7 @@ export async function detectReactApp(
       const html = parseHtmlSource(source)
       if (html.inlineScripts.some(script => script.module))
         entryProblem('Inline HTML module scripts require an explicit runtime.entry')
-      const rel = relative(config.root ?? root, canonical).split('/').map(encodeURIComponent).join('/')
+      const rel = projectRelative(config.root ?? root, canonical).split('/').map(encodeURIComponent).join('/')
       const base = new URL(rel, 'http://preview.invalid/')
       let documentBase: URL
       try {

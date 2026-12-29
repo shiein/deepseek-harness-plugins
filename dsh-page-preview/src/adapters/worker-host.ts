@@ -246,7 +246,9 @@ export async function startWorkerHost<Out extends { type: string }>(
     throw problem(DiagnosticCode.configChangedNeedsApproval, 'The Runner execution verifier is not connected')
   }
   const verifyExecution = ctx.verifyExecution.bind(ctx)
-  await Promise.all([verifyPlan(), verifyExecution()])
+  check()
+  // Node 在 boot 消息之前就会应用 runtime.env。必须先完成批准和计划复核，再分配资源。
+  await beforeDeadline(Promise.all([verifyExecution(), verifyPlan()]))
   check()
   let directory: string | undefined
   let pathEntry: string | undefined

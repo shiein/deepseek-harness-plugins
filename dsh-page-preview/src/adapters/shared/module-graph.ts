@@ -14,6 +14,8 @@
  *
  * 预算：文件数与时间均有限额；超限 → gaps 写明，结果仍可用但标注不完整。
  */
+import { createHash } from 'node:crypto'
+import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, sep } from 'node:path'
 import { parseScriptSource } from '../../shared/javascript.ts'
 import { scanProjectFiles } from '../../shared/project-files.ts'
@@ -178,8 +180,25 @@ function moduleSpecifiers(hooks: ModuleGraphHooks, rel: string, source: string)
   return { relative, bare, gaps }
 }
 
+// 只缓存内容相同的依赖摘要。每轮按当前文件集合与别名重建边，新增和删除模块立即生效。
+const summaries = new WeakMap<ModuleGraphHooks, Map<string, ReturnType<typeof moduleSpecifiers>>>()
+
+function summarize(hooks: ModuleGraphHooks, rel: string, source: string) {
+  if (source.length > 65536) return moduleSpecifiers(hooks, rel, source)
+  const cache = summaries.get(hooks) ?? new Map<string, ReturnType<typeof moduleSpecifiers>>()
+  summaries.set(hooks, cache)
+  const key = createHash('sha256').update(source).digest('hex') + rel
+  const hit = cache.get(key)
+  if (hit) return hit
+  const value = moduleSpecifiers(hooks, rel, source)
+  if (cache.size >= 5000) cache.delete(cache.keys().next().value!)
+  cache.set(key, value)
+  return value
+}
+
 export async function buildModuleGraph(appRoot: string, hooks: ModuleGraphHooks,
   options: ModuleGraphOptions = {}): Promise<ModuleGraph> {
+  appRoot = await realpath(appRoot)
   const scan = await scanProjectFiles(appRoot, options.maxFiles ?? 5000)
   const files = new Set(scan.files.map(file => toRel(appRoot, file)))
   const config = await hooks.readConfig(appRoot)
@@ -188,23 +207,22 @@ export async function buildModuleGraph(appRoot: string, hooks: ModuleGraphHooks,
   const bareSpecifiers = new Map<string, string[]>()
   const broken = new Map<string, string[]>()
   const deadline = Date.now() + (options.timeBudgetMs ?? 4000)
-  const seen = new Set<string>()
-  const queue = [...files]
+  const queue = [...files].filter(rel => hooks.scriptExt.test(rel) || STYLE_EXT.test(rel))
   let partial = scan.limited
-  while (queue.length) {
-    const rel = queue.shift()!
-    if (seen.has(rel) || !files.has(rel)) continue
-    seen.add(rel)
+  let batch: (string | undefined)[] = []
+  for (const [index, rel] of queue.entries()) {
     if (Date.now() > deadline) {
       partial = true
       gaps.push('Module graph exceeded its time budget; dependency coverage is incomplete')
       break
     }
-    // 只有源码/样式文件才读取并解析说明符；其余文件（资源、JSON）只作为解析目标存在。
-    if (!hooks.scriptExt.test(rel) && !STYLE_EXT.test(rel)) continue
-    const source = await readProjectText(join(appRoot, rel), appRoot)
+    if (index % 16 === 0) {
+      batch = await Promise.all(queue.slice(index, index + 16).map(file =>
+        readProjectText(join(appRoot, file), appRoot)))
+    }
+    const source = batch[index % 16]
     if (source === undefined) continue
-    const specifiers = moduleSpecifiers(hooks, rel, source)
+    const specifiers = summarize(hooks, rel, source)
     gaps.push(...specifiers.gaps)
     const dependencies: string[] = []
     const bare: string[] = []

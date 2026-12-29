@@ -11,13 +11,31 @@ export interface ScriptSource {
   unresolved: string[]
 }
 
+// TypeScript 5.9 在 AST 上保存语法诊断，但未在公开 SourceFile 接口声明。缺失时不能假定有效。
+export function invalidSyntax(tree: ts.SourceFile): boolean {
+  const diagnostics = (tree as ts.SourceFile & { parseDiagnostics?: readonly ts.Diagnostic[] }).parseDiagnostics
+  if (!diagnostics) throw new Error('Missing TypeScript parse diagnostics')
+  return diagnostics.some(value => value.category === ts.DiagnosticCategory.Error)
+}
+
+const typeModifiers = new Set<ts.SyntaxKind>([
+  ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword,
+  ts.SyntaxKind.ReadonlyKeyword, ts.SyntaxKind.DeclareKeyword, ts.SyntaxKind.AbstractKeyword,
+  ts.SyntaxKind.OverrideKeyword,
+])
+
 /** requireLiterals：额外把 require('字面量') 收为 module 引用；默认关，避免误报 UMD 探测性 require。 */
 export function parseScriptSource(file: string, source: string,
   options?: { requireLiterals?: boolean }): ScriptSource {
-  const kind = /\.tsx$/i.test(file) ? ts.ScriptKind.TSX : /\.[cm]?ts$/i.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JSX
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind)
-  const syntax = ts.transpileModule(source, { fileName: file, reportDiagnostics: true, compilerOptions: { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.Preserve, allowJs: true } })
-  const result: ScriptSource = { references: [], exports: [], jsx: false, typescript: false, invalid: syntax.diagnostics?.some(value => value.category === ts.DiagnosticCategory.Error) ?? false, unresolved: [] }
+  let kind = ts.ScriptKind.JSX
+  if (/\.tsx$/i.test(file)) kind = ts.ScriptKind.TSX
+  else if (/\.[cm]?ts$/i.test(file)) kind = ts.ScriptKind.TS
+  const tree = ts.createSourceFile(file, source, {
+    languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+  }, false, kind)
+  const result: ScriptSource = {
+    references: [], exports: [], jsx: false, typescript: false, invalid: invalidSyntax(tree), unresolved: [],
+  }
   const reference = (node: ts.Node | undefined, type: ScriptReference['kind']) => {
     if (node && ts.isStringLiteralLike(node)) result.references.push({ value: node.text, kind: type })
     else result.unresolved.push('Computed ' + type + ' reference')
@@ -41,8 +59,9 @@ export function parseScriptSource(file: string, source: string,
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression) && node.expression.text === 'URL' && node.arguments?.[1] && ts.isPropertyAccessExpression(node.arguments[1]) && node.arguments[1].name.text === 'url') reference(node.arguments[0], 'asset')
     if (ts.isExportAssignment(node) && !node.isExportEquals) result.exports.push('default')
     if (ts.isExportDeclaration(node) && node.exportClause && ts.isNamedExports(node.exportClause)) for (const value of node.exportClause.elements) result.exports.push(value.name.text)
-    if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(value => value.kind === ts.SyntaxKind.ExportKeyword)) {
-      if (ts.getModifiers(node)?.some(value => value.kind === ts.SyntaxKind.DefaultKeyword)) result.exports.push('default')
+    const modifiers = ts.canHaveModifiers(node) ? ts.getModifiers(node) : undefined
+    if (modifiers?.some(value => value.kind === ts.SyntaxKind.ExportKeyword)) {
+      if (modifiers?.some(value => value.kind === ts.SyntaxKind.DefaultKeyword)) result.exports.push('default')
       else if (ts.isVariableStatement(node)) {
         for (const declaration of node.declarationList.declarations) if (ts.isIdentifier(declaration.name)) result.exports.push(declaration.name.text)
       }
@@ -50,7 +69,7 @@ export function parseScriptSource(file: string, source: string,
     }
     if (ts.isJsxElement(node) || ts.isJsxSelfClosingElement(node) || ts.isJsxFragment(node)) result.jsx = true
     if (ts.isInterfaceDeclaration(node) || ts.isTypeAliasDeclaration(node) || ts.isEnumDeclaration(node) || ts.isAsExpression(node) || ts.isTypeAssertionExpression(node) || ts.isNonNullExpression(node) || ts.isModuleDeclaration(node) || ts.isImportEqualsDeclaration(node) || ts.isTypeNode(node) && node.kind !== ts.SyntaxKind.ExpressionWithTypeArguments) result.typescript = true
-    if (ts.canHaveModifiers(node) && ts.getModifiers(node)?.some(value => [ts.SyntaxKind.PublicKeyword, ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.ReadonlyKeyword, ts.SyntaxKind.DeclareKeyword, ts.SyntaxKind.AbstractKeyword, ts.SyntaxKind.OverrideKeyword].includes(value.kind))) result.typescript = true
+    if (modifiers?.some(value => typeModifiers.has(value.kind))) result.typescript = true
   }
   const stack: ts.Node[] = [tree]
   while (stack.length) {

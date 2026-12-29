@@ -38,7 +38,9 @@ export async function findListeningPids(port: number): Promise<number[]> {
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) throw new RangeError('Invalid TCP port')
   if (process.platform === 'linux') {
     const inodes = new Set((await procTcpListeners()).filter(value => value.port === port).map(value => value.inode))
-    return [...(await procSocketOwners())].filter(([inode]) => inodes.has(inode)).flatMap(([, pids]) => [...pids])
+    if (!inodes.size) return []
+    const owners = await procSocketOwners('/proc', undefined, inodes)
+    return [...new Set([...owners.values()].flatMap(pids => [...pids]))]
   }
   if (process.platform === 'win32') {
     return [...new Set((await winTcpListeners()).filter(value => value.port === port).map(value => value.pid))]
@@ -62,8 +64,10 @@ export async function findOwnedListeningPorts(rootPid: number): Promise<number[]
   validatePid(rootPid)
   if (process.platform === 'linux') {
     const listeners = (await procTcpListeners()).filter(value => value.loopback)
-    const owners = await procSocketOwners()
+    if (!listeners.length) return []
     const parents = await processParents()
+    const pids = [...parents.keys()].filter(pid => descendant(pid, rootPid, parents))
+    const owners = await procSocketOwners('/proc', pids, new Set(listeners.map(item => item.inode)))
     const ports = new Set<number>()
     for (const listener of listeners) {
       for (const pid of owners.get(listener.inode) ?? []) {
@@ -73,9 +77,11 @@ export async function findOwnedListeningPorts(rootPid: number): Promise<number[]
     return [...ports].sort((a, b) => a - b)
   }
   if (process.platform === 'win32') {
+    const listeners = (await winTcpListeners()).filter(item => isLoopbackAddress(item.address))
+    if (!listeners.length) return []
     const parents = await processParents()
     const ports = new Set<number>()
-    for (const listener of await winTcpListeners()) {
+    for (const listener of listeners) {
       if (isLoopbackAddress(listener.address) && descendant(listener.pid, rootPid, parents)) ports.add(listener.port)
     }
     return [...ports].sort((a, b) => a - b)
@@ -158,5 +164,19 @@ async function queryListeners(args: string[]): Promise<string> {
     if (typeof error === 'object' && error !== null && 'code' in error && error.code === 1 &&
         'stdout' in error && error.stdout === '' && 'stderr' in error && error.stderr === '') return ''
     throw error
+  }
+}
+
+/** Windows 一轮就绪探测只查询一次 netstat 与 CIM，跨轮不得复用。 */
+export async function windowsListenerSnapshot(rootPid: number, startTime: string) {
+  const [listeners, table] = await Promise.all([winTcpListeners(), winProcessTable()])
+  const parents = windowsParents(table)
+  const owned = (pid: number) => descendant(pid, rootPid, parents)
+  const ports = listeners.filter(row => isLoopbackAddress(row.address) && owned(row.pid)).map(row => row.port)
+  return {
+    verified: table.get(rootPid)?.startTime === startTime,
+    ports: [...new Set(ports)],
+    listeners: (port: number) => listeners.filter(row => row.port === port).map(row => row.pid),
+    owned,
   }
 }

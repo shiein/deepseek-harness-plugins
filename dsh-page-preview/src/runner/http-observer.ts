@@ -14,12 +14,15 @@ export function observeHttpService(url: string, parent: AbortSignal, onFailure: 
   const stopped = new AbortController()
   const signal = AbortSignal.any([parent, stopped.signal])
   const task = (async () => {
+    let failures = 0
     while (!signal.aborted) {
       try {
         await delay(1000, undefined, { signal, ref: false })
         await probeHttpService(url, signal, 2000)
+        failures = 0
       } catch {
         if (signal.aborted) return
+        if (++failures < 2) continue
         onFailure()
         return
       }

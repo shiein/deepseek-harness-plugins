@@ -479,11 +479,11 @@ test('a scenario update is rejected honestly when the installed Vite lacks modul
   const f = await createVueViteFixture(modules)
   let running: RunningHandle | undefined
   t.after(async () => { if (running) await running.stop(); await f.cleanup() })
-  // 项目插件在 configureServer 摘掉 invalidateAll：worker 如实回绝更新、不换绑（R5-0c）。
+  // 项目插件在 configureServer 摘掉 invalidateModule：worker 如实回绝更新、不换绑（R5-0c）。
   const config = await readFile(join(f.appRoot, 'vite.config.mjs'), 'utf8')
   await f.put('vite.config.mjs', config.replace('plugins: [',
     `plugins: [{ name: 'dsh-strip-invalidate', `
-      + `configureServer(server) { server.moduleGraph.invalidateAll = undefined } },`))
+      + `configureServer(server) { server.moduleGraph.invalidateModule = undefined } },`))
   const planned = await vueViteAdapter.plan(f.input, { projectId: f.input.plan.projectId,
     targetId: f.input.plan.targetId, scope: 'component', selector: f.input.plan.selector })
   assert.equal(planned.kind, 'plan')
@@ -940,3 +940,26 @@ self.addEventListener('fetch', event => {
       'iframe Service Worker registration/interception failed: ' + chrome.events().join(' ; ').slice(0, 1200))
   } finally { await chrome.close() }
 })
+
+test('initial execution rejection prevents applying the project environment to a worker',
+  { skip: integrationSkip, timeout: 30000 }, async t => {
+    if (!modules) throw new Error('Explicit DSH_PREVIEW_TEST_MODULES is required')
+    const f = await createVueViteFixture(modules)
+    t.after(f.cleanup)
+    f.input.config.project.runtime.env = { NODE_OPTIONS: '--no-warnings' }
+    const outcome = await vueViteAdapter.plan(f.input, {
+      projectId: 'vue-app', targetId: 'actual', scope: 'component', selector: { kind: 'file', path: 'src/Target.vue' },
+    })
+    assert.ok(outcome.kind === 'plan')
+    f.input.plan = outcome.plan
+    f.input.verifyExecution = async () => { throw new Error('EXECUTION_REJECTED') }
+    const record = f.ledger.record.bind(f.ledger)
+    let spawned = false
+    f.ledger.record = entry => {
+      if (entry.resource.kind === 'process') spawned = true
+      return record(entry)
+    }
+    await assert.rejects(vueViteAdapter.start(f.input), /EXECUTION_REJECTED/)
+    assert.equal(spawned, false)
+    assert.deepEqual(await f.ledger.listByPreview(f.input.previewId), [])
+  })

@@ -61,6 +61,19 @@ function referencesPackage(source: string, name: string): boolean {
   return source.includes(`'${name}'`) || source.includes(`"${name}"`) || source.includes(`\`${name}\``)
 }
 
+export async function hasMsw(root: string): Promise<boolean> {
+  const pkg = await readProjectManifest(join(root, 'package.json'), root)
+  if (DEPENDENCY_FIELDS.some(field => {
+    const deps = pkg?.[field]
+    return deps && typeof deps === 'object' && Object.hasOwn(deps, 'msw')
+  })) return true
+  try { return (await stat(join(root, 'public/mockServiceWorker.js'))).isFile() }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return false
+    throw error
+  }
+}
+
 export async function detectProjectMocks(appRoot: string): Promise<ProjectMockSource[]> {
   const found = new Map<ProjectMockSource['kind'], { categories: Set<EvidenceCategory>, evidence: Set<string> }>()
   const add = (kind: ProjectMockSource['kind'], category: EvidenceCategory, evidence: string) => {
@@ -85,7 +98,7 @@ export async function detectProjectMocks(appRoot: string): Promise<ProjectMockSo
     if (await isDirectory(join(appRoot, dir))) add('mock-directory', 'file', dir + '/')
   for (const path of paths.sort()) {
     if (MOCK_FILE_NAME.test(path)) add('mock-directory', 'file', path)
-    if (!BUILD_CONFIG_NAME.test(path.split('/').pop()!)) continue
+    if (!BUILD_CONFIG_NAME.test(path)) continue
     const source = await readProjectText(join(appRoot, path), appRoot)
     if (source === undefined) continue
     for (const [name, kind] of Object.entries(MOCK_PACKAGES).sort())

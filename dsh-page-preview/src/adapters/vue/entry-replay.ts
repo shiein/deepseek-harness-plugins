@@ -126,7 +126,8 @@ export function resolveModuleSpecifier(config: ReadonlyBuildConfig, dependencies
 }
 
 /** entryFile 相对应用根；绝对路径也必须通过同一真实范围检查。 */
-export async function parseEntryRegistrations(appRoot: string, entryFile: string): Promise<EntryReplayResult> {
+export async function parseEntryRegistrations(appRoot: string, entryFile: string,
+  provided?: Awaited<ReturnType<typeof readVueBuildConfig>>): Promise<EntryReplayResult> {
   const root = await realpath(appRoot)
   const file = await resolveProjectPath(root, relative(root, resolve(root, entryFile)) || '.')
   const source = await readProjectText(file, root)
@@ -137,7 +138,7 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     result.invalid = true; result.diagnostics.push('Entry syntax is invalid; no replay draft can be generated'); return result
   }
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, /\.tsx$/i.test(file) ? ts.ScriptKind.TSX : /\.[cm]?ts$/i.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JSX)
-  const config = await readVueBuildConfig(root)
+  const config = provided ?? await readVueBuildConfig(root)
   result.diagnostics.push(...config.unresolved)
   const dependencies = new Set(projectDependencyNames(await readProjectManifest(join(root, 'package.json'), root), join(root, 'package.json')))
   result.draft.routerAvailable = dependencies.has('vue-router')
@@ -748,17 +749,20 @@ export function generateSetupDraft(result: EntryReplayResult, vue: VueMajor, opt
     lines.push('    const ' + module + ' = await import(' + quote(importPath(item)) + ')')
     for (const binding of selected) lines.push('    const ' + binding.local + ' = ' + (binding.imported === '*' ? module : module + '[' + quote(binding.imported) + ']'))
   }
-  const events: Array<{ position: number; source: string }> = result.draft.declarations.map(value => ({ position: value.position, source: js(value.source) }))
+  const events = result.draft.declarations.map(({ position, source }) => ({ position, source }))
   for (const operation of operations) {
     const target = operation.receiver === 'root' ? rootOptions : operation.receiver === 'global' ? framework + (family === '2' ? '.prototype' : '.config.globalProperties') : framework
     const key = '[' + quote(operation.key) + ']'
     const expression = guarded && operation.receiver === 'root' && operation.key === 'router'
       ? '__previewRouter(' + operation.expression + ')' : operation.expression
     const statement = operation.receiver === 'framework' ? '(' + expression + ')' : ' = ' + expression
-    events.push({ position: operation.position, source: js(target + key + statement) })
+    events.push({ position: operation.position, source: target + key + statement })
   }
   events.sort((a, b) => a.position - b.position)
-  for (const event of events) for (const line of event.source.split('\n')) lines.push('    ' + line)
+  if (events.length) {
+    const code = js(events.map(event => event.source).join(';\n'))
+    for (const line of code.split('\n')) lines.push('    ' + line)
+  }
   if (transplant) {
     // 初始化链放进独立异步作用域（R5-1d）：链上函数按入口顺序命名声明，顶层调用语句原样
     // 保留（链内调用已注入 await）；createApp 占位换成预览 app。没有可搬运调用语句时直接跑初始化器。

@@ -9,7 +9,8 @@ import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join, resolve } from 'node:path'
 import { DiagnosticCode } from '../errors.ts'
 import type { Diagnostic } from '../contracts.ts'
-import { isWithinRoot, resolveProjectPath } from './paths.ts'
+import { mapBatches } from '../batches.ts'
+import { isWithinRoot, projectResolver, resolveProjectPath } from './paths.ts'
 import { validateConfig } from './schema.ts'
 import type { ConfigIssue, PreviewConfigFile, ProjectConfig } from './schema.ts'
 
@@ -122,7 +123,14 @@ async function checkPaths(project: ProjectConfig, index: number, workspace: stri
     if (scenario.handlers !== undefined) paths.push({ field: field + '/handlers', path: scenario.handlers })
     for (const [index, fixture] of (scenario.http ?? []).entries()) if (fixture.response.bodyFile !== undefined) paths.push({ field: field + '/http/' + index + '/response/bodyFile', path: fixture.response.bodyFile })
   }
-  const checked = await Promise.allSettled(paths.map(item => resolveProjectPath(appRoot, item.path, runtime.dependencyRoots)))
+  if (!paths.length) return
+  const resolver = await projectResolver(appRoot, runtime.dependencyRoots).catch(error => {
+    throw new ConfigLoadError(file, [{ path: base + '/runtime/dependencyRoots', message: 'Invalid dependency' }], error)
+  })
+  const checked = await mapBatches(paths, async item => {
+    try { return { status: 'fulfilled' as const, value: await resolver(item.path) } }
+    catch (reason) { return { status: 'rejected' as const, reason } }
+  })
   const issues: ConfigIssue[] = []
   const causes: unknown[] = []
   for (const [index, result] of checked.entries()) if (result.status === 'rejected') {

@@ -25,7 +25,12 @@ const check = (name, ok, detail) => {
 }
 
 // 1. 构建产物
-const built = ['lib/index.js', 'lib/client.js', 'lib/typert.host.js', 'lib/typert.remote-client.js', 'browser/bootstrap.js']
+const runtime = [
+  'vue/lifecycle.js', 'vue/mount-vue2.js', 'vue/mount-vue3.js', 'vue/preview-entry.template.js',
+  'react/lifecycle.js', 'react/mount.js', 'react/preview-entry.template.js',
+].map(path => 'browser/' + path)
+const built = [...runtime,
+  'lib/index.js', 'lib/client.js', 'lib/typert.host.js', 'lib/typert.remote-client.js', 'browser/bootstrap.js']
 const missing = built.filter(file => !existsSync(join(root, file)))
 check('build artifacts', missing.length === 0,
   missing.length === 0 ? 'lib/ + browser/ 齐备' : '缺 ' + missing.join(', ') + '（先跑 npm run build）')
@@ -47,7 +52,7 @@ const paths = packed.map(file => file.path)
 const totalSize = packed.reduce((sum, file) => sum + file.size, 0)
 
 // 3a. 必须包含
-const mustInclude = [
+const mustInclude = [...runtime,
   'lib/index.js', 'lib/client.js', 'lib/typert.host.js', 'lib/typert.remote-client.js',
   'browser/bootstrap.js', 'cordis.patch.yml', 'package.json', 'README.md',
 ]

@@ -193,6 +193,7 @@ flowchart TD
 | 工具与审批 | SDK 源码与测试。用 `tools.setRoot(new NativeToolRegistry())` 安装测试用原生注册表，`tools.execute` 自建执行管线。插件仍向宿主注册六个工具。审批服务、取消、拒绝及 `/page-review` 活动轮次见 `tests/unit/execution-approval.test.mjs` 与 `page-review.test.mjs`。 |
 | 会话 | 类型与实测。`dsh-session` 提供接口，`dsh-session-store` 提供实现。开发探针使用内存日志和 `prepare → enter → announce`，测试使用官方 `createLiveSession`。产品继续按 `sessions.get` 与 `session.header.cwd` 确认身份和工作区。 |
 | 面板 | 对照新版 Browser 源码，将槽位注册的清理函数交给 `scope.effect`。构建产物在模拟客户端服务下核对了五个 Remote 描述符、挂载和卸载。新版桌面 UI 未实测。 |
+| Client 启动 | 对照 `0.4.0-rc.1` 类型和 `tests/unit/client-apply.test.ts`。挂载 Remote 后注入 `remote.pagePreview`，按 `sidebarRight.mounted` 的会话 ID 跟随。自动展示和面板共享订阅，启动无需等待 `sessions.refresh()`。开发探针调用 `openSession` 的历史要求仍限于该探针。 |
 | Windows | Node 24.22.3 下通过插件入口调用静态预览，HTTP 返回样本内容并可停止。实测端口归属使用系统 `netstat.exe -ano` 的数字端点和 PID，静态服务另核对 nonce。 |
 
 2026-11-09 依赖升至 `0.2.2-rc.1`（`cordis ~4.1.0`），与桌面版一致。`src/` 无需改动，类型检查通过；变化在宿主组合：`ToolRuntime.execute` 改为批处理入口，工具执行器（`dsh-tool-executor-native`）和 `ApprovalService` 依赖的 `sessionProjections` 成为独立服务，桌面版自带，测试组合经 `tests/support/execute-tool.ts` 接入官方实现。全量测试通过，桌面版实机待验证。
@@ -760,6 +761,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ## 8. 项目配置协议
 
+`projects[].scenarios` 的键长为 1–256 个字符，与面板 Remote 的场景名长度一致。旧配置如有空键或超长键，需要重命名并同步更新引用。启用角色时适用下文更严格的限制。
+
 可选 `projects[].roles` 为 1–32 个命名角色，每项必填 `identity` 对象与 `permissions` 字符串数组，要求显式 runtime.setup。角色名限 1–64 字符，无空白和冒号。启用后，场景键限 1–175 字符且不得以 `@role:` 开头。项目及目标的 defaultScenario 可引用合法角色组合。见 [配置参考](docs/config-reference.md)。
 
 首次生成的配置默认存储在插件数据目录，按工作区与应用区分。可显式导出 `page-preview.config.json` 供团队复用。首版使用 JSON 与版本化 schema；执行型 setup 可以使用目标环境支持的 JS/TS 或适配器入口，但**使用插件不要求安装 TypeScript**。
@@ -1173,6 +1176,12 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| 静态页面无脚本或同优先级出现两个静态适配器 | 无脚本时 Host 不加载 TypeScript，跳过优先级较低的框架探测。同策略歧义仍需显式配置 |
+| 场景名为空、256 或 257 个字符 | 未启用角色时仅 256 个字符的样例合法，非法场景在配置阶段拒绝 |
+| 执行复核拒绝带环境变量的隔离预览，或 worker 启动后撤销批准 | 前者不启动进程，后者在加载项目配置前停止并释放资源 |
+| 对账时预览进程仍活跃或归属不明 | 两者均保留关联端口记录和临时目录。显式恢复只可归档归属不明的记录 |
+| Vite 的嵌套或异步插件含 `vite:mock`，或构建配置指向目录、应用外文件或环境文件 | 过滤原 Mock 插件，保留其他插件。拒绝非法配置文件 |
+| React 目标渲染失败、构建长轮询未结束或 WS 分片累计超限 | 不提前上报挂载，停服释放长轮询和订阅，超限时关闭连接 |
 | 新版 DSH 在内存会话加载插件，由会话 A 打开静态页，会话 B 查询，再由 A 停止 | 注册六个工具，HTTP 返回项目原文，B 看不到 A 的预览，A 停止成功（`tests/unit/dsh-host.test.mjs`） |
 | Windows 端口表含 IPv4、IPv6、已连接 TCP 和 UDP，或表格损坏 | 只统计监听 PID，无法解析表头或 TCP 行时报错，不能据此宣称端口已释放 |
 | 已确认写入、普通工作区改动、歧义或已有预览 | smart 只自动打开唯一明确的 Agent 写入目标，自动请求在工作区锁内禁止接管 |

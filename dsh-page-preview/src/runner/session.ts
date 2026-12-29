@@ -3,11 +3,10 @@
  * 状态迁移必须经过 shared/state-machine；freshness 独立于状态。
  */
 
-import { applyTemporary } from './temporary.ts'
 import { accessChoices } from '../shared/offline.ts'
 import type { Variant } from '../shared/offline.ts'
 import { sceneFor } from '../shared/roles.ts'
-import { join, relative, sep } from 'node:path'
+import { join, relative, sep, posix } from 'node:path'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewPlan, ReadinessEvidence, SessionState } from '../shared/contracts.ts'
 import { PAGE_TEXT_LIMIT } from '../shared/contracts.ts'
 import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
@@ -196,7 +195,9 @@ export class RunnerSession {
 
   /** 重复/并发停止复用同一次清理；attach 句柄负责脱离，不由会话层终止任何服务。 */
   stop(): Promise<StopOutcome> {
-    if (this.state === 'stopped') return Promise.resolve({ residual: [] })
+    if (this.state === 'stopped' || (this.state === 'failed' && !this.handle && !this.residual.length)) {
+      return Promise.resolve({ residual: [] })
+    }
     this.explicitStop = true
     this.temporary = undefined
     this.control.abort(new Error('Preview stop requested'))
@@ -254,14 +255,16 @@ export class RunnerSession {
       ...(binding.approvalFingerprint === undefined ? {} : { approval: { fingerprint: binding.approvalFingerprint } }),
       ...(binding.initialHandlers === undefined ? {} : { initialHandlers: binding.initialHandlers }),
     })
-    return prepared.then(update => {
+    return prepared.then(async update => {
+      const module = temporary !== undefined || this.temporary !== undefined
+        ? await import('./temporary.ts') : undefined
       if (this.updateTask) {
         throw sessionError(DiagnosticCode.previewBusy, 'scenario', 'A different update is in progress')
       }
       const changed = (name !== undefined && name !== this.plan.scenario)
         || (variant && variant.access !== offline?.variant.access)
       const data = temporary ?? (changed ? undefined : this.temporary)
-      if (data !== undefined && !applyTemporary(update, data)) {
+      if (data !== undefined && !module?.applyTemporary(update, data)) {
         throw sessionError(DiagnosticCode.configInvalid, 'scenario',
           'Invalid temporary data. Use synthetic props and unique local GET paths outside configured fixtures.')
       }
@@ -308,6 +311,8 @@ export class RunnerSession {
     const sourceFile = 'file' in context.config.source ? context.config.source.file : undefined
     const configRel = sourceFile !== undefined && isWithinRoot(context.workspaceRoot, sourceFile)
       ? relative(context.workspaceRoot, sourceFile).split(sep).join('/') : undefined
+    const normalize = (path: string) => posix.normalize(path.replaceAll('\\', '/'))
+    paths = paths.map(normalize)
     const configHit = configRel !== undefined && paths.includes(configRel)
     const inApp: string[] = []
     for (const path of paths) {
@@ -317,12 +322,12 @@ export class RunnerSession {
     if (!inApp.length && !configHit) return
     // 执行项文件集合（setup/场景 handlers）：与批准指纹同一口径。
     const execFiles = new Set<string>()
-    if (project.runtime.setup) execFiles.add(project.runtime.setup)
+    if (project.runtime.setup) execFiles.add(normalize(project.runtime.setup))
     for (const scenario of Object.values(project.scenarios ?? {}))
-      if (scenario.handlers) execFiles.add(scenario.handlers)
+      if (scenario.handlers) execFiles.add(normalize(scenario.handlers))
     const scene = sceneFor(project, this.plan.scenario)
     const fixtureFiles = new Set((scene?.http ?? []).flatMap(fixture =>
-      fixture.response.bodyFile === undefined ? [] : [fixture.response.bodyFile]))
+      fixture.response.bodyFile === undefined ? [] : [normalize(fixture.response.bodyFile)]))
     const approval: string[] = []
     const restart: string[] = configRel !== undefined && configHit ? [configRel] : []
     const fixtureHit: string[] = []
@@ -359,7 +364,7 @@ export class RunnerSession {
           hint: 'Fix the changed scenario fixture, or stop and re-open the preview' })
       }
     }
-    if (!rest.length) return
+    if (!rest.length || this.control.signal.aborted || this.handle !== handle) return
     if (!handle.inputsChanged) {
       // 无裁量通道（attach/static/自定义命令）：不假定已覆盖，如实记 stale。
       this.freshness = 'stale'
@@ -395,18 +400,27 @@ export class RunnerSession {
       this.updateTask = undefined
       // inputs-changed 在更新期间排队（R3-5）：落定后统一再判，不并入旧更新的结果。
       if (this.pendingInputs.size && !this.flushingInputs) {
-        this.flushingInputs = true
-        const queued = [...this.pendingInputs]
-        this.pendingInputs.clear()
-        void this.inputsChanged(queued).catch(error => this.record({
-          code: DiagnosticCode.runtimeError, phase: 'update',
-          message: 'Queued input changes could not be applied: '
-            + (error instanceof Error ? error.message : String(error)),
-          hint: 'Call page_preview_refresh to retry applying the latest inputs',
-        })).finally(() => { this.flushingInputs = false })
+        void this.flushInputs()
       }
     })
     return this.updateTask
+  }
+
+  private async flushInputs(): Promise<void> {
+    this.flushingInputs = true
+    try {
+      while (this.pendingInputs.size && !this.updateTask && !this.control.signal.aborted) {
+        const queued = [...this.pendingInputs]
+        this.pendingInputs.clear()
+        try { await this.inputsChanged(queued) }
+        catch (error) {
+          this.record({ code: DiagnosticCode.runtimeError, phase: 'update',
+            message: 'Queued input changes could not be applied: '
+              + (error instanceof Error ? error.message : String(error)),
+            hint: 'Call page_preview_refresh to retry applying the latest inputs' })
+        }
+      }
+    } finally { this.flushingInputs = false }
   }
 
   /**
@@ -602,6 +616,7 @@ export class RunnerSession {
       ...(diagnostic.hint === undefined ? {} : { hint: this.redactor.text(diagnostic.hint) }),
       ...(location === undefined ? {} : { location }) }
     this.diagnostics.push(structuredClone(redacted))
+    if (this.diagnostics.length > 256) this.diagnostics.shift()
     this.publish({ type: 'diagnostic', previewId: this.previewId, diagnostic: structuredClone(redacted) })
   }
 

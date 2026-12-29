@@ -17,21 +17,43 @@ export function createPreviewApp() {
   var disposed = false
   var root
   function unmount() {
-    if (attempted && !disposed) { disposed = true; root.unmount() }
+    if (root && !disposed) { disposed = true; root.unmount() }
   }
   return {
     mount: function (el, Component, options) {
       if (attempted) throw new Error('[dsh-page-preview] React root was already mounted')
       attempted = true
-      var child = createElement(Component, options.props)
-      // wrap 可为组件（createElement(wrap, null, child)）或元素函数（wrap(child)）；
-      // 其余形态在生命周期处已拒绝，这里不再兜底。
-      var element = typeof options.wrap === 'function'
-        ? options.wrap(child)
-        : options.wrap ? createElement(options.wrap, null, child) : child
       root = createRoot(el)
-      root.render(element)
-      return { unmount: unmount }
+      return new Promise(function (resolve, reject) {
+        var signal = options.signal
+        function abort() { reject(new Error('[dsh-page-preview] React mount aborted')) }
+        if (signal) signal.addEventListener('abort', abort, { once: true })
+        function CommittedTarget() {
+          React.useLayoutEffect(function () {
+            if (signal) signal.removeEventListener('abort', abort)
+            resolve({ unmount: unmount })
+          }, [])
+          return createElement(Component, options.props)
+        }
+        class Boundary extends React.Component {
+          static getDerivedStateFromError() { return { failed: true } }
+          componentDidCatch(error) {
+            if (signal) signal.removeEventListener('abort', abort)
+            reject(error)
+          }
+          render() { return this.state && this.state.failed ? null : this.props.children }
+        }
+        function Wrapped() {
+          var child = createElement(CommittedTarget)
+          var wrap = options.wrap
+          if (!wrap) return child
+          if (typeof wrap !== 'function' || (wrap.prototype && wrap.prototype.isReactComponent)
+            || /^[A-Z]/.test(wrap.displayName || wrap.name)) return createElement(wrap, null, child)
+          // 保留 setup-contract 的 wrap(child) 回调，放在 React 渲染及错误边界内调用。
+          return wrap(child)
+        }
+        root.render(createElement(Boundary, null, createElement(Wrapped)))
+      })
     },
     unmount: unmount,
   }

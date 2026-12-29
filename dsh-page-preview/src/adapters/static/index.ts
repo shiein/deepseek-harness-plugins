@@ -8,9 +8,6 @@
  */
 
 import type { Adapter } from '../types.ts'
-import { startStatic } from './runtime.ts'
-import { discoverStatic, planStatic, probeStatic } from './preflight.ts'
-import { impactStatic } from './impact.ts'
 
 export const staticAdapter: Adapter = {
   id: 'static',
@@ -18,11 +15,9 @@ export const staticAdapter: Adapter = {
   strategies: ['static'],
   // 与旧 ID 分支一致：接受场景与目标断言；不接受 isolated-target/entry/styles。
   features: { scenarios: true, targetAssertions: true, isolatedTarget: false },
-  probe: probeStatic,
-  discover: discoverStatic,
-  plan: planStatic,
-  async start(ctx) {
-    return startStatic(ctx)
-  },
-  impact: impactStatic,
+  probe: async (...args) => (await import('./preflight.ts')).probeStatic(...args),
+  discover: async (...args) => (await import('./preflight.ts')).discoverStatic(...args),
+  plan: async (...args) => (await import('./preflight.ts')).planStatic(...args),
+  start: async (...args) => (await import('./runtime.ts')).startStatic(...args),
+  impact: async (...args) => (await import('./impact.ts')).impactStatic(...args),
 }

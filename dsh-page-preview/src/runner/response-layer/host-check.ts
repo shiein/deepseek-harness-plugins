@@ -7,15 +7,7 @@ export const DEFAULT_ALLOWED_HOSTS = ['127.0.0.1', 'localhost', '[::1]']
 
 export function isAllowedHost(hostHeader: string | undefined, allowed: readonly string[] = DEFAULT_ALLOWED_HOSTS): boolean {
   if (!hostHeader) return false
-  const host = stripPort(hostHeader.trim().toLowerCase())
-  return allowed.includes(host)
-}
-
-function stripPort(host: string): string {
-  if (host.startsWith('[')) {
-    const end = host.indexOf(']')
-    return end === -1 ? host : host.slice(0, end + 1)
-  }
-  const colon = host.lastIndexOf(':')
-  return colon === -1 ? host : host.slice(0, colon)
+  const match = /^(\[[^\]]+\]|[^:\s]+)(?::(\d{1,5}))?$/.exec(hostHeader.trim().toLowerCase())
+  if (!match || (match[2] && (Number(match[2]) < 1 || Number(match[2]) > 65535))) return false
+  return allowed.includes(match[1]!)
 }

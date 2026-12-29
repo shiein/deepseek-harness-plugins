@@ -155,7 +155,7 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
           const sfc = parseVueSfc(source)
           const block = sfc.scripts.find(value => value.src === undefined)
           if (block === undefined) return undefined
-          return moduleAst(rel + '.script.' + (block.lang === 'ts' ? 'ts' : 'js'), block.source)
+          return moduleAst(rel + '.script.' + block.lang, block.source)
         }
         return moduleAst(rel, source)
       })

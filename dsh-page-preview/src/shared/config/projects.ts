@@ -16,14 +16,15 @@ export interface WorkspaceProject {
 export async function loadWorkspaceProjects(workspaceRoot: string, explicit?: string, options: { dataDir?: string } = {}): Promise<WorkspaceProject[]> {
   const workspace = await realpath(workspaceRoot)
   const configured = await loadEffectiveConfigs(workspace, explicit, options)
-  const detected = explicit === undefined ? await detectApps(workspace) : []
   const roots = await Promise.all(configured.map(value => resolveProjectPath(workspace, value.project.root)))
+  const detected = explicit === undefined ? await detectApps(workspace, roots) : []
   const detectedRoots = await Promise.all(detected.map(value => resolveProjectPath(workspace, value.root)))
   const allRoots = [...new Set([...roots, ...detectedRoots])]
   const projects: WorkspaceProject[] = []
   for (const [index, config] of configured.entries()) {
     const root = roots[index]!
-    const profile = await inspectApp(workspace, root, allRoots.filter(child => child !== root && isWithinRoot(root, child)))
+    const nested = allRoots.filter(child => child !== root && isWithinRoot(root, child))
+    const profile = detected[detectedRoots.indexOf(root)] ?? await inspectApp(workspace, root, nested)
     projects.push({ config, profile })
   }
   for (const [index, profile] of detected.entries()) {
@@ -37,4 +38,13 @@ export async function loadWorkspaceProjects(workspaceRoot: string, explicit?: st
     projects.push({ config: { source: { kind: 'detected' }, project: { id, root: relativeRoot, runtime: {} }, diagnostics: [] }, profile })
   }
   return projects
+}
+
+/** Runner 已有选定的计划，只对自动识别的应用重新发现根。 */
+export async function selectConfig(workspace: string, file: string | undefined, dataDir: string, id: string) {
+  const configs = await loadEffectiveConfigs(workspace, file, { dataDir })
+  const config = configs.find(item => item.project.id === id)
+  if (config) return { config }
+  if (file !== undefined || !id.startsWith('app-')) return undefined
+  return (await loadWorkspaceProjects(workspace, file, { dataDir })).find(item => item.config.project.id === id)
 }

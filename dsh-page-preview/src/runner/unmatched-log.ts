@@ -41,7 +41,7 @@ export class UnmatchedRequestLog {
     if (existing) {
       existing.count += 1
       existing.lastSeen = seen
-      if (queryKeys.length > existing.queryKeys.length) existing.queryKeys = queryKeys
+      if (queryKeys.length) existing.queryKeys = [...new Set([...existing.queryKeys, ...queryKeys])].sort()
       return
     }
     if (this.entries.size >= MAX_UNMATCHED) {

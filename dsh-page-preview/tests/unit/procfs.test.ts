@@ -39,7 +39,8 @@ test('parseProcNetTcp keeps only LISTEN rows and classifies loopback', () => {
   assert.ok(procTcp4Loopback('0100007F') && procTcp4Loopback('0302017F'))
   assert.ok(!procTcp4Loopback('00000000'))
   assert.ok(procTcp6Loopback('00000000000000000000000001000000'))
-  assert.ok(procTcp6Loopback('00000000000000000000FFFF0100007F'))
+  assert.ok(procTcp6Loopback('0000000000000000FFFF00000100007F'))
+  assert.ok(!procTcp6Loopback('00000000000000000000FFFF0100007F'))
   assert.ok(!procTcp6Loopback('00000000000000000000000000000000'))
 })
 

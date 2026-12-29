@@ -221,3 +221,13 @@ test('application mismatch, unsupported capability evidence and absent adapters 
   input.adapters = []
   assert.equal((await buildPlan(input)).kind, 'unsupported')
 })
+
+test('a static match skips lower priority probes and still checks competing static adapters', async t => {
+  const { input, adapter, calls } = await setup(t)
+  input.adapters = [...input.adapters, adapter('framework', 'isolated')]
+  assert.equal((await buildPlan(input)).kind, 'plan')
+  assert.deepEqual(calls, ['static-fixture:probe', 'static-fixture:plan'])
+  input.adapters = [...input.adapters, adapter('second', 'static')]
+  assert.equal((await buildPlan(input)).kind, 'needs-configuration')
+  assert.equal(calls.at(-1), 'second:probe')
+})

@@ -66,6 +66,7 @@ export function runnerLogFile(dataDir: string, workspaceRoot: string): string {
 
 export function createDebugLog(file: string | undefined, redactor: Redactor): DebugLog {
   let ok = true
+  let ready = false
   const log: DebugLog = {
     get file() { return file },
     get available() { return ok },
@@ -73,15 +74,19 @@ export function createDebugLog(file: string | undefined, redactor: Redactor): De
       if (file === undefined) return
       try {
         const line = JSON.stringify(serialize(entry, entryRedactor ?? redactor)) + '\n'
-        mkdirSync(dirname(file), { recursive: true })
+        if (!ready) {
+          mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
+          ready = true
+        }
         let size = 0
         try { size = statSync(file).size } catch { /* 文件不存在按 0 计；其它错误由 append 统一失败 */ }
         if (size + Buffer.byteLength(line) > MAX_LOG_BYTES) {
           try { renameSync(file, file + '.1') } catch { /* 与 stat 竞态时文件可能已消失，append 重建 */ }
         }
-        appendFileSync(file, line)
+        appendFileSync(file, line, { mode: 0o600 })
         ok = true
       } catch {
+        ready = false
         ok = false
       }
     },

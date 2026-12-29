@@ -8,5 +8,7 @@ declare module 'react' {
   export type ComponentType<P = object> = (props: P) => ReactNode
   export function createElement<P extends object>(type: ComponentType<P> | string, props?: P | null, ...children: ReactNode[]): ReactElement
   export function useState<S>(initial: S | (() => S)): [S, (value: S | ((previous: S) => S)) => void]
+  export function useMemo<T>(make: () => T, deps: readonly unknown[]): T
+  export function useRef<T>(initial: T): { current: T }
   export function useEffect(effect: () => void | (() => void), deps?: readonly unknown[]): void
 }

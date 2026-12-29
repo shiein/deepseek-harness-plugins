@@ -25,7 +25,8 @@ export interface CliSources {
 }
 
 /** entry/template/config 落盘到 temporaryRoot；'vue' 等裸导入由 cli-service 的 resolve.modules(appRoot/node_modules) 解析。 */
-export async function createCliSources(input: CliWorkerInput, originalConfig: string | undefined, hookModule: string): Promise<CliSources> {
+export async function createCliSources(input: CliWorkerInput, originalConfig: string | undefined, hookModule: string,
+  buildConfig?: Parameters<typeof verifiedGeneratedSetup>[4]): Promise<CliSources> {
   const project = input.project
   const root = input.temporaryRoot
   const scene = sceneFor(project, input.plan.scenario)
@@ -46,7 +47,8 @@ export async function createCliSources(input: CliWorkerInput, originalConfig: st
   const specifier = (target: string) => jsonSource(target.replace(/\\/g, '/'))
   // 自动生成的 setup（§0.3 第 10 条）：重新生成并核对摘要后写入本预览临时目录（已登记账本），不写入项目。
   const generated = !setup && input.plan.generatedSetup
-    ? await verifiedGeneratedSetup(input.appRoot, input.plan.generatedSetup, version) : undefined
+    ? await verifiedGeneratedSetup(input.appRoot, input.plan.generatedSetup, version, undefined, buildConfig)
+    : undefined
   const generatedFile = generated === undefined ? undefined : join(root, 'dsh-generated-setup.js')
   if (generatedFile !== undefined) await writeFile(generatedFile, generated!, { mode: 0o600 })
   // R5-4：父布局渲染——挂载 router-view 宿主而非叶子组件；宿主模块写进临时目录（账本登记）。

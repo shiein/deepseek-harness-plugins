@@ -66,6 +66,8 @@ export type AdapterPlanOutcome =
   | { kind: 'unsupported'; reason: string; missing?: Diagnostic[]; setupDraft?: SetupDraftPayload }
 
 export interface AdapterPlanOptions {
+  /** Runner 只复核指纹，不再生成样式提示与无关 Mock 目录提示。 */
+  verifyBindings?: boolean
   requirements: readonly Requirement[]
   viewport?: Viewport
   route?: PreviewPlan['route']

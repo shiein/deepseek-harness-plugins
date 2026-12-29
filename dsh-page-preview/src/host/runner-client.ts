@@ -89,6 +89,10 @@ export class RunnerClient {
     return () => this.listeners.delete(listener)
   }
 
+  ownerOf(previewId: string): string | undefined {
+    return this.bindings.get(previewId)?.owner
+  }
+
   snapshotOf(previewId: string): RunnerSnapshot | undefined {
     const snapshot = this.snapshots.get(previewId)
     return snapshot === undefined ? undefined : structuredClone(snapshot)
@@ -356,10 +360,8 @@ export class RunnerClient {
         try { await bounded(worker.checked, timeout) } catch { return ['Runner exit cleanup remains unverified'] }
       } else return ['Runner ownership or exit cleanup remains unverified']
     }
-    const report = await createFileLedger(this.paths(worker.root).services).reconcile()
-    const residual = blocked(report)
-    this.rememberResidual(worker.root, residual)
-    return residual
+    // checked 已在退出且登记提交后对账。读取同一次核对结果。
+    return this.residualByRoot.get(worker.root) ?? []
   }
 
   private rememberResidual(root: string, residual: string[]): void {

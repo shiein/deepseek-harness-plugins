@@ -83,8 +83,9 @@
   function report(payload) {
     try {
       var body = JSON.stringify({ nonce: config.nonce, previewId: config.previewId, seq: config.seq, report: payload })
-      if (navigator.sendBeacon) navigator.sendBeacon(endpoint, body)
-      else fetch(endpoint, { method: 'POST', body: body, keepalive: true })
+      if (navigator.sendBeacon && navigator.sendBeacon(endpoint, body)) return
+      if (nativeFetch) nativeFetch.call(window, endpoint, { method: 'POST', body: body, keepalive: true })
+        .catch(function () { /* 上报不可用时 Runner 保持 unverified */ })
     } catch (e) {
       // 上报失败不得影响页面；Runner 侧以“未收到”判定 unverified
     }
@@ -105,8 +106,7 @@
     var payload = { kind: 'document-loaded', url: location.href }
     if (typeof window.__DSH_BUILD__ === 'string') payload.build = window.__DSH_BUILD__
     report(payload)
-    checkAssertions()
-    observeText()
+    if (!config.isolated && !mounted) startObservation()
   })
 
   // R2-P0-2：同源构建长轮询。当前文档带 __DSH_BUILD__ 印章时启用——
@@ -114,14 +114,17 @@
   var buildStamp = typeof window.__DSH_BUILD__ === 'string' ? window.__DSH_BUILD__ : undefined
   // fetch 缺失（旧环境/沙箱）如实不启用轮询——freshness 保持 unverified 而非崩溃。
   // 只有宿主声明了构建长轮询端点（__DSH_BUILD_POLL__）才启用；Vite 的 HMR 路径没有该端点。
-  if (buildStamp !== undefined && window.__DSH_BUILD_POLL__ === true && typeof fetch === 'function') {
+  if (buildStamp !== undefined && window.__DSH_BUILD_POLL__ === true && nativeFetch) {
     var buildSeq = config.seq
     var pollTimer
-    function schedulePoll(delay) { pollTimer = setTimeout(pollBuild, delay) }
+    var hidden = false
+    var pollController = typeof AbortController === 'function' ? new AbortController() : null
+    function schedulePoll(delay) { if (!hidden) pollTimer = setTimeout(pollBuild, delay) }
     function pollBuild() {
       var query = '/__dsh_preview/build?nonce=' + encodeURIComponent(config.nonce)
       if (buildSeq !== undefined) query += '&since=' + encodeURIComponent(buildStamp) + '&seq=' + buildSeq
-      fetch(query).then(function (res) {
+      if (hidden) return
+      nativeFetch.call(window, query, pollController ? { signal: pollController.signal } : {}).then(function (res) {
         if (!res.ok) throw new Error('build poll ' + res.status)
         return res.json()
       }).then(function (data) {
@@ -134,9 +137,11 @@
       }).catch(function () { schedulePoll(2000) })
     }
     window.addEventListener('pagehide', function () {
+      hidden = true
+      if (pollController) pollController.abort()
       if (pollTimer) clearTimeout(pollTimer)
     })
-    pollBuild()
+    document.addEventListener('DOMContentLoaded', pollBuild, { once: true })
   }
 
   var mounted = false
@@ -154,9 +159,13 @@
   }
   function checkAssertions() {
     if (!assertions.length) return
+    var text
     var results = assertions.map(function (assertion) {
       if (assertion.kind === 'mount-signal') return mounted
-      if (assertion.kind === 'text-present') return !!document.body && document.body.innerText.indexOf(assertion.text) !== -1
+      if (assertion.kind === 'text-present') {
+        if (text === undefined) text = document.body ? document.body.innerText : ''
+        return text.indexOf(assertion.text) !== -1
+      }
       if (assertion.kind === 'selector-visible') {
         try { return Array.prototype.some.call(document.querySelectorAll(assertion.selector), visible) }
         catch (error) { return false }
@@ -177,10 +186,14 @@
     assertionTimer = undefined
     assertionDeadline = undefined
   }
-  if (assertions.length) {
-    assertionTimer = setInterval(checkAssertions, 100)
-    assertionDeadline = setTimeout(stopAssertions, config.targetDeadlineMs)
-    window.addEventListener('pagehide', stopAssertions)
+  function startObservation() {
+    if (assertions.length && !assertionTimer) {
+      assertionTimer = setInterval(checkAssertions, 250)
+      assertionDeadline = setTimeout(stopAssertions, config.targetDeadlineMs)
+      window.addEventListener('pagehide', stopAssertions)
+    }
+    checkAssertions()
+    observeText()
   }
   // 可见文本摘要（限长 config.pageTextLimit），供 page_preview_status 的文本验证信号；
   // 文本经回传通道边界脱敏后才进入工具输出。
@@ -191,8 +204,10 @@
   // PAGE_TEXT_INTERVAL_MS 至多一次。attributeFilter 的 class/style/hidden/open 会改变可见文本
   // （弹窗、折叠），保留观察，只靠节流降低重排次数。
   var PAGE_TEXT_INTERVAL_MS = 1000
+  var firstChange = true
   function queueText() {
-    if (!textTimer) textTimer = setTimeout(sendText, PAGE_TEXT_INTERVAL_MS)
+    if (!textTimer) textTimer = setTimeout(sendText, firstChange ? 100 : PAGE_TEXT_INTERVAL_MS)
+    firstChange = false
   }
   function sendText() {
     var timer = textTimer
@@ -255,7 +270,7 @@
             el.style.setProperty('display', previous[0], previous[1])
           }
         }
-        app.directive(name, { inserted: gate, mounted: gate, updated: gate })
+        app.directive(name, { inserted: gate, update: gate, componentUpdated: gate, mounted: gate, updated: gate })
       })
     }
     var defaults = {}
@@ -275,8 +290,7 @@
     mounted: function (detail) {
       mounted = true
       report({ kind: 'target-mounted', detail: detail })
-      checkAssertions()
-      sendText()
+      startObservation()
     },
     mountFailed: function (error) {
       report({ kind: 'target-mount-failed', message: String(error && error.message ? error.message : error),

@@ -6,8 +6,6 @@
  */
 
 import type { Adapter } from '../types.ts'
-import { existingServerCapabilities, planExistingServer } from './preflight.ts'
-import { startExistingServer } from './runtime.ts'
 
 export const existingServerAdapter: Adapter = {
   id: 'existing-server',
@@ -16,11 +14,12 @@ export const existingServerAdapter: Adapter = {
   // 与旧 ID 分支一致：attach 路径不接受场景、断言或 isolated-target。
   features: { scenarios: false, targetAssertions: false, isolatedTarget: false },
   async probe(ctx) {
+    const { existingServerCapabilities } = await import('./preflight.ts')
     return { matched: Boolean(ctx.config.project.runtime.origin) && !ctx.config.project.runtime.command, capabilities: existingServerCapabilities(), evidence: ['Explicit configured origin only; no network request during preflight'], limits: ['Observation only; original state, network and responses are uncontrolled'] }
   },
   async discover(ctx) {
     return { candidates: (ctx.config.project.targets ?? []).map(target => ({ projectId: ctx.config.project.id, selector: { kind: 'registered', id: target.id }, relation: ['Explicit target mapping on an existing service'], evidence: 'strong' })), manualOnly: true, unresolved: ['No source-to-route map, live DOM or runtime dependency graph is inferred'] }
   },
-  plan: planExistingServer,
-  start: startExistingServer,
+  plan: async (...args) => (await import('./preflight.ts')).planExistingServer(...args),
+  start: async (...args) => (await import('./runtime.ts')).startExistingServer(...args),
 }

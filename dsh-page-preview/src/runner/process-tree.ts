@@ -64,6 +64,8 @@ export class ManagedProcessError extends Error {
 }
 
 /** env 只使用调用者明确传入的值；signal 只取消本次启动，不绑定已返回预览的整个生命周期。 */
+let inspectionVerified = false
+
 export async function spawnManaged(
   spec: ManagedProcessSpec,
   ledger: ResourceLedger,
@@ -74,7 +76,10 @@ export async function spawnManaged(
   signal?.throwIfAborted()
   if (!spec.executable || !isAbsolute(spec.cwd) || !isAbsolute(owner.workspaceRoot)) throw new Error('Managed process requires an executable and absolute working directories')
   // 先确认当前运行环境能检查进程身份；例如沙箱拒绝 ps 时不能先启动再留下无法核对的服务。
-  await processTable()
+  if (!inspectionVerified) {
+    if (!(await processTable()).has(process.pid)) throw new Error('Cannot verify Runner process identity')
+    inspectionVerified = true
+  }
   signal?.throwIfAborted()
   // windowsHide：Windows 上 detached 子进程默认会弹出新的控制台窗口；.cmd/.bat 经 cmd.exe 启动。
   const launch = launchCommand(spec.executable, spec.args)
@@ -150,7 +155,9 @@ export async function spawnManaged(
     if (usesProcessGroups() || !spec.ipc || exitedAlready || !child.connected) return graceMs
     const started = Date.now()
     child.disconnect()
-    await Promise.race([exited.catch(() => {}), delay(graceMs)])
+    const timer = new AbortController()
+    try { await Promise.race([exited, delay(graceMs, undefined, { signal: timer.signal })]) }
+    finally { timer.abort() }
     return Math.max(0, graceMs - (Date.now() - started))
   }
   return {
@@ -203,8 +210,9 @@ async function stopGroup(proc: Pick<ManagedProcess, 'pid' | 'pgid' | 'startTime'
   const initial = await processTable()
   const leader = initial.get(proc.pid)
   const members = groupMembersOf(initial, group)
-  if (!leader) return members
-  if (leader.startTime !== proc.startTime || !leadsGroup(leader, proc.pgid)) throw new ManagedProcessError('Process identity changed; no signal was sent', DiagnosticCode.ownershipUnverified, [proc.pid])
+  if (!leader && (usesProcessGroups() || !members.length)) return members
+  if (leader && (leader.startTime !== proc.startTime || !leadsGroup(leader, proc.pgid))) throw new ManagedProcessError(
+    'Process identity changed; no signal was sent', DiagnosticCode.ownershipUnverified, [proc.pid])
   // 只有真实进程组才会有「组外后代」（setsid 等）；Windows 的组员本身就按后代判定。
   const escaped = usesProcessGroups()
     ? [...initial.values()].filter(process => process.pgid !== proc.pgid && descendant(process.pid, proc.pid, initial))
@@ -215,12 +223,15 @@ async function stopGroup(proc: Pick<ManagedProcess, 'pid' | 'pgid' | 'startTime'
   }
   signalGroup(group, members, 'SIGTERM')
   let current = await waitForGroup(group, graceMs)
-  // SIGTERM 后组长可能先退出；只对初始快照中启动时间仍匹配的成员升级信号。
-  const alive = new Set(groupMembersOf(current, group).map(process => process.pid))
-  for (const member of members) {
-    if (alive.has(member.pid) && current.get(member.pid)?.startTime === member.startTime) signalPid(member.pid, 'SIGKILL')
+  const survivors = groupMembersOf(current, group)
+  if (survivors.length) {
+    const now = current.get(proc.pid)
+    if (now && now.startTime !== proc.startTime) {
+      throw new ManagedProcessError('Process group leader changed', DiagnosticCode.ownershipUnverified, [proc.pid])
+    }
+    signalGroup(group, survivors, 'SIGKILL')
+    current = await waitForGroup(group, 1000)
   }
-  if (groupMembersOf(current, group).length) current = await waitForGroup(group, 1000)
   const residual = groupMembersOf(current, group)
   for (const process of escaped) if (current.get(process.pid)?.startTime === process.startTime) residual.push(process)
   return residual
@@ -229,6 +240,18 @@ async function stopGroup(proc: Pick<ManagedProcess, 'pid' | 'pgid' | 'startTime'
 async function waitForGroup(group: ProcessGroup, graceMs: number): Promise<Map<number, ProcessIdentity>> {
   const deadline = Date.now() + graceMs
   while (true) {
+    if (usesProcessGroups() && Date.now() < deadline) {
+      try {
+        process.kill(-group.pgid, 0)
+        await delay(Math.min(25, Math.max(1, deadline - Date.now())))
+        continue
+      } catch (error) {
+        // macOS 在组员退出过程中可能返回 EPERM，此时由下方进程表终核。
+        if (!(error instanceof Error && 'code' in error && (error.code === 'ESRCH' || error.code === 'EPERM'))) {
+          throw error
+        }
+      }
+    }
     const table = await processTable()
     if (!groupMembersOf(table, group).length || Date.now() >= deadline) return table
     await delay(Math.min(50, Math.max(1, deadline - Date.now())))

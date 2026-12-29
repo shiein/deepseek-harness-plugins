@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, open, readdir, readFile, realpath, rename, rm, lstat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { mapBatches } from '../batches.ts'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DiagnosticCode, RunnerSessionError } from '../errors.ts'
 import { findListeningPids } from './port-ownership.ts'
@@ -138,17 +139,37 @@ export function createFileLedger(dataDir: string): ResourceLedger {
       let table: Map<number, ProcessIdentity> | undefined
       for (const entry of groups.process) {
         try {
-          table = await processTable()
-          await settle(entry, await reclaimProcess(entry.resource as Extract<LedgerResource, { kind: 'process' }>, table))
+          // 仅复用活跃判断。可能发送信号时重新核对身份。
+          const resource = entry.resource
+          if (resource.kind !== 'process') continue
+          const self = table?.get(resource.pid)
+          if (!table || !self || self.startTime !== resource.startTime || !hasLiveParent(self, table)) {
+            table = await processTable()
+          }
+          await settle(entry, await reclaimProcess(resource, table))
         } catch (error) {
           report.residual.push({ entry, reason: 'Process inspection failed: ' + describe(error) })
         }
       }
+      // 进程检查异常或 PID 身份不符时也不能判定目录已闲置。仅明确活跃的资源禁止显式归档。
+      const blocked = new Set(report.residual.map(item => item.entry.previewId))
+      const active = new Set(report.residual.filter(item => item.active).map(item => item.entry.previewId))
+      const defer = (entry: LedgerEntry) => {
+        if (!blocked.has(entry.previewId)) return false
+        if (active.has(entry.previewId)) {
+          report.residual.push({ entry, reason: 'Resource belongs to an active preview', active: true })
+        } else {
+          report.residual.push({ entry, reason: 'Preview process cleanup could not be verified' })
+        }
+        return true
+      }
       for (const entry of groups.port) {
+        if (defer(entry)) continue
         try { await settle(entry, await reclaimPort(entry.resource as Extract<LedgerResource, { kind: 'port' }>)) }
         catch (error) { report.residual.push({ entry, reason: 'Port inspection failed: ' + describe(error) }) }
       }
       for (const entry of groups.path) {
+        if (defer(entry)) continue
         try { await settle(entry, await reclaimPath(entry.resource as Extract<LedgerResource, { kind: 'path' }>)) }
         catch (error) { report.residual.push({ entry, reason: 'Path reclamation failed: ' + describe(error) }) }
       }
@@ -199,7 +220,7 @@ async function reclaimProcess(
   const outcome = await settleSignaled(resource, signaled)
   if (outcome) reasons.push(outcome)
   if (resource.pgid !== undefined && resource.pgid !== signaled?.pgid) {
-    const orphan = await reclaimOrphanGroup(recordedGroup(resource)!, table)
+    const orphan = await reclaimOrphanGroup(recordedGroup(resource)!, await processTable())
     if ('reason' in orphan) reasons.push(orphan.reason)
   }
   if (reasons.length) return { reason: reasons.join('; ') }
@@ -223,8 +244,8 @@ function signaledGroup(
   self: ProcessIdentity,
 ): ProcessGroup | undefined {
   if (!usesProcessGroups()) return resource.pgid === resource.pid ? recordedGroup(resource) : undefined
-  if (resource.pgid !== undefined && self.pgid === resource.pgid) return { pgid: resource.pgid }
-  if (self.pid === self.pgid) return { pgid: self.pid }
+  if (resource.pgid !== undefined && self.pgid === resource.pgid) return recordedGroup(resource)
+  if (self.pid === self.pgid) return { pgid: self.pid, leaderStart: self.startTime }
   return undefined
 }
 
@@ -239,11 +260,16 @@ async function reclaimOrphanGroup(
   if (members.some(process => process.pid === group.pgid)) {
     return { reason: 'Process group has a live leader whose identity cannot be verified' }
   }
-  for (const member of members) signalPid(member.pid, 'SIGTERM')
+  if (usesProcessGroups()) {
+    for (const member of members) signalPid(member.pid, 'SIGTERM')
+  } else signalGroup(group, members, 'SIGTERM')
   const remaining = await waitForMembers(group, 1500)
-  for (const member of remaining) signalPid(member.pid, 'SIGKILL')
-  if (remaining.length) await delay(500)
-  const left = await groupMembers(group)
+  if (remaining.some(member => member.pid === group.pgid)) return { reason: 'Process group leader changed' }
+  if (!remaining.length) return { action: 'terminated recorded process group' }
+  if (usesProcessGroups()) {
+    for (const member of remaining) signalPid(member.pid, 'SIGKILL')
+  } else signalGroup(group, remaining, 'SIGKILL')
+  const left = (await waitForMembers(group, 500)).map(member => member.pid)
   if (left.length) return { reason: 'Process group members could not be terminated: ' + left.join(', ') }
   return { action: 'terminated recorded process group' }
 }
@@ -254,16 +280,23 @@ async function settleSignaled(
   signaled: ProcessGroup | undefined,
 ): Promise<string | undefined> {
   const deadline = Date.now() + 1500
+  let left
   while (true) {
-    const left = await signaledSurvivors(resource, signaled)
+    left = await signaledSurvivors(resource, signaled)
     if (!left.length) return undefined
     if (Date.now() >= deadline) break
     await delay(Math.min(50, Math.max(1, deadline - Date.now())))
   }
-  const left = await signaledSurvivors(resource, signaled)
-  for (const process of left) signalPid(process.pid, 'SIGKILL')
-  await delay(500)
-  const still = await signaledSurvivors(resource, signaled)
+  if (signaled && !usesProcessGroups()) signalGroup(signaled, left, 'SIGKILL')
+  else for (const process of left) signalPid(process.pid, 'SIGKILL')
+  const until = Date.now() + 500
+  let still
+  let backoff = 10
+  do {
+    await delay(Math.min(backoff, Math.max(1, until - Date.now())))
+    still = await signaledSurvivors(resource, signaled)
+    backoff *= 2
+  } while (still.length && Date.now() < until)
   if (still.length) return 'Verified process could not be fully terminated: ' + still.map(value => value.pid).join(', ')
   return undefined
 }
@@ -274,13 +307,15 @@ async function signaledSurvivors(
   signaled: ProcessGroup | undefined,
 ): Promise<ProcessIdentity[]> {
   const table = await processTable()
-  if (signaled !== undefined) return groupMembersOf(table, signaled)
+  if (signaled !== undefined) {
+    const leader = table.get(signaled.pgid)
+    if (leader && signaled.leaderStart && leader.startTime !== signaled.leaderStart) {
+      throw new Error('Recorded process group leader identity changed')
+    }
+    return groupMembersOf(table, signaled)
+  }
   const self = table.get(resource.pid)
   return self?.startTime === resource.startTime ? [self] : []
-}
-
-async function groupMembers(group: ProcessGroup): Promise<number[]> {
-  return groupMembersOf(await processTable(), group).map(process => process.pid)
 }
 
 async function waitForMembers(group: ProcessGroup, graceMs: number): Promise<ProcessIdentity[]> {
@@ -333,11 +368,11 @@ async function scan(dir: string): Promise<{ entries: LedgerEntry[]; corrupt: Arr
   }
   const entries: LedgerEntry[] = []
   const corrupt: Array<{ name: string; reason: string }> = []
-  for (const name of names.sort()) {
-    if (name.endsWith('.tmp')) continue
+  await mapBatches(names.sort(), async name => {
+    if (name.endsWith('.tmp')) return
     if (!name.endsWith('.json')) {
       corrupt.push({ name, reason: 'Unexpected file in resource ledger' })
-      continue
+      return
     }
     try {
       const entry = parseEntry(JSON.parse(await readFile(join(dir, name), 'utf8')))
@@ -346,7 +381,9 @@ async function scan(dir: string): Promise<{ entries: LedgerEntry[]; corrupt: Arr
     } catch (error) {
       if (!missing(error)) corrupt.push({ name, reason: describe(error) })
     }
-  }
+  })
+  entries.sort((a, b) => a.id.localeCompare(b.id))
+  corrupt.sort((a, b) => a.name.localeCompare(b.name))
   return { entries, corrupt }
 }
 

@@ -1,6 +1,7 @@
 /** React Vite 每预览执行器（方案 §6.3、§6.5、§6.8、§9.2；R5-7）；机制在
  * adapters/vite/worker-core.ts，这里只提供 React 钩子：react/react-dom 工具链核对、
  * plugin-react[-swc] 默认加载、虚拟模块全部裸说明符重锚、/@react-refresh 准入。 */
+import { isAbsoluteFile } from '../../vite/paths.ts'
 import { join } from 'node:path'
 import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -49,7 +50,7 @@ const hooks: ViteWorkerHooks = {
   // 虚拟模块（setup/entry）没有文件系统位置：其裸说明符统一锚到应用根解析，
   // 保证 react/react-dom/react-router-dom 与 Provider 第三方包都命中项目自己的安装。
   virtualBare: (id, importer) => {
-    const bare = !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0')
+    const bare = !isAbsoluteFile(id) && !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0')
     return importer?.startsWith(VITE_VIRTUAL_PREFIX) && bare ? id : undefined
   },
   optimizeInclude: ['react', 'react-dom', 'react/jsx-runtime', 'react-dom/client'],

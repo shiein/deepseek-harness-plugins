@@ -25,7 +25,7 @@ export const evidenceSchema = z.strictObject({
 })
 const roleFields = {
   roles: z.array(z.string().min(1).max(64)).max(32).exactOptional(),
-  dataScenes: z.array(z.string().min(1).max(175)).exactOptional(),
+  dataScenes: z.array(z.string().min(1).max(256)).exactOptional(),
 }
 export const catalogSchema = z.strictObject({
   limited: z.boolean(),
@@ -50,7 +50,7 @@ export const panelPreviewSchema = z.strictObject({
   state: z.string().min(1).max(32),
   freshness: z.string().min(1).max(32),
   url: z.url().exactOptional(),
-  scenario: z.string().min(1).max(512).exactOptional(),
+  scenario: z.string().min(1).max(256).exactOptional(),
   verification: z.enum(['pending', 'passed', 'failed']).exactOptional(),
   capabilityGaps: z.array(z.strictObject({
     name: z.string().min(1).max(64),
@@ -110,7 +110,7 @@ export const panelRefreshReplySchema = z.strictObject({
   status: z.enum(['ok', 'error', 'not_found', 'busy', 'unsupported']),
   previewId: z.string().min(1).max(128),
   state: z.string().min(1).max(32).exactOptional(),
-  scenario: z.string().min(1).max(512).exactOptional(),
+  scenario: z.string().min(1).max(256).exactOptional(),
   diagnostics: z.array(panelDiagnosticSchema).max(16),
 })
 export interface PanelRefreshRequest {
@@ -129,7 +129,10 @@ export type PanelOpenReply = z.infer<typeof panelOpenReplySchema>
 export type PanelRefreshReply = z.infer<typeof panelRefreshReplySchema>
 
 function codec(schema: z.ZodType, name: string): TypertRemoteCodecSpec {
-  return { mode: 'strict', typeSymbol: name, create: () => schema, jsonSchema: z.toJSONSchema(schema) }
+  const convert = () => z.toJSONSchema(schema)
+  let cached: ReturnType<typeof convert> | undefined
+  return { mode: 'strict', typeSymbol: name, create: () => schema,
+    get jsonSchema() { return cached ??= convert() } }
 }
 const sessionCodec = codec(z.string().min(1).max(256), 'PanelSessionId')
 const sessionParameter = { name: 'sessionId', source: 'json', codec: sessionCodec, strictCodec: sessionCodec } as const
@@ -195,7 +198,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       catalog(sessionId: string): Promise<RemoteResult<Catalog>>
       follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
-      open(sessionId: string, request: PanelSuggestionOpen): Promise<RemoteResult<PanelOpenReply>>
+      open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
       refresh(sessionId: string, request: PanelRefreshRequest): Promise<RemoteResult<PanelRefreshReply>>
     }
   }

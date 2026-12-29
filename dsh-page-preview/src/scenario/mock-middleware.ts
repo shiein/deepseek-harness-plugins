@@ -229,13 +229,14 @@ function serveSse(res: ServerResponse, channel: SseFixture): void {
     for (const line of event.data.split(/\r\n|\r|\n/)) lines.push('data: ' + line)
     res.write(lines.join('\n') + '\n\n')
   }
-  let chain = Promise.resolve()
-  for (const event of channel.events) {
-    chain = chain.then(() => new Promise<void>(resolve => setTimeout(resolve, event.delay ?? 0)))
-      .then(() => { if (!res.destroyed) write(event) })
+  const play = async () => {
+    for (const event of channel.events) {
+      if (res.destroyed || !await waitResponseDelay(res, event.delay ?? 0)) return
+      write(event)
+    }
+    if (!channel.keepOpen) res.end()
   }
-  void chain.then(() => { if (!channel.keepOpen) res.end() })
-    .catch(() => { if (!res.destroyed) res.destroy() })
+  void play().catch(() => res.destroy())
 }
 
 export function businessPath(pattern: string): (pathname: string) => boolean {

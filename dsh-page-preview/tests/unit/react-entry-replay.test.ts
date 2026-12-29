@@ -290,3 +290,19 @@ console.log('react generated setup passed')`)
     assert.equal(child.stderr, '')
     assert.doesNotMatch(draft, /App\.jsx/)
   })
+
+test('react-router entry retains its package and copies only the referenced TS binding', async t => {
+  const { root, put } = await fixture(t)
+  await put('src/main.tsx', `import { createRoot } from 'react-dom/client'
+import { BrowserRouter } from 'react-router'
+import { ConfigProvider } from 'test-ui'
+import App from './App'
+const color: string = 'green', omit = dangerous()
+createRoot(document.getElementById('root')).render(
+  <BrowserRouter><ConfigProvider color={color}><App /></ConfigProvider></BrowserRouter>)`)
+  const result = await parseEntryRegistrations(root, 'src/main.tsx')
+  const draft = generateSetupDraft(result)
+  assert.match(draft, /from 'react-router'/)
+  assert.match(draft, /const color = 'green'/)
+  assert.doesNotMatch(draft, /: string|dangerous|react-router-dom/)
+})

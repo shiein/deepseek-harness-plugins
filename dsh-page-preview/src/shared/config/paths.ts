@@ -34,10 +34,23 @@ export function isWithinRoot(root: string, path: string): boolean {
 
 /** dependencyRoots 是配置声明的查询范围；该声明本身不产生执行批准。 */
 export async function resolveProjectPath(appRoot: string, path: string, dependencyRoots: readonly string[] = []): Promise<string> {
-  if (!isAbsolute(appRoot) || !path || /^[\\/]|^[A-Za-z]:/.test(path)) throw new Error('Expected an application root and relative project path')
+  const check = await projectResolver(appRoot, dependencyRoots)
+  return check(path)
+}
+
+/** 仅在一次校验批次内共享真实根，不跨执行授权边界。 */
+export async function projectResolver(appRoot: string, dependencyRoots: readonly string[] = []) {
+  if (!isAbsolute(appRoot)) throw new Error('Expected an application root and relative project path')
   const root = await realpath(appRoot)
-  const target = await canonicalPath(resolve(root, path))
   const allowed = [root, ...await Promise.all(dependencyRoots.map(path => canonicalPath(resolve(root, path))))]
-  if (!allowed.some(root => isWithinRoot(root, target))) throw new Error('Configured path is outside application and dependency roots')
-  return target
+  return async (path: string) => {
+    if (!path || /^[\\/]|^[A-Za-z]:/.test(path)) {
+      throw new Error('Expected an application root and relative project path')
+    }
+    const target = await canonicalPath(resolve(root, path))
+    if (!allowed.some(dir => isWithinRoot(dir, target))) {
+      throw new Error('Configured path is outside application and dependency roots')
+    }
+    return target
+  }
 }

@@ -26,7 +26,8 @@ export const vueRouteRootModule = (family: '2' | '3') => family === '3'
 /** 按占位键重渲染入口模板；值集合必须覆盖模板里全部占位键。 */
 export const renderEntryTemplate = (template: string, values: Record<string, string>) =>
   template.replace(new RegExp(Object.keys(values).join('|'), 'g'), key => values[key]!)
-export async function createViteSources(input: ViteWorkerInput): Promise<{
+export async function createViteSources(input: ViteWorkerInput,
+  provided?: Awaited<ReturnType<typeof readVueBuildConfig>>): Promise<{
   modules: Map<string, string>
   bootstrap: string
   html: string
@@ -52,8 +53,10 @@ export async function createViteSources(input: ViteWorkerInput): Promise<{
   modules.set(VITE_VIRTUAL_PREFIX + 'runtime', await readFile(asset(family === '3' ? 'vue/mount-vue3.js' : 'vue/mount-vue2.js'), 'utf8'))
   if (input.plan.layout === true) modules.set(VITE_VIRTUAL_PREFIX + 'route-root', vueRouteRootModule(family))
   // 自动生成的 setup（§0.3 第 10 条）：按计划入口重新生成并核对批准时的摘要，作为虚拟模块加载，不写入项目。
+  const config = provided ?? await readVueBuildConfig(input.appRoot, 'vite')
   const generated = !setup && input.plan.generatedSetup
-    ? await verifiedGeneratedSetup(input.appRoot, input.plan.generatedSetup, version, viteResolvableImport) : undefined
+    ? await verifiedGeneratedSetup(input.appRoot, input.plan.generatedSetup, version,
+      viteResolvableImport, config) : undefined
   if (generated !== undefined) modules.set(VITE_VIRTUAL_PREFIX + 'setup', generated)
   // 生成的 setup 照搬入口导入（含 TS 入口里指向 .ts 的 `.js` 说明符），须按入口语言参与 Vite 解析。
   const moduleLangs = new Map<string, string>()
@@ -92,10 +95,12 @@ export async function createViteSources(input: ViteWorkerInput): Promise<{
   const template = await readFile(asset('vue/preview-entry.template.js'), 'utf8')
   modules.set(VITE_VIRTUAL_PREFIX + 'entry', renderEntryTemplate(template, values))
   // 沿用项目 index.html 的 <html>/<body> 属性与内联经典脚本（主题 class、语言、polyfill），不复制模块入口与外链。
-  const config = await readVueBuildConfig(input.appRoot, 'vite')
   const indexHtml = await readProjectText(join(config.root ?? input.appRoot, 'index.html'), input.appRoot)
   const shell = indexHtml === undefined ? undefined : documentShell(indexHtml)
   const html = '<!doctype html><html' + (shell?.htmlAttributes ?? '') + '><head><meta charset="utf-8">'
+    + styles.map(file => '<link rel="modulepreload" href="'
+      + encodeURI(viteFsImport(file)).replace(/#/g, '%23').replace(/\?/g, '%3F') + '">').join('')
+    + ['lifecycle', 'runtime'].map(id => '<link rel="modulepreload" href="' + viteVirtualUrl(id) + '">').join('')
     + (shell?.inlineScripts ?? []).map(code => '<script>' + code + '</script>').join('')
     + '</head><body' + (shell?.bodyAttributes ?? '') + '><div id="__dsh_preview_root"></div><script type="module" src="'
     + viteVirtualUrl('entry') + '"></script></body></html>'

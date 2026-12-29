@@ -18,9 +18,6 @@
  */
 
 import type { Adapter } from '../../types.ts'
-import { discoverVue, planVue, probeVue } from '../preflight.ts'
-import { impactVue } from '../impact/index.ts'
-import { startVueVite } from './runtime.ts'
 
 export const vueViteAdapter: Adapter = {
   id: 'vue-vite',
@@ -28,9 +25,11 @@ export const vueViteAdapter: Adapter = {
   strategies: ['isolated'],
   // 与旧 ID 分支一致：vue-* 全部接受。
   features: { scenarios: true, targetAssertions: true, isolatedTarget: true },
-  probe: (ctx, target) => probeVue(ctx, 'vite', target),
-  discover: discoverVue,
-  plan: (ctx, target, scenario, options) => planVue(ctx, target, 'vite', scenario, options),
-  start: startVueVite,
-  impact: impactVue,
+  probe: async (ctx, target) =>
+    (await import('../preflight.ts')).probeVue(ctx, 'vite', target),
+  discover: async (...args) => (await import('../preflight.ts')).discoverVue(...args),
+  plan: async (ctx, target, scenario, options) =>
+    (await import('../preflight.ts')).planVue(ctx, target, 'vite', scenario, options),
+  start: async (...args) => (await import('./runtime.ts')).startVueVite(...args),
+  impact: async (...args) => (await import('../impact/index.ts')).impactVue(...args),
 }

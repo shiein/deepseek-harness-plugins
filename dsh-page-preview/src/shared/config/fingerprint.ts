@@ -7,7 +7,8 @@
 import { createHash } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
-import { resolveProjectPath } from './paths.ts'
+import { mapBatches } from '../batches.ts'
+import { canonicalPath, isWithinRoot, projectResolver } from './paths.ts'
 import type { ProjectConfig } from './schema.ts'
 import type { Strategy } from '../contracts.ts'
 import { fingerprintJson } from '../fingerprint.ts'
@@ -44,41 +45,45 @@ export function fingerprintExecutionItems(items: ExecutionItems): string {
 export async function collectExecutionItems(appRoot: string, project: ProjectConfig): Promise<ExecutionItems> {
   const root = await realpath(appRoot)
   if (!(await stat(root)).isDirectory()) throw new Error('Execution application root must be a directory')
+  const check = await projectResolver(root, project.runtime.dependencyRoots)
   const items: ExecutionItems = { version: 2, files: {}, bindings: { appRoot: root, handlers: {} } }
   if (project.runtime.command) {
     const command = project.runtime.command
-    const cwd = await resolveProjectPath(appRoot, command.cwd, project.runtime.dependencyRoots)
+    const cwd = await check(command.cwd)
     if (!(await stat(cwd)).isDirectory()) throw new Error('Execution working directory must be an existing directory')
     items.command = { executable: command.executable, args: [...command.args], cwd: command.cwd }
     items.bindings.cwd = cwd
   }
   if (project.runtime.env !== undefined) items.env = { ...project.runtime.env }
   const module = async (path: string) => {
-    const resolved = await resolveProjectPath(appRoot, path, project.runtime.dependencyRoots)
+    const resolved = await check(path)
     if (/^\.env(?:\.|$)/.test(basename(resolved))) throw new Error('Environment files cannot be execution modules')
     if (!Object.hasOwn(items.files, resolved)) items.files[resolved] = createHash('sha256').update(await readFile(resolved)).digest('hex')
     return { path, resolved }
   }
   if (project.runtime.setup !== undefined) items.bindings.setup = await module(project.runtime.setup)
-  const handlers: Array<[string, { path: string; resolved: string }]> = []
-  for (const [name, scenario] of Object.entries(project.scenarios ?? {})) {
-    if (scenario.handlers !== undefined) handlers.push([name, await module(scenario.handlers)])
-  }
-  items.bindings.handlers = Object.fromEntries(handlers)
+  const handlers = Object.entries(project.scenarios ?? {}).flatMap(([name, scenario]) =>
+    scenario.handlers === undefined ? [] : [{ name, path: scenario.handlers }])
+  items.bindings.handlers = Object.fromEntries(await mapBatches(handlers, async item =>
+    [item.name, await module(item.path)] as const))
   // 构建配置在 Runner 中作为 Node 代码执行（方案 §13），改动后必须重新批准；只哈希字节，不加载。
-  const buildConfig: string[] = []
-  for (const name of [...VITE_CONFIG_NAMES, ...CLI_CONFIG_NAMES]) {
-    const file = join(root, name)
-    let bytes: Buffer
+  const configs = await Promise.all([...VITE_CONFIG_NAMES, ...CLI_CONFIG_NAMES].map(async name => {
+    const file = await canonicalPath(join(root, name))
+    if (!isWithinRoot(root, file) || /^\.env(?:\.|$)/.test(basename(file))) {
+      throw new Error('Build configuration must resolve within the application and outside environment files')
+    }
     try {
-      bytes = await readFile(file)
+      if (!(await stat(file)).isFile()) throw new Error('Build configuration must be a regular file')
     } catch (error) {
-      if (error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR')) continue
+      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
       throw error
     }
-    items.files[file] = createHash('sha256').update(bytes).digest('hex')
-    buildConfig.push(name)
-  }
+    const digest = createHash('sha256').update(await readFile(file)).digest('hex')
+    const original = join(root, name)
+    items.files[original] = original === file ? digest : fingerprintJson({ file, digest })
+    return name
+  }))
+  const buildConfig = configs.filter(name => name !== undefined)
   if (buildConfig.length) items.bindings.buildConfig = buildConfig
   return items
 }

@@ -6,7 +6,7 @@ import { realpath } from 'node:fs/promises'
 import { extname, join, relative, resolve } from 'node:path'
 import semver from 'semver'
 import { installedPackageVersion, projectDependencyNames, readProjectManifest, readProjectText } from '../../shared/profile.ts'
-import { isWithinRoot, resolveProjectPath } from '../../shared/config/paths.ts'
+import { isWithinRoot, projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { parseHtmlSource } from '../../shared/html.ts'
 import { readVueBuildConfig } from './readonly-config.ts'
 import { findUiKitProfile, isolationExcludedPackages, uiKitProfiles } from './ui-kits/registry.ts'
@@ -32,6 +32,7 @@ export interface VueAppInfo {
   unresolved: string[]
 }
 export interface VueDetectionOptions {
+  config?: Awaited<ReturnType<typeof readVueBuildConfig>>
   workspaceRoot?: string
   entry?: string
   buildHost?: 'vite' | 'vue-cli'
@@ -55,14 +56,13 @@ export async function detectVueApp(appRoot: string, options: VueDetectionOptions
   }
   if (major === 'unknown') result.unresolved.push('Installed Vue version is missing or outside Vue 2.6/2.7/3')
   if (result.isolationExcluded.length) result.unresolved.push('Framework requires project strategy; isolation is excluded')
-  const allConfig = await readVueBuildConfig(root)
-  const hosts = [
-    ...(dependencies.has('vite') || allConfig.files.some(file => /\/vite\.config\./.test(file)) ? ['vite' as const] : []),
-    ...(dependencies.has('@vue/cli-service') || allConfig.files.some(file => /\/vue\.config\./.test(file)) ? ['vue-cli' as const] : []),
-  ]
+  const allConfig = options.config ?? await readVueBuildConfig(root)
+  const vite = dependencies.has('vite') || allConfig.files.some(file => /[\\/]vite\.config\./.test(file))
+  const cli = dependencies.has('@vue/cli-service') || allConfig.files.some(file => /[\\/]vue\.config\./.test(file))
+  const hosts = [...(vite ? ['vite' as const] : []), ...(cli ? ['vue-cli' as const] : [])]
   const host = options.buildHost ?? (hosts.length === 1 ? hosts[0] : undefined)
   if (hosts.length > 1 && !options.buildHost) result.unresolved.push('Several build hosts are candidates; select one explicitly')
-  const config = host ? await readVueBuildConfig(root, host) : allConfig
+  const config = host && hosts.length > 1 && !options.config ? await readVueBuildConfig(root, host) : allConfig
   result.unresolved.push(...config.unresolved)
   if (host === 'vite') {
     const viteVersion = await version('vite')
@@ -91,7 +91,8 @@ export async function detectVueApp(appRoot: string, options: VueDetectionOptions
       if (html.inlineScripts.some(script => script.module)) {
         entryProblem('Inline HTML module scripts require an explicit runtime.entry')
       }
-      const base = new URL(relative(config.root ?? root, canonical).split('/').map(encodeURIComponent).join('/'), 'http://preview.invalid/')
+      const base = new URL(projectRelative(config.root ?? root, canonical)
+        .split('/').map(encodeURIComponent).join('/'), 'http://preview.invalid/')
       let documentBase: URL
       try { documentBase = html.base === undefined ? base : new URL(html.base, base) } catch { entryProblem('Invalid HTML base requires explicit runtime.entry'); return }
       for (const script of html.references.filter(value => value.kind === 'script' && value.module && !value.preload)) {

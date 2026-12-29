@@ -114,7 +114,8 @@ export function resolveModuleSpecifier(config: ReadonlyBuildConfig, dependencies
 }
 
 /** entryFile 相对应用根；绝对路径也必须通过同一真实范围检查。 */
-export async function parseEntryRegistrations(appRoot: string, entryFile: string): Promise<EntryReplayResult> {
+export async function parseEntryRegistrations(appRoot: string, entryFile: string,
+  provided?: Awaited<ReturnType<typeof readReactBuildConfig>>): Promise<EntryReplayResult> {
   const root = await realpath(appRoot)
   const file = await resolveProjectPath(root, relative(root, resolve(root, entryFile)) || '.')
   const source = await readProjectText(file, root)
@@ -129,7 +130,7 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
   const kind = /\.tsx$/i.test(file) ? ts.ScriptKind.TSX
     : /\.[cm]?ts$/i.test(file) ? ts.ScriptKind.TS : ts.ScriptKind.JSX
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind)
-  const config = await readReactBuildConfig(root)
+  const config = provided ?? await readReactBuildConfig(root)
   result.diagnostics.push(...config.unresolved)
   const manifest = join(root, 'package.json')
   const dependencies = new Set(projectDependencyNames(await readProjectManifest(manifest, root), manifest))
@@ -500,7 +501,10 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
       const declaration = constants.get(name)
       const statement = declaration?.parent?.parent
       if (statement && ts.isVariableStatement(statement)) {
-        result.draft.declarations.push({ name, source: statement.getText(tree), position: statement.end })
+        if (declaration) {
+          const source = 'const ' + declaration.getText(tree)
+          result.draft.declarations.push({ name, source, position: declaration.end })
+        }
       }
     }
   }

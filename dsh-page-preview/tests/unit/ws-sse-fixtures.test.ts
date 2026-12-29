@@ -187,3 +187,49 @@ test('scenario schema accepts ws/sse channels and rejects malformed ones', () =>
     assert.equal(scenarioConfigSchema.safeParse(bad).success, false, JSON.stringify(bad))
   }
 })
+
+test('fragmented input over 1 MiB with interleaved Pong closes with RFC 6455 1009 and reports once (F8)', async t => {
+  let reported = 0
+  const f = await wsServer(t, [{ path: '/api/push', replies: [{ match: 'ping', data: 'pong' }] }],
+    () => { reported += 1 })
+  const port = Number(f.url.split(':').pop())
+  const socket = connect(port, '127.0.0.1')
+  t.after(() => socket.destroy())
+  const chunks: Buffer[] = []
+  const closed = new Promise<Buffer>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('no close frame within 5s')), 5000)
+    let handshakeDone = false
+    socket.on('data', chunk => {
+      chunks.push(chunk)
+      const all = Buffer.concat(chunks)
+      if (!handshakeDone) {
+        const end = all.indexOf('\r\n\r\n')
+        if (end < 0) return
+        assert.ok(all.subarray(0, end).toString('utf8').includes(' 101 '), 'fixture handshake must be 101')
+        handshakeDone = true
+        chunks.length = 0
+        chunks.push(all.subarray(end + 4))
+        const first = Buffer.alloc(14 + 1024 * 1024)
+        first[0] = 1
+        first[1] = 0xff
+        first.writeBigUInt64BE(1048576n, 2)
+        const pong = Buffer.from([0x8a, 0x80, 0, 0, 0, 0])
+        const last = Buffer.from([0x80, 0x81, 0, 0, 0, 0, 65])
+        socket.write(Buffer.concat([first, pong, last, last]))
+        return
+      }
+      const frame = Buffer.concat(chunks)
+      if (frame.length >= 2 && (frame[0]! & 0x0f) === 0x8 && frame.length >= 2 + (frame[1]! & 0x7f)) {
+        clearTimeout(timer)
+        resolve(frame)
+      }
+    })
+    socket.on('error', reject)
+  })
+  socket.write('GET /api/push HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\n'
+    + 'Connection: Upgrade\r\nSec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\n'
+    + 'Sec-WebSocket-Version: 13\r\n\r\n')
+  const frame = await closed
+  assert.equal((frame[2]! << 8) | frame[3]!, 1009, 'oversized frames must close with RFC 6455 1009')
+  assert.equal(reported, 1, 'the oversized frame must be reported exactly once')
+})

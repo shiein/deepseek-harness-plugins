@@ -15,7 +15,7 @@ export interface PanelRemote {
   catalog(sessionId: string): Promise<RemoteResult<Catalog>>
   follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
   stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
-  open(sessionId: string, request: PanelSuggestionOpen): Promise<RemoteResult<PanelOpenReply>>
+  open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
   refresh(sessionId: string, request: PanelRefreshRequest): Promise<RemoteResult<PanelRefreshReply>>
 }
 
@@ -23,10 +23,10 @@ export interface PanelRemote {
 export interface PanelController {
   readonly sessionId: string
   readonly catalog: () => Promise<RemoteResult<Catalog>>
-  readonly follow: (signal: AbortSignal) => RemoteStreamHandle<PanelSnapshot, never>
+  readonly follow: (signal: AbortSignal) => PanelStream
   readonly stop: (previewId: string) => Promise<RemoteResult<PanelStopReply>>
   /** R5-6：建议候选一键打开；点击即授权意图，执行指纹审批仍在 Host 走官方接缝。 */
-  readonly open: (request: PanelSuggestionOpen) => Promise<RemoteResult<PanelOpenReply>>
+  readonly open: (request: PanelSuggestionOpen, signal?: AbortSignal) => Promise<RemoteResult<PanelOpenReply>>
   readonly refresh: (request: PanelRefreshRequest) => Promise<RemoteResult<PanelRefreshReply>>
   /** 在 DSH Browser 页签中打开预览地址（Client UI 动作，不经 Host Remote）。 */
   readonly openInBrowser: (url: string) => void
@@ -34,13 +34,14 @@ export interface PanelController {
 
 export function createPanelController(remote: PanelRemote, sessionId: string,
   openInBrowser: (url: string) => void,
+  follow: (sessionId: string, signal: AbortSignal) => PanelStream = (id, signal) => remote.follow(id, signal),
 ): PanelController {
   return {
     sessionId,
     catalog: () => remote.catalog(sessionId),
-    follow: signal => remote.follow(sessionId, signal),
+    follow: signal => follow(sessionId, signal),
     stop: previewId => remote.stop(sessionId, previewId),
-    open: request => remote.open(sessionId, request),
+    open: (request, signal) => remote.open(sessionId, request, signal),
     refresh: request => remote.refresh(sessionId, request),
     openInBrowser,
   }
@@ -65,4 +66,76 @@ export function badgeLabel(t: (key: string) => string, kind: 'state' | 'freshnes
 
 export function stoppable(state: string): boolean {
   return !['stopped', 'failed'].includes(state)
+}
+
+type PanelStream = AsyncIterable<PanelSnapshot> & { dispose(): void }
+
+/** 自动打开和面板共用一个 Remote 流。每个订阅独立取消，最后一人离开时释放传输。 */
+export function shareFollow(remote: Pick<PanelRemote, 'follow'>) {
+  interface Feed {
+    listeners: Set<() => void>
+    current?: PanelSnapshot
+    done: boolean
+    error?: unknown
+    abort: AbortController
+  }
+  const feeds = new Map<string, Feed>()
+  const pump = async (id: string, feed: Feed) => {
+    let stream: PanelStream | undefined
+    const dispose = () => stream?.dispose()
+    try {
+      stream = remote.follow(id, feed.abort.signal)
+      feed.abort.signal.addEventListener('abort', dispose, { once: true })
+      for await (const snapshot of stream) {
+        if (feed.abort.signal.aborted) break
+        feed.current = snapshot
+        for (const wake of feed.listeners) wake()
+      }
+    } catch (error) { feed.error = error }
+    finally {
+      feed.done = true
+      if (feeds.get(id) === feed) feeds.delete(id)
+      for (const wake of feed.listeners) wake()
+      feed.abort.signal.removeEventListener('abort', dispose)
+      if (!feed.abort.signal.aborted) dispose()
+    }
+  }
+  return (id: string, signal: AbortSignal): PanelStream => {
+    const feed: Feed = feeds.get(id) ?? { listeners: new Set(), done: false, abort: new AbortController() }
+    let disposed = false
+    let wake: (() => void) | undefined
+    const notify = () => wake?.()
+    const dispose = () => {
+      if (disposed) return
+      disposed = true
+      signal.removeEventListener('abort', dispose)
+      feed.listeners.delete(notify)
+      notify()
+      if (!feed.listeners.size) {
+        if (feeds.get(id) === feed) feeds.delete(id)
+        feed.abort.abort()
+      }
+    }
+    feed.listeners.add(notify)
+    signal.addEventListener('abort', dispose, { once: true })
+    if (signal.aborted) dispose()
+    else if (!feeds.has(id)) {
+      feeds.set(id, feed)
+      void pump(id, feed)
+    }
+    return { dispose, async *[Symbol.asyncIterator]() {
+      let last: PanelSnapshot | undefined
+      try {
+        while (!disposed) {
+          if (feed.current && last !== feed.current) {
+            last = feed.current
+            yield last
+          } else if (feed.done) {
+            if ('error' in feed) throw feed.error
+            break
+          } else await new Promise<void>(resolve => { wake = resolve })
+        }
+      } finally { dispose() }
+    } }
+  }
 }

@@ -1,7 +1,7 @@
 /** 最小预览面板 body（方案 §10）：会话状态流驱动；停止按钮走与工具相同的 owner 路径。 */
 import { splitScene } from '../shared/roles.ts'
 import { PageCatalog, RoleTabs, OfflineControls } from './catalog.ts'
-import { createElement, useEffect, useState } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
 import type { PanelController } from './view-model.ts'
 import type { PanelSnapshot } from './protocol.ts'
 import { badgeLabel, readinessLabel, stoppable } from './view-model.ts'
@@ -57,14 +57,16 @@ export function PreviewPanel(props: PreviewPanelProps) {
   // 进行中的停止/打开（按预览或建议序号），按钮期间禁用，避免重复请求。
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
   const [copiedUrl, setCopiedUrl] = useState<string | undefined>(undefined)
-  const run = (key: string, task: () => Promise<string | undefined>) => {
+  const lifetime = useRef(new AbortController())
+  const run = (key: string, task: (signal: AbortSignal) => Promise<string | undefined>) => {
     if (pending.has(key)) return
     setError(undefined)
     setPending(current => new Set(current).add(key))
-    void task()
-      .then(message => { if (message !== undefined) setError(message) })
-      .catch(failure => setError(String(failure)))
-      .finally(() => setPending(current => {
+    const { signal } = lifetime.current
+    void Promise.resolve().then(() => task(signal))
+      .then(message => { if (!signal.aborted && message !== undefined) setError(message) })
+      .catch(failure => !signal.aborted && setError(String(failure)))
+      .finally(() => !signal.aborted && setPending(current => {
         const next = new Set(current)
         next.delete(key)
         return next
@@ -74,20 +76,23 @@ export function PreviewPanel(props: PreviewPanelProps) {
     // tsconfig 不含 DOM lib（Host 与 Client 共用一份）；这里只需剪贴板的 writeText。
     const clipboard = (globalThis as { navigator?: { clipboard?: ClipboardLike } }).navigator?.clipboard
     if (!clipboard) { setError(t('copyUrl') + ': clipboard unavailable'); return }
+    const { signal } = lifetime.current
     void clipboard.writeText(url).then(() => {
+      if (signal.aborted) return
       setCopiedUrl(url)
-      setTimeout(() => setCopiedUrl(current => (current === url ? undefined : current)), 1500)
-    }, (failure: unknown) => setError(String(failure)))
+      setTimeout(() => !signal.aborted && setCopiedUrl(current => (current === url ? undefined : current)), 1500)
+    }, (failure: unknown) => !signal.aborted && setError(String(failure)))
   }
   useEffect(() => {
-    const control = new AbortController()
+    const control = lifetime.current = new AbortController()
     const delays = [500, 1000, 2000, 4000, 8000]
     let attempt = 0
     let disconnected = false
     void (async () => {
       while (!control.signal.aborted) {
-        const stream = props.follow(control.signal)
+        let stream
         try {
+          stream = props.follow(control.signal)
           for await (const item of stream) {
             if (control.signal.aborted) break
             attempt = 0
@@ -99,7 +104,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
           disconnected = true
           setError(t('reconnecting') + ': ' + String(failure))
         } finally {
-          stream.dispose()
+          stream?.dispose()
         }
         if (control.signal.aborted) break
         const wait = delays[Math.min(attempt, delays.length - 1)]!
@@ -138,7 +143,10 @@ export function PreviewPanel(props: PreviewPanelProps) {
             e('button', {
               style: styles.link,
               title: t('openInBrowser'),
-              onClick: () => props.openInBrowser(preview.url!),
+              onClick: () => run('browser:' + preview.previewId, async () => {
+                await props.openInBrowser(preview.url!)
+                return undefined
+              }),
             }, preview.url),
             e('button', { style: styles.button, onClick: () => copyUrl(preview.url!) },
               copiedUrl === preview.url ? t('copied') : t('copyUrl'))),
@@ -208,15 +216,15 @@ export function PreviewPanel(props: PreviewPanelProps) {
           row.relation === '' ? null : e('div', { style: styles.meta }, row.relation),
           row.open === undefined ? null : e('button', {
             style: styles.button,
-            disabled: pending.has('open:' + index),
-            'aria-busy': pending.has('open:' + index),
-            onClick: () => run('open:' + index, async () => {
-              const reply = await props.open({ ...row.open!, catalog: true })
+            disabled: pending.has('open:' + JSON.stringify(row.open)),
+            'aria-busy': pending.has('open:' + JSON.stringify(row.open)),
+            onClick: () => run('open:' + JSON.stringify(row.open), async signal => {
+              const reply = await props.open({ ...row.open!, catalog: true }, signal)
               if (!reply.ok) return reply.error.message
               if (reply.value.status === 'ok') return undefined
               return reply.value.diagnostics.map(value => value.message).join('; ') || reply.value.status
             }),
-          }, pending.has('open:' + index) ? t('working') : t('openSuggestion'))))),
+          }, pending.has('open:' + JSON.stringify(row.open)) ? t('working') : t('openSuggestion'))))),
         snapshot.suggestionsOmitted === undefined || snapshot.suggestionsOmitted === 0 ? null
           : e('div', { style: styles.meta }, '+' + snapshot.suggestionsOmitted + ' ' + t('suggestionsOmitted')))
     })(),

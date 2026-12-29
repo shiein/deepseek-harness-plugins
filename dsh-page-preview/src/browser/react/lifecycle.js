@@ -93,7 +93,7 @@ export async function startReactPreview(options) {
     checkSignal(options.signal)
     var contextualScene = options.scenario && ['identity', 'permissions', 'state', 'locale']
       .some(function (name) { return options.scenario[name] !== undefined })
-    if (contextualScene && !['createContext', 'applyScenario']
+    if (contextualScene && !['install', 'createContext', 'applyScenario']
       .some(function (name) { return typeof setup[name] === 'function' }))
       throw new Error('[dsh-page-preview] scenario data requires an explicit setup binding hook')
     // Role-aware projects explicitly reset their own storage before creating stores or importing the target.
@@ -140,8 +140,8 @@ export async function startReactPreview(options) {
       && typeof context.wrap !== 'object' && typeof context.wrap !== 'function')
       throw new Error('[dsh-page-preview] invalid context.wrap')
     checkSignal(options.signal)
-    var mounting = { props: props, wrap: context.wrap }
-    mounted = prepared.mount(el, Target, mounting)
+    var mounting = { props: props, wrap: context.wrap, signal: options.signal }
+    mounted = await prepared.mount(el, Target, mounting)
     await runtime.nextTick()
     checkSignal(options.signal)
     if (options.onMounted) options.onMounted({ framework: 'react' })

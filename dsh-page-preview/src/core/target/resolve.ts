@@ -12,7 +12,7 @@ import { stat, realpath } from 'node:fs/promises'
 import { basename, relative, resolve } from 'node:path'
 import { targetSelectorSchema } from '../../shared/plan-schema.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
-import { canonicalPath, resolveProjectPath } from '../../shared/config/paths.ts'
+import { canonicalPath, projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { localRoute, loopbackUrl, matchesRoute } from '../../shared/route.ts'
 import type { EffectiveProjectConfig } from '../../shared/config/loader.ts'
 import type { TargetConfig } from '../../shared/config/schema.ts'
@@ -86,7 +86,7 @@ export async function resolveTarget(
         }
       } else file = await resolveProjectPath(appRoot, selector.path, config.project.runtime.dependencyRoots)
       if (!await sourceExists(file)) continue
-      const scoped: TargetSelector = { ...selector, path: relative(appRoot, file) }
+      const scoped: TargetSelector = { ...selector, path: projectRelative(appRoot, file) }
       for (const definition of targets) if (definition.selector.kind === 'file' && definition.selector.exportName === selector.exportName) {
         const configured = await resolveProjectPath(appRoot, definition.selector.path, config.project.runtime.dependencyRoots)
         if (configured === file) {

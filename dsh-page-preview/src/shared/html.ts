@@ -47,13 +47,17 @@ export function parseHtmlSource(source: string): HtmlSource {
 
 /** 不把注释、属性值、脚本文本中的 <head> 当作入口；无显式 head 时仍保留 doctype 位置。 */
 export function bootstrapInsertionPoint(source: string): number {
+  // 常规文档的开头仅含可选 doctype、html 与 head，复杂标记交给完整解析器。
+  const prefix = /^\s*(?:<!doctype\s+html\s*>\s*)?(?:<html\s*>\s*)?<head\s*>/i.exec(source)
+  if (prefix) return prefix[0].length
   const document = parse(source, { sourceCodeLocationInfo: true })
-  const all = [...elements(document)]
-  for (const name of ['head', 'html']) {
-    const node = all.find(value => value.tagName === name)
-    const end = node?.sourceCodeLocation?.startTag?.endOffset
-    if (end !== undefined) return end
+  let html: number | undefined
+  for (const node of elements(document)) {
+    const end = node.sourceCodeLocation?.startTag?.endOffset
+    if (node.tagName === 'head' && end !== undefined) return end
+    if (node.tagName === 'html') html = end
   }
+  if (html !== undefined) return html
   const doctype = document.childNodes.find(node => node.nodeName === '#documentType')
   return doctype?.sourceCodeLocation?.endOffset ?? 0
 }

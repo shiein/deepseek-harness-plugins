@@ -69,6 +69,7 @@ function framePage(frame: { pagePath: string; width: number; height: number }): 
 }
 
 export interface ResponseLayer {
+  close(): void
   /** 作为 connect/express 风格中间件挂到 Vite / webpack-dev-server / 自有静态服务前面。 */
   middleware: Middleware
   /** 改写文档响应：注入 bootstrap、附加 CSP、按 frameAncestors 处理帧限制头。 */
@@ -83,9 +84,13 @@ export function createResponseLayer(options: ResponseLayerOptions): ResponseLaye
   const marker = '/*__DSH_PREVIEW_CONFIG__*/ null'
   if (!options.bootstrapScript.includes(marker)) throw new Error('Bootstrap config marker is missing')
   if (options.assertions?.length && (!Number.isSafeInteger(options.targetDeadlineMs) || options.targetDeadlineMs! < 1 || options.targetDeadlineMs! > 2147483647)) throw new Error('Target assertions require a bounded deadline')
+  const offset = options.bootstrapScript.indexOf(marker)
+  const before = options.bootstrapScript.slice(0, offset)
+  const after = options.bootstrapScript.slice(offset + marker.length)
   const script = () => {
     const profile = options.offline?.()
-    return options.bootstrapScript.replace(marker, () => JSON.stringify({
+    return before + JSON.stringify({
+    isolated: options.buildState !== undefined,
     previewId: options.previewId,
     nonce: options.nonce,
     seq: options.buildState?.().seq,
@@ -94,24 +99,28 @@ export function createResponseLayer(options: ResponseLayerOptions): ResponseLaye
     pageTextLimit: PAGE_TEXT_LIMIT,
     ...(options.serviceWorker === 'allow' ? { serviceWorker: true } : {}),
     ...(options.assertions?.length ? { assertions: options.assertions, targetDeadlineMs: options.targetDeadlineMs } : {}),
-  }).replaceAll('<', '\\u003c'))
+  }).replaceAll('<', '\\u003c') + after
   }
   const policy = `${buildCsp(options.csp)}; ${buildFrameAncestors(options.frameAncestors)}`
   const layer: ResponseLayer = {
+    close: channel.close,
     middleware(req, res, next) {
       if (!isAllowedHost(req.headers.host, options.allowedHosts)) {
         res.statusCode = 403
         res.end()
         return
       }
+      let path: string | undefined
+      if (req.method === 'GET' && (options.offlinePage || options.frame)
+        && req.url?.startsWith('/__dsh_preview/')) path = req.url.split('?', 1)[0]
       if (options.offlinePage && options.offline?.() && req.method === 'GET'
-        && new URL(req.url ?? '/', 'http://preview.invalid').pathname === '/__dsh_preview/display') {
+        && path === '/__dsh_preview/display') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...layer.documentHeaders() })
         res.end(displayPage(options.offlinePage))
         return
       }
       if (options.frame !== undefined && req.method === 'GET'
-        && new URL(req.url ?? '/', 'http://preview.invalid').pathname === '/__dsh_preview/frame') {
+        && path === '/__dsh_preview/frame') {
         res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', ...layer.documentHeaders() })
         res.end(framePage(options.frame))
         return

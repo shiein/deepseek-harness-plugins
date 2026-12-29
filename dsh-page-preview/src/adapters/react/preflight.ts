@@ -28,8 +28,7 @@ import { applyViteEvidence, unverifiedViteFacts } from './vite/profile.ts'
 import { inspectScenarioFixtures } from '../../scenario/preflight.ts'
 import { resolveHandlerModule } from '../../scenario/handlers.ts'
 import { localRoute, matchesRoute } from '../../shared/route.ts'
-import { readRouteMap } from './impact/route-map.ts'
-import { detectProjectMocks, describeProjectMocks } from '../../core/profile/project-mocks.ts'
+import { detectProjectMocks, describeProjectMocks, hasMsw } from '../../core/profile/project-mocks.ts'
 import { projectMockEscapes, projectMockFiles, projectMockManifest } from '../vite/project-mock.ts'
 
 type Host = 'vite'
@@ -117,8 +116,9 @@ export function reactCandidateCapabilities(refreshMode: RefreshMode = 'hmr'): Ca
     network: reactNetworkCoverage(false),
   }
 }
-async function inspect(ctx: AdapterContext): Promise<ReactAppInfo | undefined> {
-  return detectReactApp(ctx.appRoot, { workspaceRoot: ctx.workspaceRoot,
+async function inspect(ctx: AdapterContext,
+  config?: Awaited<ReturnType<typeof readReactBuildConfig>>): Promise<ReactAppInfo | undefined> {
+  return detectReactApp(ctx.appRoot, { ...(config ? { config } : {}), workspaceRoot: ctx.workspaceRoot,
     ...(ctx.config.project.runtime.entry ? { entry: ctx.config.project.runtime.entry } : {}) })
 }
 export async function probeReact(ctx: AdapterContext, target?: ResolvedTarget): Promise<ProbeResult> {
@@ -173,7 +173,8 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
   const requested = target.selector
   const selector = requested.kind === 'registered'
     ? ctx.config.project.targets?.find(value => value.id === requested.id)?.selector : requested
-  const info = await inspect(ctx)
+  const buildConfig = await readReactBuildConfig(ctx.appRoot)
+  const info = await inspect(ctx, buildConfig)
   if (!info || info.buildHost.kind !== 'vite') issue(DiagnosticCode.toolchainMismatch,
     'React and the Vite build host are missing or ambiguous',
     dependencyHint)
@@ -201,6 +202,7 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
     if (concrete === undefined) issue(DiagnosticCode.configInvalid,
       'React route target must be a concrete local route; missing params and external routes are not inferred')
     else {
+      const { readRouteMap } = await import('./impact/route-map.ts')
       const map = await readRouteMap(ctx.appRoot, info?.entry)
       const matched = map.routes.filter(entry => matchesRoute(entry.path, concrete))
       const components = [...new Set(matched.map(entry => entry.component))]
@@ -236,7 +238,6 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
   }
   const files: Record<string, string> = {}
   const sceneFiles = new Map<string, string>()
-  const buildConfig = await readReactBuildConfig(ctx.appRoot)
   let setupStyleGaps: { file: string, specifiers: string[] } | undefined
   let generatedSetup: { entry: string, hash: string } | undefined
   let generatedNotes: string[] = []
@@ -295,7 +296,7 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
       if (parsed.invalid || !parsed.exports.includes('default'))
         issue(DiagnosticCode.configInvalid, 'Setup must have valid syntax and a default export; it was not executed')
       else if (info?.entry) {
-        const gaps = await missingSetupStyles(ctx.appRoot, info.entry, file, buildConfig)
+        const gaps = options?.verifyBindings ? [] : await missingSetupStyles(ctx.appRoot, info.entry, file, buildConfig)
           .catch(() => [] as string[])
         if (gaps.length) setupStyleGaps = { file: projectRelative(ctx.appRoot, file), specifiers: gaps }
       }
@@ -303,7 +304,8 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
   } else if (info?.entry) {
     await text(info.entry)
     // §0.3 第 10 条：未配置 setup 时自动使用从入口生成的 setup，摘要并入执行指纹审批；无法生成时走手写路径。
-    const built = await buildGeneratedSetup(ctx.appRoot, info.entry, info.react.major, viteResolvableImport)
+    const built = await buildGeneratedSetup(ctx.appRoot, info.entry, info.react.major, viteResolvableImport,
+      buildConfig)
     const replay = 'reason' in built
       ? built.replay ?? await parseEntryRegistrations(ctx.appRoot, info.entry) : built.replay
     if (!('reason' in built)) {
@@ -343,12 +345,9 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
       issue(DiagnosticCode.dependencyMissing, 'Configured React style must be an existing stylesheet')
   }
   const config = buildConfig
-  for (const file of config.files) await text(file)
   const lockfiles = ['package.json', 'tsconfig.json', 'jsconfig.json', 'package-lock.json',
     'pnpm-lock.yaml', 'yarn.lock']
-  for (const path of lockfiles) {
-    await text(join(ctx.appRoot, path))
-  }
+  await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(text))
   if (config.files.length > 1)
     issue(DiagnosticCode.ambiguousTarget, 'Several build config files exist; selecting one is not implemented')
   if (options?.viewport !== undefined) {
@@ -384,7 +383,8 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
     'Business HTTP globs: ' + JSON.stringify(scene.businessPaths ?? []) +
       '; document/module resources take precedence'] : []
   const unverified = unverifiedViteFacts(toolchain).length > 0
-  const mockSources = await detectProjectMocks(ctx.appRoot)
+  const mockSources = options?.verifyBindings && typeof buildConfig.mockPlugin !== 'object'
+    ? [] : await detectProjectMocks(ctx.appRoot)
   // F6：插件实际枚举的 mock 文件相对导入越出 mockPath 时，复制副本必解析失败、插件静默
   // 降级为空表（3.0.2 无可读路由表可核实）——计划层不声明 project 覆盖并如实诊断。
   const mockEscapes = typeof buildConfig.mockPlugin === 'object'
@@ -393,7 +393,8 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
     .some(source => source.kind === 'vite-plugin-mock' && source.confidence === 'confirmed')
   const mockPluginReady = typeof buildConfig.mockPlugin === 'object'
     && mockPluginConfirmed && mockEscapes.length === 0
-  const mswDetected = mockSources.some(source => source.kind === 'msw')
+  // 与 worker 共用执行判据，避免目录扫描截断或仅有构建配置引用造成覆盖声明与实际执行不一致。
+  const mswDetected = await hasMsw(ctx.appRoot)
   if (mockPluginReady && typeof buildConfig.mockPlugin === 'object') {
     for (const file of await projectMockFiles(ctx.appRoot, buildConfig.mockPlugin.mockPath)) await text(file)
     const manifest = await projectMockManifest(ctx.appRoot)

@@ -1,7 +1,7 @@
 /** 应用画像与工作区识别（方案 §5.1、§8、§11）；仅 JSON/YAML/文件元数据，绝不加载构建配置或运行脚本。 */
-import { lstat, readFile, realpath } from 'node:fs/promises'
+import { lstat, open, readFile, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
-import { parse as parseYaml } from 'yaml'
+import { mapBatches } from './batches.ts'
 import semver from 'semver'
 import { isWithinRoot, projectRelative, resolveProjectPath } from './config/paths.ts'
 import { scanProjectFiles } from './project-files.ts'
@@ -35,7 +35,7 @@ function object(value: unknown): ObjectData {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected metadata object')
   return value as ObjectData
 }
-async function textFile(file: string, root?: string): Promise<string | undefined> {
+async function checkedFile(file: string, root?: string): Promise<string | undefined> {
   let canonical: string
   try { canonical = await realpath(file) }
   catch (error) {
@@ -48,6 +48,22 @@ async function textFile(file: string, root?: string): Promise<string | undefined
     throw new ProjectReadError(file, error)
   }
   if (/^\.env(?:\.|$)/.test(basename(canonical)) || root && !isWithinRoot(root, canonical)) throw new ProjectReadError(file)
+  return canonical
+}
+
+export async function readProjectHeader(file: string, root: string): Promise<string | undefined> {
+  const canonical = await checkedFile(file, root)
+  if (!canonical) return undefined
+  const handle = await open(canonical, 'r')
+  try {
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(2048), 0, 2048, 0)
+    return buffer.toString('utf8', 0, bytesRead)
+  } finally { await handle.close() }
+}
+
+async function textFile(file: string, root?: string): Promise<string | undefined> {
+  const canonical = await checkedFile(file, root)
+  if (!canonical) return undefined
   try { return await readFile(canonical, 'utf8') } catch (error) { throw new ProjectReadError(file, error) }
 }
 async function manifest(file: string, root?: string): Promise<ObjectData | undefined> {
@@ -87,11 +103,14 @@ export async function resolveInstalledPackage(root: string, workspace: string, n
 }
 
 /** 显式配置根即使不在自动扫描结果中，也以相同规则检查；不读取 .env。 */
-export async function inspectApp(workspaceRoot: string, appRoot: string, excludeRoots: readonly string[] = []): Promise<AppProfile> {
+export async function inspectApp(workspaceRoot: string, appRoot: string,
+  excludeRoots: readonly string[] = [], knownFiles?: string[]): Promise<AppProfile> {
   const workspace = await realpath(workspaceRoot)
   const root = await resolveProjectPath(workspace, relative(workspace, appRoot) || '.')
   const pkg = await manifest(join(root, 'package.json'), workspace)
-  const scan = await scanProjectFiles(root, 5000, excludeRoots)
+  const scan = knownFiles ? { limited: false, files: knownFiles.filter(file =>
+    isWithinRoot(root, file) && !excludeRoots.some(child => isWithinRoot(child, file))) }
+    : await scanProjectFiles(root, 5000, excludeRoots)
   const profile: AppProfile = {
     root: projectRelative(workspace, root) || '.', hasPackageJson: pkg !== undefined,
     languages: [], frameworks: [], buildTools: [], runtime: {}, existingPreview: [],
@@ -141,7 +160,7 @@ export async function inspectApp(workspaceRoot: string, appRoot: string, exclude
   return profile
 }
 
-export async function detectApps(workspaceRoot: string): Promise<AppProfile[]> {
+export async function detectApps(workspaceRoot: string, configured: string[] = []): Promise<AppProfile[]> {
   const workspace = await realpath(workspaceRoot)
   const pkg = await manifest(join(workspace, 'package.json'), workspace)
   const yamlSource = await textFile(join(workspace, 'pnpm-workspace.yaml'), workspace)
@@ -149,7 +168,7 @@ export async function detectApps(workspaceRoot: string): Promise<AppProfile[]> {
   try {
     const nodeWorkspaces = pkg?.workspaces
     const entries = Array.isArray(nodeWorkspaces) ? nodeWorkspaces : nodeWorkspaces === undefined ? [] : object(nodeWorkspaces).packages
-    const pnpm = yamlSource === undefined ? [] : object(parseYaml(yamlSource)).packages ?? []
+    const pnpm = yamlSource === undefined ? [] : object((await import('yaml')).parse(yamlSource)).packages ?? []
     if (!Array.isArray(entries) || !Array.isArray(pnpm)) throw new Error('Workspace packages must be arrays')
     for (const pattern of [...entries, ...pnpm]) {
       if (typeof pattern !== 'string') throw new Error('Workspace pattern must be a string')
@@ -175,13 +194,13 @@ export async function detectApps(workspaceRoot: string): Promise<AppProfile[]> {
     if (positive.some(pattern => matchesGlob(rel, pattern))) return true
     return root === workspace && (rootHasTool || scan.files.some(file => dirname(file) === root && (configTool(basename(file)) || /^index\.html?$/i.test(basename(file)))))
   }).sort()
-  const profiles: AppProfile[] = []
-  for (const root of selected) {
-    const profile = await inspectApp(workspace, root, selected.filter(child => child !== root && isWithinRoot(root, child)))
+  const boundaries = [...new Set([...selected, ...configured])]
+  return mapBatches(selected, async root => {
+    const nested = boundaries.filter(child => child !== root && isWithinRoot(root, child))
+    const profile = await inspectApp(workspace, root, nested, scan.limited ? undefined : scan.files)
     if (scan.limited) profile.unresolved?.push('Workspace root discovery was incomplete')
-    profiles.push(profile)
-  }
-  return profiles
+    return profile
+  }, 4)
 }
 
 function metadataObject(value: unknown, file: string): ObjectData {

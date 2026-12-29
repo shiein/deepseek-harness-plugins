@@ -83,11 +83,14 @@ export async function loadIgnoreMatcher(workspaceRoot: string, options: IgnoreOp
     base: '', regex: new RegExp('^' + name.replace(GLOB_CHAR, '\\$&') + '$'),
     anchored: false, dirOnly: true, negated: false,
   }))
+  const buckets = new Map<string, Rule[]>([['', rules]])
   const addRules = (base: string, label: string, source: string) => {
     const prefix = base ? base.replace(/\/?$/, '/') : ''
+    const bucket = buckets.get(prefix) ?? []
+    buckets.set(prefix, bucket)
     for (const [index, line] of source.split(/\r?\n/).entries()) {
       const rule = compileLine(line, prefix, label, index + 1, unsupported)
-      if (rule) rules.push(rule)
+      if (rule) bucket.push(rule)
     }
   }
   try { addRules('', '.gitignore', await readFile(join(workspaceRoot, '.gitignore'), 'utf8')) }
@@ -102,18 +105,24 @@ export async function loadIgnoreMatcher(workspaceRoot: string, options: IgnoreOp
       return false
     // 任一祖先目录命中忽略规则即整个子树被忽略（gitignore 目录语义）。
     const parts = clean.split('/')
-    const candidates: Array<{ path: string, dir: boolean }> = []
+    const candidates: Array<{ path: string, name: string, dir: boolean }> = []
     for (let index = 1; index <= parts.length; index++)
-      candidates.push({ path: parts.slice(0, index).join('/'), dir: index < parts.length || isDirectory })
+      candidates.push({ path: parts.slice(0, index).join('/'), name: parts[index - 1]!,
+        dir: index < parts.length || isDirectory })
     let ignored = false
-    for (const rule of rules) {
+    const applicable = [rules]
+    for (const part of candidates) {
+      const bucket = buckets.get(part.path + '/')
+      if (bucket) applicable.push(bucket)
+    }
+    for (const bucket of applicable) for (const rule of bucket) {
       for (const candidate of candidates) {
         // 子树规则只作用于其 base 之下；base 目录自身及其祖先不受其 .gitignore 约束。
         if (rule.base && !candidate.path.startsWith(rule.base)) continue
         const sub = candidate.path.slice(rule.base.length)
         if (rule.dirOnly && !candidate.dir) continue
         const matched = rule.anchored ? rule.regex.test(sub)
-          : rule.regex.test(candidate.path.split('/').pop()!)
+          : rule.regex.test(candidate.name)
         if (matched) ignored = !rule.negated
       }
     }

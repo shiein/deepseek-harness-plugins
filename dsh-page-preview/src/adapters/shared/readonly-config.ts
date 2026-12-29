@@ -9,7 +9,7 @@ import ts from 'typescript'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readProjectText } from '../../shared/profile.ts'
-import { parseScriptSource } from '../../shared/javascript.ts'
+import { invalidSyntax } from '../../shared/javascript.ts'
 
 export interface ConfigAlias { find: string, replacement: string }
 export interface ReadonlyBuildConfig {
@@ -87,7 +87,7 @@ export async function readBuildConfig(appRoot: string,
     }
     const kind = /\.[cm]?ts$/.test(name) ? ts.ScriptKind.TS : ts.ScriptKind.JS
     const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind)
-    if (parseScriptSource(file, source).invalid) {
+    if (invalidSyntax(tree)) {
       result.entryUnknown = true; result.aliasesUnknown = true
       result.unresolved.push('Invalid build configuration syntax: ' + name)
       continue

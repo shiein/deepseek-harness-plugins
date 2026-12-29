@@ -11,7 +11,6 @@ import { isWithinRoot, projectRelative, resolveProjectPath } from '../../shared/
 import { findStaticDocument, findStaticFile } from '../../shared/static-files.ts'
 import { localRoute } from '../../shared/route.ts'
 import { parseHtmlSource } from '../../shared/html.ts'
-import { parseScriptSource } from '../../shared/javascript.ts'
 import { inspectScenarioFixtures } from '../../scenario/preflight.ts'
 import { detectProjectMocks, describeProjectMocks } from '../../core/profile/project-mocks.ts'
 
@@ -129,12 +128,14 @@ export async function planStatic(ctx: AdapterContext, target: ResolvedTarget, sc
     queue.push({ file, url })
   }
   const script = async (file: string, source: string, base: URL) => {
+    const { parseScriptSource } = await import('../../shared/javascript.ts')
     const parsed = parseScriptSource(file, source)
     if (parsed.invalid || parsed.jsx || parsed.typescript) issue(DiagnosticCode.unsupportedCapability, 'Static scripts must be valid browser JavaScript; JSX/TypeScript requires compilation', relative(ctx.appRoot, file))
     for (const reference of parsed.references) await enqueue(reference.value, base, reference.kind)
   }
-  while (queue.length && visited.size < 2000) {
-    const item = queue.shift()!
+  let cursor = 0
+  while (cursor < queue.length && visited.size < 2000) {
+    const item = queue[cursor++]!
     const key = item.file + '\0' + item.url.href
     if (visited.has(key)) continue
     visited.add(key)
@@ -150,7 +151,9 @@ export async function planStatic(ctx: AdapterContext, target: ResolvedTarget, sc
       for (const inline of html.inlineScripts) await script(item.file + '.js', inline.source, base)
     } else if (['.js', '.mjs'].includes(extension)) await script(item.file, data.toString('utf8'), item.url)
   }
-  if (queue.length) differences.push('Source graph reached its 2000-file budget; the source fingerprint is partial')
+  if (cursor < queue.length) {
+    differences.push('Source graph reached its 2000-file budget; the source fingerprint is partial')
+  }
   if (options?.viewport) return { kind: 'unsupported', reason: 'Static carrier viewport control is not connected; the requested size is never silently approximated', missing }
   if (missing.length) return { kind: 'missing', missing }
   // R3-3：项目已有 Mock 只读识别——证据进 knownDifferences，一条非阻断信息性诊断随计划提交。

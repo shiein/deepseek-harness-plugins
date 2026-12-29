@@ -1,5 +1,5 @@
 /** §10 目录按需取回。保存的仅为本会话候选键，不保存参数、身份或 Mock 值。 */
-import { createElement as h, useState } from 'react'
+import { createElement as h, useMemo, useState } from 'react'
 import { accessChoices, samples } from '../shared/offline.ts'
 import type { Variant } from '../shared/offline.ts'
 import { localRoute } from '../shared/route.ts'
@@ -8,7 +8,7 @@ import type { Catalog, CatalogPage, PanelPreview } from './protocol.ts'
 import type { PanelController } from './view-model.ts'
 
 type Translate = (key: string) => string
-type Run = (key: string, task: () => Promise<string | undefined>) => void
+type Run = (key: string, task: (signal: AbortSignal) => Promise<string | undefined>) => void
 interface Actions { t: Translate; run: Run; pending: boolean }
 const row = { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 5, margin: '6px 0' }
 const control = { font: 'inherit', color: 'inherit', padding: '4px 7px', borderRadius: 5, minWidth: 0,
@@ -84,7 +84,10 @@ export function OfflineControls({ preview, refresh, openInBrowser, t, run, pendi
       profile.overlay ? h('button', { style: variant.reveal ? active : button, disabled: pending,
         'aria-pressed': variant.reveal, onClick: () => change({ reveal: !variant.reveal }) }, t('overlay')) : null,
       preview.url ? h('button', { style: button,
-        onClick: () => openInBrowser(new URL('/__dsh_preview/display', preview.url).href) }, t('display')) : null),
+        onClick: () => run('display:' + preview.previewId, async () => {
+          await openInBrowser(new URL('/__dsh_preview/display', preview.url).href)
+          return undefined
+        }) }, t('display')) : null),
     h('div', { style: { opacity: .78 } }, t('offlineNote'),
       variant.sample === 'interactive' ? t('interactiveNote') : null,
       profile.login && !preview.roles?.length ? t('loginNote') : null))
@@ -101,19 +104,21 @@ export function PageCatalog({ controller, t, run, pending }: Actions & { control
   const [limit, setLimit] = useState(20)
   const [favorites, setFavorites] = useState<string[]>([])
   const [recent, setRecent] = useState<string[]>([])
-  const load = () => run('catalog', async () => {
+  const load = () => run('catalog', async signal => {
     const reply = await controller.catalog()
     if (!reply.ok) return reply.error.message
+    if (signal.aborted) return
     setCatalog(reply.value)
     setSelected('')
     return undefined
   })
-  const rows = (catalog?.apps ?? []).flatMap(app => app.pages.map(page => {
+  const rows = useMemo(() => (catalog?.apps ?? []).flatMap(app => app.pages.map(page => {
     const key = JSON.stringify([app.id, page.registered, page.file, page.route])
     const rank = favorites.includes(key) ? -2 : recent.includes(key) ? recent.indexOf(key) : 100
     return { key, page, app, rank }
   })).filter(({ app, page }) => [app.id, app.root, page.title, page.file, page.route].join(' ')
-    .toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => a.rank - b.rank)
+    .toLowerCase().includes(query.trim().toLowerCase())).sort((a, b) => a.rank - b.rank),
+  [catalog, favorites, recent, query])
   const pick = (key: string, page: CatalogPage) => {
     setSelected(selected === key ? '' : key)
     setRoute(page.route ?? '')
@@ -135,7 +140,7 @@ export function PageCatalog({ controller, t, run, pending }: Actions & { control
   h('div', { style: { maxHeight: '44vh', overflowY: 'auto' } },
     rows.slice(0, limit).map(({ app, page, key }) => {
       const favorite = favorites.includes(key)
-      const launch = () => run('catalog', async () => {
+      const launch = () => run('catalog', async signal => {
         let target
         if (mode === 'registered') target = { kind: 'registered', id: page.registered }
         else if (mode === 'file') target = { kind: 'file', path: page.file }
@@ -145,7 +150,8 @@ export function PageCatalog({ controller, t, run, pending }: Actions & { control
         }
         const scenario = role ? roleScene(role, data) : data
         const reply = await controller.open({ target: JSON.stringify(target), projectId: app.id,
-          catalog: true, ...(scenario ? { scenario } : {}) })
+          catalog: true, ...(scenario ? { scenario } : {}) }, signal)
+        if (signal.aborted) return
         if (!reply.ok) return reply.error.message
         if (reply.value.status !== 'ok') {
           return reply.value.diagnostics.map(d => [d.message, d.hint].filter(Boolean).join(' ')).join(' · ')

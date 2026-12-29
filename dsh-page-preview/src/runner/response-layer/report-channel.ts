@@ -56,13 +56,19 @@ export function createReportChannel(
   buildPollMs = BUILD_POLL_MS,
   /** 提供时用订阅通知替代固定间隔轮询，避免 250ms 唤醒开销与响应延迟。 */
   subscribeBuild?: (listener: () => void) => () => void,
-): Middleware {
+): Middleware & { close(): void } {
   if (!previewId || !nonce) throw new Error('Report channel requires a preview id and nonce')
   const redactor = createRedactor({ secrets, channels: [nonce] })
   let windowStart = 0
   let count = 0
-  return (req, res, next) => {
-    const url = new URL(req.url ?? '/', 'http://preview.invalid')
+  const pending = new Set<() => void>()
+  let closed = false
+  const middleware: Middleware = (req, res, next) => {
+    const raw = req.url ?? '/'
+    if (raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('..') && !raw.includes('%')
+      && !raw.includes('\\') && !raw.startsWith(CHANNEL_PREFIX)) return next()
+    let url: URL
+    try { url = new URL(raw, 'http://preview.invalid') } catch { return reply(res, 400) }
     if (url.pathname !== CHANNEL_PREFIX && !url.pathname.startsWith(`${CHANNEL_PREFIX}/`)) return next()
     if (url.pathname.startsWith(REMOTE_PREFIX)) {
       const rest = url.pathname.slice(REMOTE_PREFIX.length)
@@ -76,8 +82,12 @@ export function createReportChannel(
       remoteRequests.add(req)
       return next()
     }
-    void handle(req, res, url).catch(next)
+    void handle(req, res, url).catch(error => { if (!req.aborted) next(error) })
   }
+  return Object.assign(middleware, { close() {
+    closed = true
+    for (const send of pending) send()
+  } })
 
   async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     res.setHeader('Cache-Control', 'no-store')
@@ -92,28 +102,40 @@ export function createReportChannel(
       if (!buildState) return reply(res, 404)
       if (req.method !== 'GET') return reply(res, 405)
       if (url.searchParams.get('nonce') !== nonce) return reply(res, 403)
+      if (closed) return reply(res, 503)
       let settled = false
       const send = () => {
         if (settled) return
         settled = true
+        pending.delete(send)
+        cleanup()
         res.setHeader('Content-Type', 'application/json')
         res.end(JSON.stringify(buildState()))
       }
+      let cleanup = () => {}
+      pending.add(send)
+      res.once('close', () => {
+        if (settled) return
+        settled = true
+        pending.delete(send)
+        cleanup()
+      })
       const since = url.searchParams.get('since')
       const seq = url.searchParams.get('seq')
       const current = buildState()
       if (since === null || seq === null || since !== current.build || seq !== String(current.seq)) { send(); return }
       if (subscribeBuild) {
         let stopSub = () => {}
-        const finishPoll = () => { clearTimeout(timer); stopSub(); send() }
+        const finishPoll = send
         const timer = setTimeout(finishPoll, buildHoldMs)
+        cleanup = () => { clearTimeout(timer); stopSub() }
         stopSub = subscribeBuild(() => {
           const now = buildState()
           if (now.build !== since || String(now.seq) !== seq) finishPoll()
         })
         const after = buildState()
         if (after.build !== since || String(after.seq) !== seq) { finishPoll(); return }
-        res.on('close', () => { clearTimeout(timer); stopSub() })
+        if (settled) stopSub()
         return
       }
       const deadline = Date.now() + buildHoldMs
@@ -124,7 +146,7 @@ export function createReportChannel(
           send()
         }
       }, buildPollMs)
-      res.on('close', () => clearInterval(timer))
+      cleanup = () => clearInterval(timer)
       return
     }
     if (url.pathname !== REPORT_PATH && url.pathname !== CSP_REPORT_PATH) return reply(res, 404)
@@ -170,6 +192,7 @@ export function createReportChannel(
 }
 
 function reply(res: ServerResponse, status: number): void {
+  if (status === 413) res.setHeader('Connection', 'close')
   res.statusCode = status
   res.end()
 }

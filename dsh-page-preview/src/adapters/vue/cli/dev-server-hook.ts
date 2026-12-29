@@ -182,11 +182,16 @@ function wire(hook: CliHookState, serverRef: CliDevServerRef): void {
     compiled = true
     announce()
   })
+  const deadline = Date.now() + 120_000
   const watchServer = () => {
     const server = serverRef.server ?? serverRef.listeningApp
-    if (!server) { setImmediate(watchServer); return }
+    if (!server) {
+      if (Date.now() >= deadline) hook.onCompileError([{ message: 'Dev server did not expose an HTTP listener' }])
+      else setTimeout(watchServer, 10)
+      return
+    }
     if (server.listening) { listening = true; announce(); return }
     server.once('listening', () => { listening = true; announce() })
   }
-  setImmediate(watchServer)
+  watchServer()
 }

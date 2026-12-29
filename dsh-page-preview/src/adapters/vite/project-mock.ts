@@ -84,9 +84,9 @@ export async function loadProjectMock(appRoot: string, mockPath: string,
   const directory = join(temporaryRoot, 'project-mock')
   await mkdir(temporaryRoot, { recursive: true })
   await cp(source, directory, { recursive: true })
-  // 复制的 mock 文件里的裸导入（mockjs 等）按 node 上行解析回项目依赖；符号链接失败不阻断，
-  // mock 文件随后解析失败时插件自身降级为空表。
-  await symlink(join(appRoot, 'node_modules'), join(temporaryRoot, 'node_modules'), 'dir').catch(() => undefined)
+  // 副本中的裸导入按 Node 上行解析回项目依赖，建链失败由 worker 上报 project_mock_unavailable。
+  await symlink(join(appRoot, 'node_modules'), join(temporaryRoot, 'node_modules'),
+    process.platform === 'win32' ? 'junction' : 'dir')
   const specifier = createRequire(join(appRoot, 'package.json')).resolve('vite-plugin-mock')
   const loaded = await import(pathToFileURL(specifier).href) as {
     viteMockServe?: (options: Record<string, unknown>) => unknown

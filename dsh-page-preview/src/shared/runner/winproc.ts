@@ -76,11 +76,13 @@ export function parseWinListeners(stdout: string): WinListener[] {
   for (const line of stdout.split(/\r?\n/)) {
     if (/\sPID\s*$/.test(line)) sawHeader = true
     if (!/^\s*TCP\s/i.test(line)) continue
-    const match = /^TCP\s+(\[[^\]]+\]|[\d.]+):(\d+)\s+(\S+)\s+.+?\s+(\d+)$/i.exec(line.trim())
+    const match = /^TCP\s+(\[[^\]]+\]|[\d.]+):(\d+)\s+(\S+)\s+(?:(.+?)\s+)?(\d+)$/i.exec(line.trim())
     if (!match) throw new Error('Unexpected Windows TCP listener output')
+    sawHeader = true
+    if (match[4] && /^[a-z_]+$/i.test(match[4]) && !/^listen(?:ing)?$/i.test(match[4])) continue
     if (match[3] !== '0.0.0.0:0' && match[3] !== '[::]:0') continue
     const address = match[1]!.replace(/^\[|\]$/g, '')
-    listeners.push({ address, port: Number(match[2]), pid: Number(match[4]) })
+    listeners.push({ address, port: Number(match[2]), pid: Number(match[5]) })
   }
   if (!sawHeader) throw new Error('Unexpected Windows TCP listener table')
   return listeners
@@ -95,7 +97,7 @@ export async function winTcpListeners(): Promise<WinListener[]> {
 
 /** 只接受 loopback 监听；`0.0.0.0` / `::` 是所有网卡，不算本机隔离的预览服务。 */
 export function isLoopbackAddress(address: string): boolean {
-  return address === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(address)
+  return address === '::1' || /^(?:::ffff:)?127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/i.test(address)
 }
 
 /** FILETIME 十进制串比较；返回负数表示 a 早于 b。 */

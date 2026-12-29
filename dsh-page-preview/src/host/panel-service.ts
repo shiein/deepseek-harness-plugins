@@ -40,7 +40,7 @@ export class PanelService extends TypertRemoteService {
       while (!signal.aborted) {
         const snapshot = await this.registry.panelSnapshot(caller)
         yield snapshot
-        const next = await this.registry.panelChanges(version, signal)
+        const next = await this.registry.panelChanges(version, signal, caller.ownerSessionId)
         if (next === undefined) return
         version = next
       }

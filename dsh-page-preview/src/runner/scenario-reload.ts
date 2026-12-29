@@ -27,7 +27,7 @@ import type { PreviewPlan } from '../shared/contracts.ts'
 import type { ScenarioConfig } from '../shared/config/schema.ts'
 import type { ScenarioUpdate } from '../shared/scenario-update.ts'
 import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
-import { loadWorkspaceProjects } from '../shared/config/projects.ts'
+import { selectConfig } from '../shared/config/projects.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import {
   collectExecutionItems, executionFingerprint, requiresExecutionApproval, runsProjectBuildConfig,
@@ -54,8 +54,7 @@ export interface ScenarioReloadInput {
  * 拒绝情形（都在动 worker 之前）：配置或执行项变化、目标场景缺失、handler 绑定变化。
  */
 export async function prepareScenarioUpdate(input: ScenarioReloadInput): Promise<ScenarioUpdate> {
-  const selected = (await loadWorkspaceProjects(input.workspaceRoot, input.configFile, { dataDir: input.dataDir }))
-    .find(value => value.config.project.id === input.plan.projectId)
+  const selected = await selectConfig(input.workspaceRoot, input.configFile, input.dataDir, input.plan.projectId)
   if (!selected) throw problem(DiagnosticCode.configInvalid, 'Configured project disappeared before scenario update')
   const { config } = selected
   if (!!config.project.roles !== !!input.initialRoleMode) {

@@ -12,9 +12,11 @@ import { createServer } from 'node:http'
 import type { IncomingMessage } from 'node:http'
 import type { Socket } from 'node:net'
 import { extname, isAbsolute, join, relative, resolve } from 'node:path'
-import { readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { createResponseLayer, withOwnedResponseHeaders } from '../../runner/response-layer/server.ts'
+import {
+  createResponseLayer, OWNED_RESPONSE_HEADERS, withOwnedResponseHeaders,
+} from '../../runner/response-layer/server.ts'
 import { isWithinRoot, resolveProjectPath } from '../../shared/config/paths.ts'
 import { resolveInstalledPackage } from '../../shared/profile.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
@@ -25,7 +27,7 @@ import { createSwappableScenario } from '../scenario-swap.ts'
 import type { SwappableScenario } from '../scenario-swap.ts'
 import { remoteRequests } from '../../shared/remote-requests.ts'
 import { loadProjectHandlers } from '../../scenario/handlers.ts'
-import { detectProjectMocks } from '../../core/profile/project-mocks.ts'
+import { hasMsw } from '../../core/profile/project-mocks.ts'
 import { serveWsFixture, wsFixtureFor } from '../../runner/response-layer/ws-fixture.ts'
 import type { WsFixture } from '../../shared/config/schema.ts'
 import { loadProjectMock } from './project-mock.ts'
@@ -62,7 +64,7 @@ export interface ViteWorkerHooks {
   /** plan.adapter.id 的校验值（'vue-vite'/'react-vite'）。 */
   adapterId: string
   /** 生成预览入口脚手架（虚拟模块、html、bootstrap）。 */
-  createSources(input: ViteWorkerInput): Promise<ViteSources>
+  createSources(input: ViteWorkerInput, config: ReadonlyBuildConfig): Promise<ViteSources>
   /** 只读构建配置（alias/mockPlugin 选项等）。 */
   readBuildConfig(root: string): Promise<ReadonlyBuildConfig>
   /**
@@ -86,10 +88,10 @@ export interface ViteWorkerHooks {
   ownPathnames: readonly string[]
 }
 
-async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string): Promise<string[]> {
+async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string) {
   const id = VITE_VIRTUAL_PREFIX + 'setup'
   const source = sources.modules.get(id)
-  if (source === undefined) return []
+  if (source === undefined) return { include: [], entries: [] }
   const specifiers = new Set(parseScriptSource('generated-setup.' + (sources.moduleLangs?.get(id) ?? 'js'), source)
     .references.filter(reference => reference.kind === 'module').map(reference => reference.value))
   const dependencies = await Promise.all([...specifiers].map(async specifier => {
@@ -98,7 +100,19 @@ async function generatedSetupDependencies(sources: ViteSources, root: string, wo
     if (name === undefined || (specifier !== name && extension && !/^\.[cm]?jsx?$/i.test(extension))) return undefined
     return await resolveInstalledPackage(root, workspace, name) === undefined ? undefined : specifier
   }))
-  return dependencies.filter(value => value !== undefined)
+  const entries: string[] = []
+  for (const path of specifiers) {
+    if (!isAbsolute(path) || !isWithinRoot(root, path) || !/\.[cm]?[jt]sx?$/i.test(path)) continue
+    if (/[*?{}[\]!]/.test(path)) continue
+    try {
+      const file = await realpath(path)
+      if (isWithinRoot(root, file) && (await stat(file)).isFile()) entries.push(file)
+    } catch (error) {
+      // 生成的 .js 引用可能由 Vite 解析成 .ts，不向扫描器传入不存在的文件。
+      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
+    }
+  }
+  return { entries, include: dependencies.filter(value => value !== undefined) }
 }
 
 export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
@@ -142,10 +156,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
     await new Promise<void>((resolve, reject) => process.send!(value,
       error => error && process.connected ? reject(error) : resolve()))
   }
+  let closeLayer: (() => void) | undefined
   const finish = (code: number) => {
     closing ??= (async () => {
       // 优雅关闭必须有界：Vite 的 close() 可能因内部 watcher/连接而不 resolve，
       // 无界等待会把 SIGTERM 变成实质无效、完全依赖父进程 SIGKILL 兜底。
+      closeLayer?.()
       const bounded = (task: Promise<unknown>) =>
         Promise.race([task, new Promise(resolve => setTimeout(resolve, 1500))])
       try {
@@ -216,12 +232,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         return
       }
       const api = viteApi(await import(pathToFileURL(join(metadata.directory, 'dist/node/index.js')).href))
-      const sources = await hooks.createSources(input)
+      const buildConfig = await hooks.readBuildConfig(input.appRoot)
+      const sources = await hooks.createSources(input, buildConfig)
       const root = input.appRoot
       // env 值必须在加载项目配置之前就绪：配置抛错时 message/stack 走同一统一脱敏（§13 第 8 条）。
       const envValues = envSecrets(input.project.runtime.env, await collectEnvPairs(root))
       redactor = createRedactor({ secrets: envValues })
-      const buildConfig = await hooks.readBuildConfig(root)
       if (buildConfig.files.length > 1) throw new Error('Several Vite configuration sources')
       let original: Record<string, unknown> = {}
       if (buildConfig.files[0]) {
@@ -254,7 +270,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       }
       const notifyBuild = () => { for (const listener of [...buildListeners]) listener() }
       // R5-1e：检出项目 MSW 才放行 SW 注册，与计划覆盖一致；bootstrap 默认屏蔽 API。
-      const projectMsw = (await detectProjectMocks(root)).some(source => source.kind === 'msw')
+      const projectMsw = await hasMsw(root)
       let profile = input.plan.offline
       const projectMocks = projectMsw || typeof buildConfig.mockPlugin === 'object'
       const fixtureCache: FixtureCache = new Map()
@@ -287,6 +303,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           void send({ type: 'report', report }).catch(() => finish(1))
         },
       })
+      closeLayer = layer.close
       const dependencyRoots = input.project.runtime.dependencyRoots ?? []
       const allowedRoots = [root, ...await Promise.all(dependencyRoots.map(path => realpath(resolve(root, path))))]
       const ownPlugin: VitePlugin = {
@@ -361,9 +378,10 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
             appType: 'custom', clearScreen: false, customLogger: logger })
           config.optimizeDeps = {
             ...optimization,
-            entries: [resolve(root, sources.target), ...(sources.setup ? [sources.setup] : [])],
+            entries: [resolve(root, sources.target), ...(sources.setup ? [sources.setup] : []),
+              ...generatedDependencies.entries],
             include: [...new Set([...include, ...hooks.optimizeInclude,
-              ...generatedDependencies.filter(name => optimization.noDiscovery !== true
+              ...generatedDependencies.include.filter(name => optimization.noDiscovery !== true
                 && !(Array.isArray(optimization.exclude) && optimization.exclude.some(excluded =>
                   typeof excluded === 'string' && (name === excluded || name.startsWith(excluded + '/'))))),
             ])],
@@ -393,7 +411,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       vite = await api.createServer({ ...original,
         root: typeof original.root === 'string' ? resolve(root, original.root) : root,
         configFile: false, envFile: false,
-        plugins: [ownPlugin, original.plugins, serverPolicy],
+        plugins: [ownPlugin, await projectPlugins(original.plugins), serverPolicy],
       })
       const viteServer = vite
       if (viteServer.config.server.hmr !== false) {
@@ -507,6 +525,11 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           // R5-1e：项目 Mock 链在场景层之后、最终未命中之前；remote 跨源请求不进项目 Mock。
           const throughProjectMock = () => {
             if (remote || !projectMock) { unmatched(); return }
+            const set = res.setHeader.bind(res)
+            res.setHeader = (name, value) => {
+              if (OWNED_RESPONSE_HEADERS.some(key => key === name.toLowerCase())) return res
+              return set(name, value)
+            }
             let index = 0
             const step = (error?: unknown) => {
               if (error !== undefined) { httpDiagnostic(DiagnosticCode.runtimeError); failResponse(); return }
@@ -565,9 +588,9 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           method: 'LOAD', url: '/' + buildConfig.mockPlugin.mockPath.replace(/^\/+/, ''),
         })
       }
-      // R3-2：场景更新——原子换 Mock/Store，重渲染虚拟入口并整体失效模块图（虚拟模块的文件时间戳
+      // R3-2：场景更新——原子换 Mock/Store，重渲染虚拟入口并失效入口模块（虚拟模块的文件时间戳
       // 不能触发 Vite 失效），再 bump 长轮询 seq 让浏览器整页重载；不清 Cookie/Storage。
-      // 失败面由 vue-vite-runtime 覆盖：invalidateAll 缺失如实回绝不换绑、编译失败 ack stale、
+      // 失败面由 vue-vite-runtime 覆盖：invalidateModule 缺失如实回绝不换绑、编译失败 ack stale、
       // docBuild 不随 HMR 变化（R5-0c）。
       onScenarioUpdate = raw => void (async () => {
         if (!accepting || swappable === undefined) throw new Error('Unexpected scenario update')
@@ -575,11 +598,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         const nextProfile = profile && update.variant ? { ...profile, variant: update.variant } : profile
         const nextScene = await offlineScene(root, nextProfile, update.scenario, projectMocks, fixtureCache)
         const entry = sources.rerenderEntry(update.scenario)
-        if (typeof viteServer.moduleGraph.invalidateAll !== 'function') {
+        if (typeof viteServer.moduleGraph.invalidateModule !== 'function') {
           throw new Error('Installed Vite lacks module graph invalidation; the updated entry cannot be served')
         }
         // 失效与换绑同步执行，前两步失败时旧入口与旧 Mock 仍配套。
-        viteServer.moduleGraph.invalidateAll()
+        const cached = viteServer.moduleGraph.getModuleById(VITE_VIRTUAL_PREFIX + 'entry')
+        if (cached) viteServer.moduleGraph.invalidateModule(cached)
         swappable.replace(update.name, nextScene ?? update.scenario, nextProfile?.variant.sample === 'interactive')
         profile = nextProfile
         sources.modules.set(VITE_VIRTUAL_PREFIX + 'entry', entry)
@@ -593,10 +617,10 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         } catch { await finish(1) }
       })
       accepting = true
-      await send({ type: 'ready', pid: process.pid, origin, nonce })
       if (typeof viteServer.warmupRequest === 'function') {
-        void viteServer.warmupRequest(viteVirtualUrl('entry')).catch(() => {})
+        void viteServer.warmupRequest(viteVirtualUrl('entry')).catch(() => httpDiagnostic(DiagnosticCode.runtimeError))
       }
+      await send({ type: 'ready', pid: process.pid, origin, nonce })
     })().catch(fail)
   })
   await send({ type: 'booted', pid: process.pid })
@@ -609,4 +633,12 @@ const jsonSource = (value: unknown) =>
 export const runIfMain = (entryUrl: string, run: () => Promise<void>) => {
   if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(entryUrl))
     void run().catch(() => process.exit(1))
+}
+
+/** 只允许通过临时副本运行项目 Mock，不能同时安装原始 Vite 中间件。 */
+export async function projectPlugins(input: unknown): Promise<unknown[]> {
+  const value: unknown = await input
+  if (Array.isArray(value)) return (await Promise.all(value.map(projectPlugins))).flat()
+  if (value && typeof value === 'object' && 'name' in value && value.name === 'vite:mock') return []
+  return value ? [value] : []
 }

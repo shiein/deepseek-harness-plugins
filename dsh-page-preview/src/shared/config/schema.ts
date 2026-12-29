@@ -201,7 +201,7 @@ const projectSchema = z.strictObject({
   roles: z.record(z.string().min(1).max(64).regex(/^[^:\s]+$/), z.strictObject({
     identity: z.record(z.string(), z.unknown()), permissions: z.array(z.string().min(1)),
   })).exactOptional(),
-  scenarios: z.record(z.string(), scenarioConfigSchema).exactOptional(),
+  scenarios: z.record(z.string().min(1).max(256), scenarioConfigSchema).exactOptional(),
 })
 
 /** JSON Schema 由此结构生成；跨项目 ID/场景引用等语义由 validateConfig 进一步检查。 */

@@ -57,8 +57,12 @@ export function startAutoOpen(deps: AutoOpenDeps): () => void {
               continue
             }
             if (!visible || known.has(preview.previewId) || opened.has(preview.previewId)) continue
-            opened.add(preview.previewId)
-            deps.open(preview.url!)
+            try {
+              await deps.open(preview.url!)
+              opened.add(preview.previewId)
+            } catch (error) {
+              if (!signal.aborted) (deps.report ?? console.error)(error)
+            }
           }
           first = false
         }

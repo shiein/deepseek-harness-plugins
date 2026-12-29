@@ -19,6 +19,10 @@ export async function impactReact(ctx: AdapterContext, changes: readonly FileCha
   const edges: ImpactEdge[] = []
   const gaps: string[] = []
   const unrelated: string[] = []
+  if (changes.every(change => change.kind === 'deleted' && !MODULE_TARGET.test(change.path)
+    && !STYLE_TARGET.test(change.path) && !ASSET_TARGET.test(change.path))) {
+    return { edges, gaps, unrelated: changes.map(change => change.path), manualOnly: false }
+  }
   const graph = await buildModuleGraph(ctx.appRoot)
   gaps.push(...graph.gaps)
   let entry: string | undefined

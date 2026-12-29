@@ -19,18 +19,16 @@
  */
 
 import type { Adapter } from '../../types.ts'
-import { discoverReact, planReact, probeReact } from '../preflight.ts'
-import { impactReact } from '../impact/index.ts'
-import { startReactVite } from './runtime.ts'
 
 export const reactViteAdapter: Adapter = {
   id: 'react-vite',
   version: '0.0.0',
   strategies: ['isolated'],
   features: { scenarios: true, targetAssertions: true, isolatedTarget: true },
-  probe: probeReact,
-  discover: discoverReact,
-  plan: (ctx, target, scenario, options) => planReact(ctx, target, 'vite', scenario, options),
-  start: startReactVite,
-  impact: impactReact,
+  probe: async (...args) => (await import('../preflight.ts')).probeReact(...args),
+  discover: async (...args) => (await import('../preflight.ts')).discoverReact(...args),
+  plan: async (ctx, target, scenario, options) =>
+    (await import('../preflight.ts')).planReact(ctx, target, 'vite', scenario, options),
+  start: async (...args) => (await import('./runtime.ts')).startReactVite(...args),
+  impact: async (...args) => (await import('../impact/index.ts')).impactReact(...args),
 }

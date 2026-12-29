@@ -3,7 +3,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
 import { serviceUrls } from '../../shared/service-url.ts'
-import { findListeningPids, findOwnedListeningPorts, isDescendantOf } from '../../runner/port-ownership.ts'
+import {
+  findListeningPids, findOwnedListeningPorts, isDescendantOf, windowsListenerSnapshot,
+} from '../../runner/port-ownership.ts'
 import { readProcessStartTime } from '../../runner/ledger.ts'
 import { spawnManaged } from '../../runner/process-tree.ts'
 import { UnsafeWindowsArgumentError } from '../../shared/runner/platform-env.ts'
@@ -79,15 +81,23 @@ export async function startProjectCommand(ctx: StartContext): Promise<RunningHan
     const configured = ctx.config.project.runtime.origin
     const expectedPort = configured ? Number(new URL(configured).port || (new URL(configured).protocol === 'https:' ? 443 : 80)) : undefined
     let urls: ReturnType<typeof serviceUrls> | undefined
+    const snapshot = () => globalThis.process.platform === 'win32'
+      ? windowsListenerSnapshot(process.pid, process.startTime) : undefined
+    let backoff = 50
     while (!urls) {
       ctx.signal.throwIfAborted()
       if (exit) throw problem(DiagnosticCode.runtimeError, 'Preview command exited before service readiness (code=' + exit.code + ', signal=' + exit.signal + ')')
-      if (lifecycleFailed || await readProcessStartTime(process.pid) !== process.startTime) throw problem(DiagnosticCode.ownershipUnverified, 'Preview command identity could not be confirmed before service readiness')
+      const current = await snapshot()
+      const verified = current ? current.verified : await readProcessStartTime(process.pid) === process.startTime
+      if (lifecycleFailed || !verified) throw problem(DiagnosticCode.ownershipUnverified,
+        'Preview command identity could not be confirmed before service readiness')
       if (Date.now() >= ctx.deadline) throw problem(DiagnosticCode.startTimeout, 'Preview command did not expose a verified service before its deadline')
-      const ports = await findOwnedListeningPorts(process.pid)
+      const ports = current?.ports ?? await findOwnedListeningPorts(process.pid)
       if (expectedPort !== undefined) {
-        const listeners = await findListeningPids(expectedPort)
-        for (const pid of listeners) if (!await isDescendantOf(pid, process.pid)) throw problem(DiagnosticCode.portConflict, 'Configured preview port belongs to another process')
+        const listeners = current?.listeners(expectedPort) ?? await findListeningPids(expectedPort)
+        for (const pid of listeners) if (!(current?.owned(pid) ?? await isDescendantOf(pid, process.pid))) {
+          throw problem(DiagnosticCode.portConflict, 'Configured preview port belongs to another process')
+        }
         port = ports.includes(expectedPort) ? expectedPort : undefined
       } else {
         if (ports.length > 1) throw problem(DiagnosticCode.ambiguousTarget, 'Several owned loopback ports were found; configure one origin explicitly')
@@ -105,16 +115,25 @@ export async function startProjectCommand(ctx: StartContext): Promise<RunningHan
           if (exit) throw problem(DiagnosticCode.runtimeError, 'Preview command exited during service readiness checks')
         }
       }
-      if (!urls) await delay(50, undefined, { signal: ctx.signal })
+      if (!urls) {
+        await delay(Math.min(backoff, Math.max(1, ctx.deadline - Date.now())), undefined, { signal: ctx.signal })
+        backoff = Math.min(400, backoff * 2)
+      }
     }
     if (port === undefined) throw problem(DiagnosticCode.ownershipUnverified, 'No owned service port was selected')
     // 端口扫描与探针之间存在 TOCTOU：服务可能在扫描后才绑定第二个监听端口。
     // 未显式配置 origin 时复核一次，绝不替用户在多个候选端口中做选择。
-    if (expectedPort === undefined && (await findOwnedListeningPorts(process.pid)).length > 1) {
+    const final = await snapshot()
+    if (final && (!final.verified || !final.ports.includes(port))) {
+      throw problem(DiagnosticCode.ownershipUnverified, 'Preview identity changed before registration')
+    }
+    if (expectedPort === undefined && (final?.ports ?? await findOwnedListeningPorts(process.pid)).length > 1) {
       throw problem(DiagnosticCode.ambiguousTarget, 'Several owned loopback ports were found; configure one origin explicitly')
     }
-    const listeners = await findListeningPids(port)
-    for (const pid of listeners) if (!await isDescendantOf(pid, process.pid)) throw problem(DiagnosticCode.ownershipUnverified, 'Preview listener ownership changed before registration')
+    const listeners = final?.listeners(port) ?? await findListeningPids(port)
+    for (const pid of listeners) if (!(final?.owned(pid) ?? await isDescendantOf(pid, process.pid))) {
+      throw problem(DiagnosticCode.ownershipUnverified, 'Preview listener ownership changed before registration')
+    }
     const listenerPid = listeners[0]
     if (listenerPid === undefined) throw problem(DiagnosticCode.ownershipUnverified, 'Preview listener disappeared before registration')
     portEntry = (await ctx.ledger.record({ previewId: ctx.previewId, ownerSessionId: ctx.ownerSessionId, workspaceRoot: ctx.workspaceRoot, resource: { kind: 'port', port, pid: listenerPid } })).id

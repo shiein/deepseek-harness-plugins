@@ -28,7 +28,7 @@ const hooks: ModuleGraphHooks = {
     for (const issue of sfc.unresolved) emit.gap(rel + ': ' + issue)
     for (const block of sfc.scripts) {
       if (block.src) emit.relative(block.src)
-      else emit.script(rel + '.script.' + (block.lang === 'ts' ? 'ts' : 'js'), block.source)
+      else emit.script(rel + '.script.' + block.lang, block.source)
     }
     for (const block of sfc.styles) {
       if (block.src) emit.relative(block.src)

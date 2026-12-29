@@ -33,30 +33,48 @@ export function serveWsFixture(fixture: WsFixture, request: IncomingMessage, soc
   const accept = createHash('sha1').update(key + WS_GUID).digest('base64')
   socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n'
     + 'Connection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n')
+  let closed = false
+  let timer: NodeJS.Timeout | undefined
+  const stop = () => { closed = true; clearTimeout(timer) }
+  socket.once('close', stop)
   const sendText = (data: string) => {
     if (!socket.destroyed) socket.write(encodeFrame(0x1, Buffer.from(data, 'utf8')))
   }
   const sendClose = (code?: number, reason?: string) => {
-    if (socket.destroyed) return
-    const reasonBytes = Buffer.from(reason ?? '', 'utf8')
+    if (closed || socket.destroyed) return
+    stop()
+    let text = ''
+    for (const char of reason ?? '') {
+      if (Buffer.byteLength(text + char) > 123) break
+      text += char
+    }
+    const reasonBytes = Buffer.from(text, 'utf8')
     const payload = code === undefined ? reasonBytes
       : Buffer.concat([Buffer.from([code >> 8 & 0xff, code & 0xff]), reasonBytes])
     socket.write(encodeFrame(0x8, payload))
-    socket.end()
+    socket.end(() => socket.destroy())
   }
   // 固定序列按声明延迟播放；socket 已毁则停止。
-  let chain = Promise.resolve()
-  for (const item of fixture.send ?? []) {
-    chain = chain.then(() => new Promise<void>(resolve => setTimeout(resolve, item.delay ?? 0)))
-      .then(() => { if (!socket.destroyed) sendText(item.data) })
+  const play = (index: number) => {
+    const item = fixture.send?.[index]
+    if (closed || socket.destroyed) return
+    if (!item) {
+      if (fixture.close) sendClose(fixture.close.code, fixture.close.reason)
+      return
+    }
+    timer = setTimeout(() => {
+      sendText(item.data)
+      play(index + 1)
+    }, item.delay ?? 0)
   }
-  void chain.then(() => { if (fixture.close) sendClose(fixture.close.code, fixture.close.reason) })
-    .catch(() => { if (!socket.destroyed) socket.destroy() })
+  play(0)
   // 客户端帧解码：masked text/close/ping（pong 应答）；其他 opcode 或不带掩码如实断开。
   const replies = fixture.replies ?? []
   let pending = Buffer.alloc(0)
   let fragments: Buffer[] | undefined
+  let fragmentBytes = 0
   socket.on('data', chunk => {
+    if (closed) return
     pending = Buffer.concat([pending, chunk])
     for (;;) {
       const frame = decodeFrame(pending)
@@ -65,10 +83,21 @@ export function serveWsFixture(fixture: WsFixture, request: IncomingMessage, soc
       if (!frame.masked) { socket.destroy(); return }
       // F8：声明长度超 1 MiB 的帧不再是"空载荷正常帧"——按 RFC 6455 1009 关闭并上报。
       if (frame.tooLarge) { sendClose(1009, 'message too big'); onTooLargeFrame?.(); return }
+      if (frame.opcode >= 8 && (!frame.fin || frame.payload.length > 125)) {
+        sendClose(1002, 'invalid control frame')
+        return
+      }
+      if (frame.opcode === 0xA) continue
       if (frame.opcode === 0x8) { sendClose(); return }
       if (frame.opcode === 0x9) { if (!socket.destroyed) socket.write(encodeFrame(0xA, frame.payload)); continue }
       if (frame.opcode === 0x0 && fragments !== undefined) {
-        fragments.push(frame.payload)
+        fragmentBytes += frame.payload.length
+        if (fragmentBytes > 1024 * 1024) {
+          sendClose(1009, 'message too big')
+          onTooLargeFrame?.()
+          return
+        }
+        if (frame.payload.length) fragments.push(frame.payload)
         if (frame.fin) {
           const text = Buffer.concat(fragments).toString('utf8')
           fragments = undefined
@@ -76,9 +105,10 @@ export function serveWsFixture(fixture: WsFixture, request: IncomingMessage, soc
         }
         continue
       }
+      if (fragments) { sendClose(1002, 'invalid continuation'); return }
       if (frame.opcode !== 0x1 && frame.opcode !== 0x2) { sendClose(1003, 'unsupported opcode'); return }
       const payload = frame.fin ? frame.payload.toString('utf8') : undefined
-      if (!frame.fin) { fragments = [frame.payload]; continue }
+      if (!frame.fin) { fragments = [frame.payload]; fragmentBytes = frame.payload.length; continue }
       for (const reply of replies) if (reply.match === payload) sendText(reply.data)
     }
   })

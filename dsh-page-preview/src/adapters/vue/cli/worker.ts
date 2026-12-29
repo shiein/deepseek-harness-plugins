@@ -20,7 +20,7 @@ import { createSwappableScenario } from '../../scenario-swap.ts'
 import type { SwappableScenario } from '../../scenario-swap.ts'
 import { remoteRequests } from '../../../shared/remote-requests.ts'
 import { loadProjectHandlers } from '../../../scenario/handlers.ts'
-import { detectProjectMocks } from '../../../core/profile/project-mocks.ts'
+import { hasMsw } from '../../../core/profile/project-mocks.ts'
 import { serveWsFixture, wsFixtureFor } from '../../../runner/response-layer/ws-fixture.ts'
 import type { Socket } from 'node:net'
 import { createCliSources } from './sources.ts'
@@ -39,7 +39,12 @@ interface CliDevMiddleware {
   fileSystem?: CliOutputFs
   context?: { outputFileSystem?: CliOutputFs }
 }
-interface CliDevServer { middleware?: CliDevMiddleware; stop?: () => Promise<void>; server?: { on: (event: string, fn: (req: unknown, socket: { destroy: () => void }) => void) => void } }
+interface CliDevServer {
+  middleware?: CliDevMiddleware
+  stop?: () => Promise<void>
+  close?: (callback: (error?: Error) => void) => void
+  server?: { on: (event: string, fn: (req: unknown, socket: { destroy: () => void }) => void) => void }
+}
 
 export async function runCliWorker(): Promise<void> {
   if (!process.send) throw new Error('Vue CLI worker requires dedicated IPC')
@@ -63,14 +68,19 @@ export async function runCliWorker(): Promise<void> {
     if (!process.send || !process.connected) return
     await new Promise<void>((resolve, reject) => process.send!(value, error => error && process.connected ? reject(error) : resolve()))
   }
+  let closeLayer: (() => void) | undefined
   const finish = (code: number) => {
     closing ??= (async () => {
       // 优雅关闭必须有界：webpack-dev-server 的 stop 可能因打开的连接/监听而不返回；
       // 无界等待会让 SIGTERM 实质失效，完全依赖父进程 SIGKILL 兜底。
+      closeLayer?.()
       const bounded = (task: Promise<unknown>) =>
         Promise.race([task, new Promise(resolve => setTimeout(resolve, 1500))])
       try {
         if (devServer?.stop) await bounded(devServer.stop())
+        else if (devServer?.close) await bounded(new Promise<void>((resolve, reject) => {
+          devServer!.close!(error => error ? reject(error) : resolve())
+        }))
         if (input) await rm(input.temporaryRoot, { recursive: true, force: true })
       } catch { code = 1 }
       process.exit(code)
@@ -138,13 +148,13 @@ export async function runCliWorker(): Promise<void> {
       const buildConfig = await readVueBuildConfig(root, 'vue-cli')
       if (buildConfig.files.length > 1) throw new Error('Several Vue CLI configuration sources')
       const hookModule = fileURLToPath(new URL(import.meta.url.endsWith('.ts') ? './dev-server-hook.ts' : './dev-server-hook.js', import.meta.url))
-      const sources = await createCliSources(input, buildConfig.files[0], hookModule)
+      const sources = await createCliSources(input, buildConfig.files[0], hookModule, buildConfig)
       const nonce = randomBytes(32).toString('hex')
       redactor = createRedactor({ secrets: envValues, channels: [nonce] })
       // P1-6：HMR 已禁用，freshness 只能经文档重载证明——印章注入每个文档响应，
       // bootstrap 回传 build；编译失败清空 expect，旧版本不能再冒充 current。
       // R5-1e：检出项目 MSW 才放行 SW 注册，与计划覆盖一致；bootstrap 默认屏蔽 API。
-      const projectMsw = (await detectProjectMocks(root)).some(source => source.kind === 'msw')
+      const projectMsw = await hasMsw(root)
       let profile = input.plan.offline
       const projectMocks = projectMsw
       const fixtureCache: FixtureCache = new Map()
@@ -163,6 +173,7 @@ export async function runCliWorker(): Promise<void> {
           void send({ type: 'report', report }).catch(() => finish(1))
         },
       })
+      closeLayer = layer.close
       const allowedRoots = [root, ...await Promise.all((input.project.runtime.dependencyRoots ?? []).map(path => realpath(resolve(root, path))))]
       let accepting = false
       let swappable: SwappableScenario | undefined
@@ -403,8 +414,8 @@ export async function runCliWorker(): Promise<void> {
         let applied = !changed
         if (changed) {
           const servedBefore = servedBuild
-          await writeFile(sources.entry, next, { mode: 0o600 })
           const mark = invalidSeq
+          await writeFile(sources.entry, next, { mode: 0o600 })
           const deadline = Date.now() + 30000
           while ((invalidSeq === mark || compiling) && Date.now() < deadline) await waitCompile()
           applied = invalidSeq !== mark && !compiling && servedBuild !== servedBefore
@@ -449,9 +460,12 @@ export async function runCliWorker(): Promise<void> {
       // 里的 devServer 会绕过 mergeConfig 的接管；插件 api.configureDevServer 钩子排在自有中间件之前执行。
       // 两者都在解析出的 webpack 配置处整体移除且不执行，逐项进 devserver_taken_over 诊断。
       const resolveWebpackConfig = service.resolveWebpackConfig.bind(service)
+      const cacheRoot = join(input.buildCacheRoot ?? input.temporaryRoot, 'vue-cli')
+      const webpack = createRequire(join(metadata.directory, 'package.json'))('webpack/package.json')
       const strippedKeys = new Set<string>()
       service.resolveWebpackConfig = (...args) => {
         const config = resolveWebpackConfig(...args)
+        configureCliCache(config, cacheRoot, /^5\./.test(webpack.version))
         const keys: string[] = []
         const nested = config.devServer
         if (nested && typeof nested === 'object') {
@@ -490,3 +504,21 @@ export async function runCliWorker(): Promise<void> {
   await send({ type: 'booted', pid: process.pid })
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) void runCliWorker().catch(() => process.exit(1))
+
+/** 覆盖 CLI 生成的 loader 路径，包括嵌套 oneOf 分支。 */
+export function configureCliCache(config: Record<string, unknown>, root: string, webpack5: boolean): void {
+  if (webpack5 && config.cache !== false) config.cache = { type: 'filesystem', cacheDirectory: join(root, 'webpack') }
+  const visit = (value: unknown): void => {
+    if (Array.isArray(value)) { value.forEach(visit); return }
+    if (!value || typeof value !== 'object') return
+    const rule = value as Record<string, unknown>
+    if (typeof rule.loader === 'string' && /(?:cache|vue|babel)-loader(?:[\\/]|$)/.test(rule.loader)) {
+      const options = rule.options
+      if (options && typeof options === 'object' && 'cacheDirectory' in options && options.cacheDirectory !== false) {
+        options.cacheDirectory = join(root, rule.loader.match(/(?:cache|vue|babel)-loader/)![0])
+      }
+    }
+    for (const key of ['use', 'oneOf', 'rules']) visit(rule[key])
+  }
+  visit(config.module)
+}

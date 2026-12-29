@@ -14,7 +14,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-sidebar-browser/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import remoteInfo from './protocol.ts'
 import { PreviewPanel } from './panel.ts'
-import { createPanelController } from './view-model.ts'
+import { createPanelController, shareFollow } from './view-model.ts'
 import { startAutoOpen } from './auto-open.ts'
 
 export const inject = ['slots', 'locale', 'sidebarRight', 'sidebarRightTabs', 'remote']
@@ -157,17 +157,9 @@ export async function apply(ctx: Context): Promise<void> {
     }],
   }), 'page-preview.type')
   // Phase 0 实测约束（docs/phase0-verification.md）：动态 $mount 后必须 ctx.inject 声明具体 Remote 命名空间，
-  // 否则 Cordis 拒绝访问 ctx.remote.pagePreview；会话目录同步后才可按会话跟随。2026-11-03 实机：
-  // 之前直接访问导致面板与自动打开的跟随流一开始就被拒，Host 从未看到跟随者。
-  await ctx.inject(['remote.pagePreview', 'sessions'], async scope => {
-    // 本仓库单一 tsconfig 同时加载 Host（dsh-session）与 Client（dsh-api-session-controller）对 ctx.sessions 的
-    // 模块扩充，类型解析成 Host 的 SessionStore；运行时这里是 Client 会话目录（Phase 0 探针同样调用 refresh）。
-    await (scope.sessions as unknown as { refresh(): Promise<void> }).refresh()
-    const follow = (sessionId: string, signal: AbortSignal) => {
-      const stream = scope.remote.pagePreview.follow(sessionId, signal)
-      signal.addEventListener('abort', () => stream.dispose(), { once: true })
-      return stream
-    }
+  // 否则 Cordis 拒绝访问 ctx.remote.pagePreview。跟随只依赖侧栏会话 ID。
+  ctx.inject(['remote.pagePreview'], scope => {
+    const follow = shareFollow(scope.remote.pagePreview)
     // 屏幕上会话新开的预览自动在 DSH Browser 页签展示（浏览器加载后回传挂载证据，open 据此等待）。
     scope.effect(() => startAutoOpen({
       mounted: scope.sidebarRight.mounted,
@@ -180,7 +172,7 @@ export async function apply(ctx: Context): Promise<void> {
       key: 'dsh-page-preview',
       locale: namespace,
       inject: (sessionId: string) => createPanelController(scope.remote.pagePreview, sessionId,
-        url => scope.sidebarRight.openTab('browser', { params: { url } })),
+        url => scope.sidebarRight.openTab('browser', { params: { url } }), follow),
     }, PreviewPanel)), 'page-preview.panel')
   })
 }

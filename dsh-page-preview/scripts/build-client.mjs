@@ -1,6 +1,7 @@
 /** 产品 Client 打包（方案 §4.3）：esbuild 产出 DSH ModuleLoader 可加载的 client 与 wire 描述符。 */
 import { fileURLToPath } from 'node:url'
 import { relative } from 'node:path'
+import { writeFile, readdir, unlink } from 'node:fs/promises'
 import { build } from 'esbuild'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
@@ -13,7 +14,7 @@ const PROVIDED = ['react', 'react/jsx-runtime', 'zod']
 const BUNDLED_PLATFORM = ['node_modules/@deepseek-ai/dsh-typert-protocol/']
 const result = await build({
   entryPoints: [root + 'src/client/index.ts'], outfile: root + 'lib/client.js',
-  bundle: true, platform: 'browser', format: 'cjs', target: 'es2018', metafile: true,
+  bundle: true, minify: true, platform: 'browser', format: 'cjs', target: 'es2018', metafile: true,
   external: PROVIDED,
   banner: { js: 'window.__ModuleLoader__.load({id:"dsh-page-preview",factory:(require)=>{var module={exports:{}};var exports=module.exports;' },
   footer: { js: 'return module.exports}})' },
@@ -31,7 +32,13 @@ if (unexpected.length || platform.length) {
 }
 // Host/Client 两端各引一份 wire 描述符；TYPERT 与 remoteInfo 同在 protocol.ts。
 await build({
-  entryPoints: { 'typert.host': root + 'src/client/protocol.ts', 'typert.remote-client': root + 'src/client/protocol.ts' },
+  entryPoints: { 'typert.host': root + 'src/client/protocol.ts' }, minify: true,
   outdir: root + 'lib', bundle: true, packages: 'external', platform: 'node', format: 'esm', target: 'es2023',
 })
+await writeFile(root + 'lib/typert.remote-client.js',
+  "export { default } from './typert.host.js'\nexport * from './typert.host.js'\n")
+// 清理旧版遗留的 map，以及仅用于生成声明的 Client ESM 副本。
+for (const name of await readdir(root + 'lib', { recursive: true })) {
+  if (name.endsWith('.js.map') || /^client[\\/].*\.js$/.test(name)) await unlink(root + 'lib/' + name)
+}
 console.log('Client bundle and wire descriptors built; client requires: ' + JSON.stringify(requires))

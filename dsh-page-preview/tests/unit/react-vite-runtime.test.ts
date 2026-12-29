@@ -302,3 +302,27 @@ test('offline React permission props and role changes render in a real browser',
       await handle.stop()
     }
   })
+
+test('a throwing React target reports failure without any mount signal',
+  { skip: reactIntegrationSkip || !chromeAvailable(), timeout: 60000 }, async t => {
+    if (!modules) throw new Error('Explicit React toolchain modules are required')
+    const f = await createReactViteFixture(modules)
+    t.after(() => f.cleanup())
+    await f.put('src/Target.jsx', "export default function Broken() { throw new Error('render failed') }")
+    const outcome = await reactViteAdapter.plan(f.context, { projectId: 'react-app', targetId: 'actual',
+      scope: 'component', selector: { kind: 'file', path: 'src/Target.jsx' } })
+    assert.equal(outcome.kind, 'plan')
+    const handle = await reactViteAdapter.start({ ...f.input, plan: outcome.plan })
+    const chrome = await launchChrome(t)
+    try {
+      await chrome.navigate(handle.url)
+      const signal = (name: string) => f.events.some(event => event.type === 'evidence'
+        && event.layer === 'targetMounted' && event.evidence.mountSignal === name)
+      for (let n = 0; n < 100 && !signal('failed'); n++) await new Promise(resolve => setTimeout(resolve, 100))
+      assert.equal(signal('failed'), true)
+      assert.equal(signal('observed'), false)
+    } finally {
+      await chrome.close()
+      assert.deepEqual(await handle.stop(), { residual: [] })
+    }
+  })

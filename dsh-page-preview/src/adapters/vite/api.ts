@@ -8,7 +8,7 @@ export interface ViteServer {
     fileToModulesMap: { get(file: string): ReadonlySet<object> | undefined }
     getModuleById(id: string): { file: string | null } | undefined
     /** Vite 5.1+；场景更新后强制重转换虚拟入口。缺失时 worker 如实回绝更新。 */
-    invalidateAll?(): void
+    invalidateModule?(module: object): void
   }
   transformIndexHtml(url: string, html: string): Promise<string>
   warmupRequest?(url: string): Promise<void>

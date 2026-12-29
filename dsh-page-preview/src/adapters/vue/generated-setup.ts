@@ -24,8 +24,9 @@ export interface GeneratedSetup {
  */
 export async function buildGeneratedSetup(
   appRoot: string, entry: string, major: VueMajor | 'unknown', importPath?: (file: string) => string,
+  config?: Parameters<typeof parseEntryRegistrations>[2],
 ): Promise<GeneratedSetup | { reason: string, replay?: EntryReplayResult }> {
-  const replay = await parseEntryRegistrations(appRoot, entry)
+  const replay = await parseEntryRegistrations(appRoot, entry, config)
   if (replay.invalid) return { reason: 'Entry syntax is invalid', replay }
   if (major === 'unknown') return { reason: 'Installed Vue major version is unknown', replay }
   const family = major === '3' ? '3' : '2'
@@ -49,10 +50,11 @@ function majorFromVersion(version: string | undefined): VueMajor | undefined {
 export async function verifiedGeneratedSetup(
   appRoot: string, planned: { entry: string, hash: string }, vueVersion: string | undefined,
   importPath?: (file: string) => string,
+  config?: Parameters<typeof parseEntryRegistrations>[2],
 ): Promise<string> {
   const major = majorFromVersion(vueVersion)
   if (major === undefined) throw new Error('Vue runtime version is unresolved for the generated setup')
-  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath)
+  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath, config)
   if ('reason' in built) throw new Error('The generated setup can no longer be built: ' + built.reason)
   if (built.hash !== planned.hash) {
     throw new Error('The application entry changed after the generated setup was approved; open the preview again')

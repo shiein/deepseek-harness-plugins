@@ -10,7 +10,15 @@ import { RunnerController } from './controller.ts'
 
 export async function runRunner(workspaceRoot: string, dataDir: string): Promise<void> {
   if (!process.send || !isAbsolute(workspaceRoot) || !isAbsolute(dataDir)) throw new Error('Runner requires IPC and absolute workspace/data directories')
-  let controller: RunnerController | undefined
+  let initializing: Promise<RunnerController>
+  let starting = Promise.resolve()
+  let shutdown: ReturnType<RunnerController['shutdown']> | undefined
+  const stop = async () => {
+    const controller = await initializing
+    // start 回执可能因 IPC 断开而失败。结束时仍要清理已经分配的资源。
+    try { await starting } catch (error) { controller.logFatal(error) }
+    return shutdown ??= controller.shutdown()
+  }
   let closing: Promise<void> | undefined
   let exitRequested = false
   const send = async (message: RunnerToHost) => {
@@ -22,7 +30,7 @@ export async function runRunner(workspaceRoot: string, dataDir: string): Promise
     if (closing) return closing
     closing = (async () => {
       let finalCode = code
-      try { if (controller && (await controller.shutdown()).status !== 'ok') finalCode = 1 }
+      try { if ((await stop()).status !== 'ok') finalCode = 1 }
       catch { finalCode = 1 }
       process.exit(finalCode)
     })()
@@ -31,14 +39,17 @@ export async function runRunner(workspaceRoot: string, dataDir: string): Promise
   process.on('disconnect', () => { void finish(0) })
   process.on('SIGTERM', () => { void finish(0) })
   process.on('SIGINT', () => { void finish(0) })
-  process.on('uncaughtException', () => { void finish(1) })
-  process.on('unhandledRejection', () => { void finish(1) })
-  const root = await realpath(workspaceRoot)
-  controller = await RunnerController.create(root, dataDir, runnerPaths(dataDir, root).services, message => { void send(message).catch(() => finish(1)) })
-  if (exitRequested) {
-    await controller.shutdown()
-    return
+  const fatal = (error: unknown) => {
+    void initializing.then(controller => controller.logFatal(error)).finally(() => finish(1))
   }
+  process.on('uncaughtException', fatal)
+  process.on('unhandledRejection', fatal)
+  initializing = realpath(workspaceRoot).then(root =>
+    RunnerController.create(root, dataDir, runnerPaths(dataDir, root).services, message => {
+      void send(message).catch(() => finish(1))
+    }))
+  const controller = await initializing
+  if (exitRequested) return
   process.on('message', raw => {
     void (async () => {
       let message
@@ -49,10 +60,20 @@ export async function runRunner(workspaceRoot: string, dataDir: string): Promise
         return
       }
       if (exitRequested) return
-      if (message.type === 'shutdown') exitRequested = true
-      const ack = await controller!.handle(message)
-      if (ack) await send(ack)
-      if (message.type === 'shutdown') await finish(ack?.ok ? 0 : 1)
+      if (message.type === 'shutdown') {
+        exitRequested = true
+        const result = await stop()
+        const ok = result.status === 'ok'
+        await send({ type: 'ack', requestId: message.requestId, ok, result })
+        await finish(ok ? 0 : 1)
+        return
+      }
+      const run = async () => {
+        const ack = await controller.handle(message)
+        if (ack) await send(ack)
+      }
+      if (message.type === 'start') await (starting = starting.then(run))
+      else await run()
     })().catch(() => finish(1))
   })
   await send({ type: 'ready-for-commands', pid: process.pid, node: { executable: process.execPath, version: process.version } })

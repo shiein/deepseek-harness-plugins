@@ -4,6 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
+import { createRequire } from 'node:module'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import * as plugin from '../../src/index.ts'
@@ -42,6 +43,8 @@ test('DSH plugin mounts six tools and serves a static preview only for its owner
   const opened = await invoke(owner, 'open', { projectId: 'site', target: { kind: 'file', path: 'index.html' } })
   assert.equal(opened.status, 'ok', JSON.stringify(opened.diagnostics))
   assert.match(await (await fetch(opened.preview.url)).text(), /<h1>SDK preview<\/h1>/)
+  const require = createRequire(import.meta.url)
+  assert.equal(require.cache[require.resolve('typescript')], undefined, 'plain HTML must not load TypeScript')
   assert.deepEqual((await invoke(other, 'status')).previews, [])
   const { previewId } = opened.preview
   assert.equal((await invoke(owner, 'status')).previews[0].previewId, previewId)

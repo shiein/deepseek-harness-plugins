@@ -6,10 +6,13 @@ import { startReactPreview } from '__LIFECYCLE_MODULE__'
 
 __VITE_HOT_HOOK__
 
+var lifetime = new AbortController()
+window.addEventListener('pagehide', function () { lifetime.abort() }, { once: true })
 async function main() {
   var bridge = window.__DSH_PREVIEW__
   if (!bridge) throw new Error('[dsh-page-preview] bootstrap bridge is missing')
   var controller = await startReactPreview({
+    signal: lifetime.signal,
     el: document.getElementById(__MOUNT_ID__),
     scenario: __SCENARIO_JSON__,
     navigation: __NAVIGATION_JSON__,
@@ -27,10 +30,11 @@ async function main() {
     onMounted: function (detail) { bridge.mounted(JSON.stringify(detail)) },
   })
   window.addEventListener('pagehide', function () {
-    controller.stop().catch(function (error) { throw error })
+    controller.stop().catch(function (error) { console.error(error) })
   }, { once: true })
 }
 main().catch(function (error) {
-  if (!window.__DSH_PREVIEW__) throw error
+  if (lifetime.signal.aborted) return
+  if (!window.__DSH_PREVIEW__) { console.error(error); return }
   window.__DSH_PREVIEW__.mountFailed(error)
 })

@@ -8,14 +8,11 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { buildModuleGraph } from '../adapters/vue/impact/module-graph.ts'
-import { readRouteMap } from '../adapters/vue/impact/route-map.ts'
-import { buildModuleGraph as buildReactModuleGraph } from '../adapters/react/impact/module-graph.ts'
-import { readRouteMap as readReactRouteMap } from '../adapters/react/impact/route-map.ts'
 import { loadWorkspaceProjects } from '../shared/config/projects.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import type { OpenResult, TargetSelector } from '../shared/contracts.ts'
-import { readProjectText } from '../shared/profile.ts'
+import { mapBatches } from '../shared/batches.ts'
+import { readProjectHeader } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
 import { localRoute, matchesRoute } from '../shared/route.ts'
 import { resolvePreviewCaller } from './caller.ts'
@@ -63,9 +60,13 @@ async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry
     }
     routeMapCache.delete(key)
   }
-  const map = framework === 'vue'
-    ? await readRouteMap(appRoot, entry, await buildModuleGraph(appRoot), { searchByTitle })
-    : await readReactRouteMap(appRoot, entry, await buildReactModuleGraph(appRoot))
+  const [graph, routes] = framework === 'vue'
+    ? await Promise.all([import('../adapters/vue/impact/module-graph.ts'),
+        import('../adapters/vue/impact/route-map.ts')])
+    : await Promise.all([
+        import('../adapters/react/impact/module-graph.ts'), import('../adapters/react/impact/route-map.ts'),
+      ])
+  const map = await routes.readRouteMap(appRoot, entry, await graph.buildModuleGraph(appRoot), { searchByTitle })
   const routerMtimeMs = map.routerModule === undefined ? undefined
     : await stat(join(appRoot, map.routerModule)).then(info => info.mtimeMs, () => undefined)
   const stored: RouteCacheEntry = {
@@ -127,15 +128,14 @@ function parseReviewInput(input: string): {
 async function matchViewHeadings(appRoot: string, files: readonly string[], titles: string[]): Promise<string[]> {
   const normalize = (value: string) => value.replace(/\s/g, '')
   const requested = new Set(titles.map(normalize).filter(Boolean))
-  const matches: string[] = []
-  for (const file of files) {
-    if (!/^(?:src\/)?(?:pages|views)\/.+\.vue$/i.test(file) || file.split('/').includes('components')) continue
-    const source = await readProjectText(join(appRoot, file), appRoot)
+  const matches = await mapBatches(files, async file => {
+    if (!/^(?:src\/)?(?:pages|views)\/.+\.vue$/i.test(file) || file.split('/').includes('components')) return undefined
+    const source = await readProjectHeader(join(appRoot, file), appRoot)
     const header = /^\s*<!--([\s\S]*?)-->/.exec(source ?? '')?.[1]
     const heading = header?.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).find(Boolean)
-    if (heading !== undefined && requested.has(normalize(heading))) matches.push(file)
-  }
-  return matches
+    return heading !== undefined && requested.has(normalize(heading)) ? file : undefined
+  })
+  return matches.filter(file => file !== undefined)
 }
 
 /** §5.2 只在用户打开目录时索引。未登记文件是候选，仍须通过统一预检。 */
@@ -152,28 +152,32 @@ export async function pageCatalog(root: string, dataDir?: string): Promise<Catal
       pages.push({ registered: target.id, title: target.id, file: selector.path })
     }
     const mapped = new Set<string>()
+    const routes = new Set<string>()
     for (const family of ['vue', 'react'] as const) {
       if (!profile.frameworks.some(f => f.value.name === family)) continue
       for (const route of await cachedRouteMap(family, appRoot, project.runtime.entry, true)) {
         if (!route.path.startsWith('/') || route.path.startsWith('//')) continue
-        if (pages.some(page => page.file === route.component && page.route === route.path)) continue
+        const key = JSON.stringify([route.component, route.path])
+        if (routes.has(key)) continue
+        routes.add(key)
         mapped.add(route.component)
         pages.push({ file: route.component, route: route.path, title: route.title || route.path,
           ...(route.layout ? { layout: true } : {}) })
       }
     }
     const scan = await scanProjectFiles(appRoot, 5000, roots.filter(dir => dir !== appRoot))
-    for (const path of scan.files.sort()) {
+    const candidates = await mapBatches(scan.files.sort(), async path => {
       const file = relative(appRoot, path).split(sep).join('/')
-      if (mapped.has(file) || !/\.(?:vue|[jt]sx|html?)$/i.test(file)) continue
+      if (mapped.has(file) || !/\.(?:vue|[jt]sx|html?)$/i.test(file)) return undefined
       const header = file.endsWith('.vue') && /(?:^|\/)(?:pages|views)\//.test(file)
-        ? (await readProjectText(path, appRoot))?.match(/^\s*<!--\s*([^\r\n]*?)(?:-->|\r?\n)/)?.[1]?.trim()
+        ? (await readProjectHeader(path, appRoot))?.match(/^\s*<!--\s*([^\r\n]*?)(?:-->|\r?\n)/)?.[1]?.trim()
         : undefined
-      pages.push({ title: header || file.split('/').at(-1)!, file })
-    }
+      return { title: header || file.split('/').at(-1)!, file }
+    })
+    pages.push(...candidates.filter(page => page !== undefined))
     result.limited ||= scan.limited || pages.length > 2000
     const choices = project.roles ? roleChoices(project)
-      : { dataScenes: Object.keys(project.scenarios ?? {}).filter(name => name && name.length <= 175) }
+      : { dataScenes: Object.keys(project.scenarios ?? {}).filter(name => name && name.length <= 256) }
     result.apps.push({ id: project.id, root: project.root, pages: pages.slice(0, 2000), ...choices })
   }
   return result

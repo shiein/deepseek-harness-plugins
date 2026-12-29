@@ -146,10 +146,15 @@ export async function collectCallSiteContext(
 
   // 唯一一遍源码读取：先用低成本子串预筛，只对可能命中的文件构建 TS AST。
   const parsed: ParsedFile[] = []
-  for (const abs of [...scan.files].sort()) {
-    if (!SOURCE_EXT.test(abs)) continue
+  const files = scan.files.filter(file => SOURCE_EXT.test(file)).sort()
+  let batch: (string | undefined)[] = []
+  for (const [index, abs] of files.entries()) {
     if (now() > deadline) { limited = true; break }
-    const raw = await readProjectText(abs, appRoot).catch(() => undefined)
+    if (index % 8 === 0) {
+      batch = await Promise.all(files.slice(index, index + 8).map(file =>
+        readProjectText(file, appRoot).catch(() => { limited = true; return undefined })))
+    }
+    const raw = batch[index % 8]
     if (raw === undefined || raw.length > FILE_MAX_BYTES) continue
     const rel = projectRelative(appRoot, abs)
     const file: ParsedFile = { rel, abs, raw }
@@ -261,8 +266,9 @@ export async function collectCallSiteContext(
     }
   }
 
-  const tsPaths = candidates.size ? await declaredTsPaths(appRoot) : {}
-  const hinted = candidates.size ? expandTypeHints(candidates, tsPaths)
+  const tsPaths = candidates.size && now() <= deadline ? await declaredTsPaths(appRoot) : {}
+  if (now() > deadline) limited = true
+  const hinted = candidates.size && now() <= deadline ? expandTypeHints(candidates, tsPaths)
     : new Map<string, CallSiteContext['typeHint']>()
   const contexts = new Map<string, CallSiteContext>()
   for (const [key, entry] of wanted) {
@@ -494,15 +500,21 @@ function expandTypeHints(
   }
   const roots = [...new Set([...usable.values()].flatMap(list => list.map(value => value.abs)))]
   if (!roots.length || roots.length > CHECK_MAX_ROOTS) return new Map()
-  const program = ts.createProgram({
-    rootNames: roots,
-    options: {
-      strict: true, allowJs: true, checkJs: false, noEmit: true, skipLibCheck: true, types: [],
-      target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
-      moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve,
-      ...(tsPaths.paths === undefined ? {} : { baseUrl: tsPaths.baseUrl, paths: tsPaths.paths }),
-    },
-  })
+  const options: ts.CompilerOptions = {
+    strict: true, allowJs: true, checkJs: false, noEmit: true, skipLibCheck: true, types: [],
+    target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler, jsx: ts.JsxEmit.Preserve,
+    ...(tsPaths.paths === undefined ? {} : { baseUrl: tsPaths.baseUrl, paths: tsPaths.paths }),
+  }
+  const host = ts.createCompilerHost(options)
+  const read = host.readFile.bind(host)
+  let declarations = 0
+  host.readFile = file => {
+    if (/[\\/]node_modules[\\/].*\.d\.[cm]?ts$/i.test(file)
+      && !file.startsWith(host.getDefaultLibLocation?.() ?? '\0') && ++declarations > 64) return undefined
+    return read(file)
+  }
+  const program = ts.createProgram({ rootNames: roots, options, host })
   const checker = program.getTypeChecker()
   const hints = new Map<string, CallSiteContext['typeHint']>()
   for (const [key, list] of usable) {
