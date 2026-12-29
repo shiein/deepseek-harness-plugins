@@ -6,7 +6,6 @@
 |---|---|---|
 | [Agent 中心](./dsh-agent-center) | `@local/dsh-agent-center` | 从一个左侧栏入口管理技能、MCP 和 Agent 提示词，查看 Token 用量和历史对话。沿用旧版数据，安装前先构建 |
 | [业务流程分析](./dsh-business-flow) | `@local/dsh-business-flow` | 用默认模型分析本地项目中某项业务的数据流程并绘成拓扑图，可切换全貌 / 调用链 / 数据 / 权限 / 外部视图；选中节点可把粗略需求改写成精准的实现 prompt，并在项目中新建会话 |
-| [网盘备份维护](./dsh-maintenance-backup) | `@local/dsh-maintenance-backup` | 把 DSH 配置、技能和本地插件工程备份到夸克网盘：立即 / 定时 / 变更触发备份、云端快照预览，以及两阶段可回滚还原 |
 | [数据脱敏](./dsh-data-masking) | `@local/dsh-data-masking` | 发给模型前把区域、部门、术语、人员、地址、ID 段等敏感信息替换为占位符，回复时自动还原；可配置词库与正则规则、在线预览、查看拦截记录，同时阻止受保护会话上传原始 Session Log、拦截携带敏感数据的出网工具调用。不覆盖 ACP Agent |
 | [页面预览](./dsh-page-preview) | `dsh-page-preview` | 在隔离子进程中用项目自己的构建器（static / 已有服务 / 项目命令 / Vue 3 + Vite / Vue CLI / React + Vite）预览真实页面，可注入身份、权限、路由和接口 Mock，改代码后刷新验证。仍在迭代，需先构建 |
 
@@ -16,10 +15,8 @@
 
 - 基于 DSH 桌面版 `0.2.2-rc.1`（macOS arm64）开发。插件依赖 DSH 内部服务和 Client 槽位，DSH 升级后可能需要适配。
 - Agent 中心的历史对话和 Token 用量同时适配 macOS 和 Windows 路径，具体兼容情况见[功能文档](./dsh-agent-center)。
-- `dsh-maintenance-backup` 同时适配 macOS 和 Windows 路径，Windows 上的验证程度见其 README。
 - `dsh-business-flow` 需要 profile 中配置可用的默认模型。
 - `dsh-data-masking` 依赖 DSH `0.2.2-rc.1` 的 `llm/stream` waterfall 和非公开的 `LlmRuntime.adapterStream()`；DSH 升级后若该接口变化，插件会在脱敏开启时阻止模型请求，而不是放行原文。
-- `dsh-maintenance-backup` 需要安装并授权夸克网盘技能（`~/.dsh/skills/quarkclouddrive`）。
 - `dsh-page-preview` 单独跟进 DSH `0.4.0-rc.1`。在插件目录运行 `npm ci`、`npm run build` 后按[安装说明](./dsh-page-preview#安装)配置 `dataDir`。Windows 下已用新版 SDK 验证静态预览，桌面界面待验收。
 
 ## 安装
