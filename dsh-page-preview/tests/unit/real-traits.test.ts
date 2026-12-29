@@ -101,10 +101,8 @@ test('real-traits envelope: data-only fixtures cross the interceptor into the su
 test('real-traits one-round fill: status draft, apply fixtures and render the success branch in Chrome',
   { skip, timeout: 180000 }, async t => {
   const { Context } = await import('@deepseek-ai/cordis')
-  const { ToolRuntime } = await import('@deepseek-ai/dsh-tools')
   const { ToolCallId } = await import('@deepseek-ai/dsh-llm')
-  const { SystemPrompt } = await import('@deepseek-ai/dsh-system-prompt')
-  const { SessionId, SessionStore } = await import('@deepseek-ai/dsh-session')
+  const { installSessions, liveSession, installTools } = await import('../support/dsh.ts')
   const { ApprovalService } = await import('@deepseek-ai/dsh-user-approval')
   const { RunnerClient } = await import('../../src/host/runner-client.ts')
   const { SessionRegistry } = await import('../../src/host/session-registry.ts')
@@ -119,11 +117,10 @@ test('real-traits one-round fill: status draft, apply fixtures and render the su
   const f = await createRealTraitsFixture(modules ?? '')
   const dataDir = join(f.root, 'plugin')
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
-  const tools = new ToolRuntime(ctx)
-  const sessions = new SessionStore(ctx)
+  const tools = installTools(ctx)
+  installSessions(ctx)
   await installApproval(ctx, {})
-  const session = sessions.create(SessionId('real-traits-e2e'), { meta: { cwd: f.root } })
+  const session = await liveSession(ctx, 'real-traits-e2e', f.root)
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session, ctx, options: {} }
   const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })

@@ -15,6 +15,7 @@ const files = readdirSync(unitDir).filter(name => /\.test\.(ts|mjs)$/.test(name)
 
 // 编译真实工具链或启动无头 Chrome 的测试文件；新增重量级文件须登记在这里。
 const HEAVY = new Set([
+  'dsh-host.test.mjs',
   'open-pagetext-timing.test.mjs',
   'react-vite-runtime.test.ts',
   'real-traits.test.ts',

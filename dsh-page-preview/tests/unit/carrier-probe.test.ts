@@ -5,12 +5,13 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { installSessions } from '../support/dsh.ts'
 import { apply, CarrierProbe } from '../../dev/bridge/host.mts'
 
 test('desktop probe rejects non-loopback origins and relative output paths before creating a session', (t) => {
   const ctx = new Context()
-  new SessionStore(ctx)
+  installSessions(ctx)
   t.after(() => ctx.fiber.dispose())
   assert.throws(() => apply(ctx, { origin: 'https://example.com', output: '/private/tmp/probe' }), /loopback/)
   assert.throws(() => apply(ctx, { origin: 'http://127.0.0.1:1234', output: '../outside' }), /must be absolute/)
@@ -27,7 +28,7 @@ test('carrier probe rejects foreign acknowledgements and completes only once', a
     else process.env.DSH_PREVIEW_PROBE_OUTPUT = originalOutput
   })
   const ctx = new Context()
-  new SessionStore(ctx)
+  installSessions(ctx)
   t.after(() => ctx.fiber.dispose())
   const probe = new CarrierProbe(ctx, 'http://127.0.0.1:1234', dir)
   const signal = AbortSignal.timeout(3000)

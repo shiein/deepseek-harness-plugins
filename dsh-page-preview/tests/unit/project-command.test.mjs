@@ -8,10 +8,8 @@ import { tmpdir } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession, installTools } from '../support/dsh.ts'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { RunnerClient } from '../../src/host/runner-client.ts'
 import { SessionRegistry } from '../../src/host/session-registry.ts'
@@ -45,11 +43,10 @@ async function setup(t) {
   const save = async value => writeFile(join(workspace, 'page-preview.config.json'), JSON.stringify({ schemaVersion: 1, projects: [value] }))
   await save(project)
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
-  const tools = new ToolRuntime(ctx)
-  const sessions = new SessionStore(ctx)
+  const tools = installTools(ctx)
+  installSessions(ctx)
   await installApproval(ctx, {})
-  const session = sessions.create(SessionId('command-user'), { meta: { cwd: workspace } })
+  const session = await liveSession(ctx, 'command-user', workspace)
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session, ctx, options: {} }
   const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })
@@ -59,12 +56,13 @@ async function setup(t) {
   })
   registerTools(ctx, registry)
   let call = 0
-  const execute = (name, args = {}, signal = AbortSignal.timeout(10000), ownerSessionId = undefined) => {
-    const selected = ownerSessionId === undefined ? agent : (() => {
-      const other = sessions.create(SessionId(ownerSessionId), { meta: { cwd: workspace } })
+  const execute = async (name, args = {}, signal = AbortSignal.timeout(10000), ownerSessionId = undefined) => {
+    let selected = agent
+    if (ownerSessionId !== undefined) {
+      const other = await liveSession(ctx, ownerSessionId, workspace)
       other.append('turn/start', { turn: 1 })
-      return { id: other.id, session: other, ctx, options: {} }
-    })()
+      selected = { id: other.id, session: other, ctx, options: {} }
+    }
     return executeTool(tools, { callId: ToolCallId('command-call-' + ++call), name: 'page_preview_' + name, arguments: args, signal, agent: selected })
   }
   const invoke = async (name, args = {}, signal = AbortSignal.timeout(10000), ownerSessionId = undefined) => {
@@ -77,7 +75,7 @@ async function setup(t) {
     ctx.fiber.dispose()
     await rm(directory, { recursive: true, force: true })
   })
-  return { directory, workspace, dataDir, trace, project, save, ctx, session, sessions,
+  return { directory, workspace, dataDir, trace, project, save, ctx, session,
     client, registry, invoke, execute, paths: runnerPaths(dataDir, workspace) }
 }
 const openArgs = { projectId: 'command', target: { kind: 'registered', id: 'orders' } }
@@ -450,7 +448,7 @@ test('panel suggestion open reaches the official approval dialog with the owner 
   const trace = JSON.parse(await readFile(f.trace, 'utf8'))
   assert.deepEqual(await findListeningPids(Number(new URL(opened.url).port)), [trace.pid])
   // 异属会话：session 是唯一身份源——它以自己的 owner 身份走同一审批与接管链路。
-  const foreign = f.sessions.create(SessionId('someone-else'), { meta: { cwd: f.workspace } })
+  const foreign = await liveSession(f.ctx, 'someone-else', f.workspace)
   foreign.append('turn/start', { turn: 1 })
   const foreignOpened = await f.registry.panelOpen(foreign, request)
   assert.equal(foreignOpened.status, 'ok')
@@ -458,7 +456,7 @@ test('panel suggestion open reaches the official approval dialog with the owner 
   assert.ok(foreignOpened.diagnostics.some(value => value.code === 'preview_taken_over'))
   // 无应答者时如实失败：第三个会话拿不到批准，needs_configuration，且不启动进程。
   off()
-  const listenerless = f.sessions.create(SessionId('nobody-listening'), { meta: { cwd: f.workspace } })
+  const listenerless = await liveSession(f.ctx, 'nobody-listening', f.workspace)
   listenerless.append('turn/start', { turn: 1 })
   const unavailable = await f.registry.panelOpen(listenerless, request)
   assert.equal(unavailable.status, 'needs_configuration')

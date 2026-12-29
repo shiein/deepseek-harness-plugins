@@ -27,7 +27,9 @@ for (const name of entries) {
     ? ['ci', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error']
     : ['install', '--ignore-scripts', '--no-audit', '--no-fund', '--loglevel=error']
   try {
-    await execFileAsync('npm', args, { cwd: fileURLToPath(dir), env: { ...process.env } })
+    const options = { cwd: fileURLToPath(dir), windowsHide: true }
+    if (process.platform === 'win32') await execFileAsync('cmd.exe', ['/d', '/c', 'npm.cmd', ...args], options)
+    else await execFileAsync('npm', args, options)
     installed++
     console.log('[toolchains] installed ' + name)
   } catch (error) {

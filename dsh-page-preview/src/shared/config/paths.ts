@@ -2,6 +2,15 @@
 import { lstat, realpath } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
+/** 选择器、诊断和生成的导入使用正斜杠，文件系统范围校验仍用原生路径。 */
+export function projectPath(file: string): string {
+  return file.split(sep).join('/')
+}
+
+export function projectRelative(root: string, file: string): string {
+  return projectPath(relative(root, file))
+}
+
 /** 缺失的末级文件按最近存在父目录解析；父目录符号链接仍须经过真实路径核对。 */
 export async function canonicalPath(path: string): Promise<string> {
   if (!isAbsolute(path)) throw new Error('Expected an absolute path')

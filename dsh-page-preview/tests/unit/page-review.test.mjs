@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { default as CommandRuntime } from '@deepseek-ai/dsh-commands'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession } from '../support/dsh.ts'
 import { resolveTarget } from '../../src/core/target/resolve.ts'
 import { registerPageReviewCommand, resolvePageReviewTarget } from '../../src/host/page-review.ts'
 import { loadWorkspaceProjects } from '../../src/shared/config/projects.ts'
@@ -127,8 +127,8 @@ test('native review executes exactly one open inside an auditable turn and consu
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const commands = new CommandRuntime(ctx)
-  const sessions = new SessionStore(ctx)
-  const session = sessions.create(SessionId('page-review-command-test'), { meta: { cwd: root } })
+  installSessions(ctx)
+  const session = await liveSession(ctx, 'page-review-command-test', root)
   await installApproval(ctx, {})
   ctx.on('approval/request', async () => 'allowed-once')
   let idle = Promise.resolve()
@@ -174,8 +174,8 @@ test('native review surfaces diagnostic hint and setupDraft snippet on needs_con
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const commands = new CommandRuntime(ctx)
-  const sessions = new SessionStore(ctx)
-  const session = sessions.create(SessionId('page-review-draft-test'), { meta: { cwd: root } })
+  installSessions(ctx)
+  const session = await liveSession(ctx, 'page-review-draft-test', root)
   let idle = Promise.resolve()
   const agent = { id: session.id, ctx, session, whenIdle: () => idle, followup(message) {
     idle = (async () => {
@@ -207,8 +207,8 @@ test('native review aborts cleanly while waiting in queue without invoking open'
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   const commands = new CommandRuntime(ctx)
-  const sessions = new SessionStore(ctx)
-  const session = sessions.create(SessionId('page-review-abort-test'), { meta: { cwd: root } })
+  installSessions(ctx)
+  const session = await liveSession(ctx, 'page-review-abort-test', root)
   let queued
   const agent = { id: session.id, ctx, session, whenIdle: () => new Promise(() => {}),
     followup(message) { queued = message } }

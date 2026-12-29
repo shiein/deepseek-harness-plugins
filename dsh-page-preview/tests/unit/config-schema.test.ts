@@ -14,7 +14,7 @@ function rejected(value: unknown, expected: string) {
 
 test('plan config example and declared optional fields pass without normalization or execution', async () => {
   const plan = await readFile(new URL('../../dsh-page-preview-development-plan.md', import.meta.url), 'utf8')
-  const example = /```json\n([\s\S]*?)\n```/.exec(plan.slice(plan.indexOf('## 8. 项目配置协议')))?.[1]
+  const example = /```json\n([\s\S]*?)\n```/.exec(plan.replaceAll('\r\n', '\n').split('## 8. 项目配置协议')[1] ?? '')?.[1]
   assert.ok(example)
   const raw: unknown = JSON.parse(example)
   assert.deepEqual(validateConfig(raw), { config: raw, issues: [] })

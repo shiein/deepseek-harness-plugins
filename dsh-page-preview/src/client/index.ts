@@ -175,12 +175,12 @@ export async function apply(ctx: Context): Promise<void> {
       open: url => scope.sidebarRight.openTab('browser', { params: { url } }),
       report: error => scope.logger.error('page-preview auto-open stream failed: ' + String(error)),
     }), 'page-preview.auto-open')
-    scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
+    scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
       name: 'sidebar.right.pane.tab',
       key: 'dsh-page-preview',
       locale: namespace,
       inject: (sessionId: string) => createPanelController(scope.remote.pagePreview, sessionId,
         url => scope.sidebarRight.openTab('browser', { params: { url } })),
-    }, PreviewPanel))
+    }, PreviewPanel)), 'page-preview.panel')
   })
 }

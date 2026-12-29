@@ -3,12 +3,13 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-const root = new URL('..', import.meta.url).pathname
+const root = new URL('..', import.meta.url)
 const LIMIT = 120
 const WATCH = /^(src|tests)\/.*\.(ts|mts|js|mjs)$/
 
 const violations = []
-const diff = execFileSync('git', ['diff', 'HEAD', '--unified=0', '--', 'src', 'tests'], { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
+const diff = execFileSync('git', ['diff', 'HEAD', '--relative', '--unified=0', '--', 'src', 'tests'],
+  { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 })
 let file = ''
 let line = 0
 for (const raw of diff.split('\n')) {
@@ -22,7 +23,7 @@ for (const raw of diff.split('\n')) {
 }
 for (const path of execFileSync('git', ['ls-files', '--others', '--exclude-standard', '--', 'src', 'tests'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean)) {
   if (!WATCH.test(path)) continue
-  readFileSync(root + path, 'utf8').split('\n').forEach((text, index) => {
+  readFileSync(new URL(path, root), 'utf8').split('\n').forEach((text, index) => {
     if (text.length > LIMIT) violations.push(path + ':' + (index + 1) + ' (' + text.length + ' chars)')
   })
 }

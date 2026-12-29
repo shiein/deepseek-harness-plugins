@@ -4,9 +4,9 @@
  * - 进程表与启动时间来自 CIM `Win32_Process`（PowerShell），启动时间取 CreationDate 的 UTC FILETIME
  *   十进制串：定长可比较，既作防 PID 复用的身份，也用于判断父子先后（Windows 不重挂孤儿，PPID
  *   可能指向已退出或被复用的 PID）。
- * - 监听端口来自 `Get-NetTCPConnection -State Listen`：输出不随系统语言变化（netstat 的状态列会本地化）。
+ * - 用系统 netstat 数字端点和 PID 核对监听，避免每次检查启动 PowerShell 再加载 NetTCPIP 模块。
  * - Windows 没有进程组；组归属由 process-table.ts 的 `groupMembersOf` 按「组长后代 + 创建时间一致」
- *   判定，此处只提供原始事实。解析函数为纯函数，有合成输出单测；真实 Windows 端到端未验。
+ *   判定，此处只提供原始事实。合成输出见 winproc.test.ts，实际监听和释放见 dsh-host.test.mjs。
  */
 
 import { execFile } from 'node:child_process'
@@ -69,27 +69,28 @@ export async function winProcessStartTime(pid: number): Promise<string | undefin
 
 export interface WinListener { address: string; port: number; pid: number }
 
-const LISTENERS_SCRIPT = [
-  "$ErrorActionPreference = 'Stop'",
-  'Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | ForEach-Object {',
-  '  "{0}`t{1}`t{2}" -f $_.LocalAddress, $_.LocalPort, $_.OwningProcess',
-  '}',
-].join('\n')
-
-/** 每行 `address<TAB>port<TAB>pid`；没有任何监听时输出为空。 */
+/** TCP 监听的远端是未指定地址和零端口。按端点区分连接，不依赖本地化的状态文本。 */
 export function parseWinListeners(stdout: string): WinListener[] {
   const listeners: WinListener[] = []
+  let sawHeader = false
   for (const line of stdout.split(/\r?\n/)) {
-    if (line.trim() === '') continue
-    const match = /^(\S+)\t(\d+)\t(\d+)$/.exec(line.trim())
+    if (/\sPID\s*$/.test(line)) sawHeader = true
+    if (!/^\s*TCP\s/i.test(line)) continue
+    const match = /^TCP\s+(\[[^\]]+\]|[\d.]+):(\d+)\s+(\S+)\s+.+?\s+(\d+)$/i.exec(line.trim())
     if (!match) throw new Error('Unexpected Windows TCP listener output')
-    listeners.push({ address: match[1]!, port: Number(match[2]), pid: Number(match[3]) })
+    if (match[3] !== '0.0.0.0:0' && match[3] !== '[::]:0') continue
+    const address = match[1]!.replace(/^\[|\]$/g, '')
+    listeners.push({ address, port: Number(match[2]), pid: Number(match[4]) })
   }
+  if (!sawHeader) throw new Error('Unexpected Windows TCP listener table')
   return listeners
 }
 
 export async function winTcpListeners(): Promise<WinListener[]> {
-  return parseWinListeners(await powershell(LISTENERS_SCRIPT))
+  const root = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+  const { stdout } = await execFileAsync(join(root, 'System32', 'netstat.exe'), ['-ano'],
+    { windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 30_000 })
+  return parseWinListeners(stdout)
 }
 
 /** 只接受 loopback 监听；`0.0.0.0` / `::` 是所有网卡，不算本机隔离的预览服务。 */

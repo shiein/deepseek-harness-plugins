@@ -5,7 +5,7 @@
  * 入口在批准后被改动则拒绝执行。生成源码只在 Runner 内作为模块加载，不写入目标项目，也不进工具输出。
  */
 import { createHash } from 'node:crypto'
-import { relative } from 'node:path'
+import { projectRelative } from '../../shared/config/paths.ts'
 import { generateSetupDraft, parseEntryRegistrations } from './entry-replay.ts'
 import type { EntryReplayResult } from './entry-replay.ts'
 import type { VueMajor } from './detect.ts'
@@ -34,7 +34,7 @@ export async function buildGeneratedSetup(
   }
   const source = generateSetupDraft(replay, major, importPath ? { importPath } : {})
   const hash = createHash('sha256').update(source).digest('hex')
-  return { entry: relative(appRoot, replay.entryFile), source, hash, replay }
+  return { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
 }
 
 /** 计划 toolchain.vue 的实际版本 → 生成 setup 所用的 Vue 主版本标记。 */

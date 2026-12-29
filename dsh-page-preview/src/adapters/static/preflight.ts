@@ -7,7 +7,7 @@ import type { ResolvedTarget } from '../../core/target/resolve.ts'
 import type { CapabilitySet, Diagnostic, PreviewPlan } from '../../shared/contracts.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
-import { isWithinRoot, resolveProjectPath } from '../../shared/config/paths.ts'
+import { isWithinRoot, projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { findStaticDocument, findStaticFile } from '../../shared/static-files.ts'
 import { localRoute } from '../../shared/route.ts'
 import { parseHtmlSource } from '../../shared/html.ts'
@@ -52,7 +52,10 @@ export async function discoverStatic(ctx: AdapterContext): Promise<DiscoverResul
       if (entry.name.startsWith('.') || ['node_modules', 'output', 'coverage', 'dist', 'build', 'lib'].includes(entry.name)) continue
       const file = join(entry.parentPath, entry.name)
       if (entry.isDirectory()) directories.push(file)
-      else if (entry.isFile() && /\.html?$/i.test(entry.name)) candidates.push({ projectId: ctx.config.project.id, selector: { kind: 'file', path: relative(ctx.appRoot, file) }, relation: ['Existing HTML entry within publicRoot'], evidence: 'strong' })
+      else if (entry.isFile() && /\.html?$/i.test(entry.name)) candidates.push({
+        projectId: ctx.config.project.id, selector: { kind: 'file', path: projectRelative(ctx.appRoot, file) },
+        relation: ['Existing HTML entry within publicRoot'], evidence: 'strong',
+      })
     }
   }
   return { candidates, manualOnly: true, unresolved: ['Runtime-computed dependencies require a running page', ...(entries >= 5000 ? ['Static discovery reached its 5000-entry budget'] : [])] }

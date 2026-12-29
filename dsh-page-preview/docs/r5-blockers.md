@@ -21,7 +21,8 @@
   已按锁定版 `0.2.1-rc.5` 补入 `peerDependencies`/`devDependencies`；干净目录默认解析
   peers 安装后 `dsh-page-preview`、`/typert`、`/remote` 均可加载（导出 3/9/9）。
   `client.js` 为浏览器侧产物（依赖 `window`），不以裸 Node import 验证。
-- **zod 4.4.3 审计告警（R5-9）**：GHSA-mrhx-c7xc-m3w5（`zod <4.6.6` 受限集合内存耗尽）。
+- **zod 4.4.3 审计告警（R5-9，历史记录）** 2026-12-29 已随 DSH 0.4.0-rc.1 升级。插件主锁文件只含 zod 4.6.6。
+  原记录涉及 GHSA-mrhx-c7xc-m3w5（`zod <4.6.6` 受限集合内存耗尽）。
   本插件直接依赖与整条 `@deepseek-ai/*` 0.2.1-rc.5 链均含受影响版本；
   `npm audit fix` 会装 `undefined@undefined`（无兼容修复）；`next` 标签即锁定版
   0.2.1-rc.5，`alpha` 线 0.2.2-alpha.3 已重构掉 dsh-tools 的 zod 直接依赖但属 alpha。

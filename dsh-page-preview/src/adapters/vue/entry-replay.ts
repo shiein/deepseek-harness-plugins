@@ -10,7 +10,7 @@ import ts from 'typescript'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { parseScriptSource } from '../../shared/javascript.ts'
-import { resolveProjectPath } from '../../shared/config/paths.ts'
+import { projectPath, resolveProjectPath } from '../../shared/config/paths.ts'
 import { projectDependencyNames, readProjectManifest, readProjectText } from '../../shared/profile.ts'
 import { readVueBuildConfig, unwrap } from './readonly-config.ts'
 import type { ReadonlyBuildConfig } from './readonly-config.ts'
@@ -726,7 +726,7 @@ export function generateSetupDraft(result: EntryReplayResult, vue: VueMajor, opt
   const js = (source: string) => ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2018, module: ts.ModuleKind.ESNext } }).outputText.trim()
   // 只映射真正解析成文件系统路径的导入（相对路径、绝对替换别名）；别名/裸说明符原样交给项目构建器。
   const importPath = (item: DraftImport) => item.resolvedSource !== item.source && isAbsolute(item.resolvedSource)
-    && options.importPath ? options.importPath(item.resolvedSource) : item.resolvedSource
+    ? (options.importPath ?? projectPath)(item.resolvedSource) : item.resolvedSource
   const importOnly = (kind: RegistrationKind) => kind === 'style-import' || kind === 'side-effect-import'
   const operations = result.registrations
     .flatMap(value => value.replay && !importOnly(value.kind) ? [value.replay] : [])

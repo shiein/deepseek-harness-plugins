@@ -11,7 +11,7 @@
  * （scanProjectFiles 与 readProjectText 的既有边界）。片段可选经共享 redactor 脱敏后转发。
  */
 
-import { relative } from 'node:path'
+import { projectRelative } from '../shared/config/paths.ts'
 import { readProjectText } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
 import type { EnvelopeHint } from '../shared/fixture-draft.ts'
@@ -59,8 +59,8 @@ export async function collectEnvelopeHint(appRoot: string,
   const maxFiles = options.files ?? HINT_MAX_FILES
   const rawFiles = options.scannedFiles ?? (await scanProjectFiles(appRoot, maxFiles)).files
   const ordered = rawFiles.filter(file => HINT_SOURCE.test(file)).sort((a, b) => {
-    const relA = relative(appRoot, a)
-    const relB = relative(appRoot, b)
+    const relA = projectRelative(appRoot, a)
+    const relB = projectRelative(appRoot, b)
     return envelopePriority(relA) - envelopePriority(relB) || relA.localeCompare(relB)
   }).slice(0, maxFiles)
   let bytes = 0
@@ -69,7 +69,7 @@ export async function collectEnvelopeHint(appRoot: string,
     if (text === undefined || text.length > HINT_MAX_FILE_BYTES) continue
     bytes += text.length
     if (bytes > (options.bytes ?? HINT_MAX_BYTES)) break
-    const hint = detectInFile(relative(appRoot, file), text, options)
+    const hint = detectInFile(projectRelative(appRoot, file), text, options)
     if (hint !== undefined) return hint
   }
   return undefined

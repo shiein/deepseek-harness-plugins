@@ -11,7 +11,7 @@ import type { ResolvedTarget } from '../../core/target/resolve.ts'
 import type { CapabilitySet, Diagnostic, NetworkCoverage, RefreshMode } from '../../shared/contracts.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
-import { resolveProjectPath } from '../../shared/config/paths.ts'
+import { projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { installedPackageVersion, readProjectText } from '../../shared/profile.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
 import { scanProjectFiles } from '../../shared/project-files.ts'
@@ -143,7 +143,7 @@ export async function discoverReact(ctx: AdapterContext): Promise<DiscoverResult
   const scan = await scanProjectFiles(ctx.appRoot, 5000)
   const candidates = scan.files.filter(file => /\.[jt]sx$/i.test(file)).sort().map(file => ({
     projectId: ctx.config.project.id,
-    selector: { kind: 'file' as const, path: relative(ctx.appRoot, file) },
+    selector: { kind: 'file' as const, path: projectRelative(ctx.appRoot, file) },
     relation: ['Existing JSX/TSX module; caller must choose the intended component/page'],
     evidence: 'weak' as const,
   }))
@@ -297,7 +297,7 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
       else if (info?.entry) {
         const gaps = await missingSetupStyles(ctx.appRoot, info.entry, file, buildConfig)
           .catch(() => [] as string[])
-        if (gaps.length) setupStyleGaps = { file: relative(ctx.appRoot, file), specifiers: gaps }
+        if (gaps.length) setupStyleGaps = { file: projectRelative(ctx.appRoot, file), specifiers: gaps }
       }
     }
   } else if (info?.entry) {
@@ -315,10 +315,10 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
       missing.push({ code: DiagnosticCode.unsupportedCapability, phase: 'plan',
         message: 'Entry initialization requires an explicit reviewed runtime.setup; '
           + 'generated drafts are never executed automatically',
-        hint: setupDraft === undefined ? manualSetupHint(relative(ctx.appRoot, replay.entryFile))
+        hint: setupDraft === undefined ? manualSetupHint(projectRelative(ctx.appRoot, replay.entryFile))
           : 'Review the generated draft at setupDraft.path, then either copy it into runtime.setup yourself ' +
             'or retry page_preview_open with writeSetupTo (after the user agrees); approve the execution fingerprint',
-        location: { file: relative(ctx.appRoot, replay.entryFile) } })
+        location: { file: projectRelative(ctx.appRoot, replay.entryFile) } })
     }
   } else {
     const reasons = (info?.unresolved ?? []).filter(value => /entr|script/i.test(value))

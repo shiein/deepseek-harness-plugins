@@ -30,7 +30,10 @@ export async function createCliAppRoot(spec: CliFixtureSpec) {
     const put = async (path: string, source: string) => { const file = join(appRoot, path); await mkdir(dirname(file), { recursive: true }); await writeFile(file, source) }
     await put('package.json', JSON.stringify({ private: true, devDependencies: spec.packageDeps }))
     for (const name of spec.packages) { const dest = join(appRoot, 'node_modules', name); await mkdir(dirname(dest), { recursive: true }); await symlink(await realpath(join(spec.modules, name)), dest) }
-    for (const [path, source] of Object.entries(spec.files)) await put(path, source.replace(/__CONFIG_MARKER__/g, configMarker))
+    const marker = configMarker.replaceAll('\\', '/').replaceAll("'", "\\'")
+    for (const [path, source] of Object.entries(spec.files)) {
+      await put(path, source.replaceAll('__CONFIG_MARKER__', () => marker))
+    }
     const context: AdapterContext = { workspaceRoot: root, appRoot, profile: await inspectApp(root, appRoot), config: { source: { kind: 'detected' }, diagnostics: [], project: { id: spec.fixtureId, root: 'app', runtime: { adapter: 'vue-cli', strategy: 'isolated', requirements: [], entry: 'src/main.js', ...(spec.env === undefined ? {} : { env: spec.env }), ...(spec.setup === undefined ? {} : { setup: spec.setup }) } } } }
     const target: ResolvedTarget = { projectId: spec.fixtureId, targetId: 'actual', scope: 'component', selector: { kind: 'file', path: spec.targetPath } }
     const cleanup = async () => { await rm(root, { recursive: true, force: true }) }

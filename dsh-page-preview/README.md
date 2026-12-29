@@ -10,8 +10,7 @@
   - `static`（无构建的 HTML/JS）、`existing-server`（接入已在运行的服务）、`project-command`（经批准后运行项目命令）；
   - Vue 3 + Vite、Vue 2 / Vue CLI（4.5 / 5）、React 18 + Vite 的隔离预览，包括入口重放、HMR / 自动刷新、编译错误带文件、行号和代码片段；
   - 已验证组合之外的工具链版本照常运行，能力标为 `unknown` 并附 `unverified_toolchain` 诊断。
-- **平台**：macOS arm64 是实测基准；Linux 只在 Docker `node:24-slim` 中验证过；Windows 已实现（进程表、端口归属、进程树终止、`.cmd` 启动），只有合成单测、未实机验收，限制见 `docs/limitations.md` §2。
-- **真实 DSH 端到端**：在 DSH desktop 里部分跑通；审批弹窗和 Client 的其余路径目前只有代码和单测。
+- **DSH 0.4.0-rc.1** 在 Windows 上用官方 SDK 和 Node 24.22.3 验证了工具注册、静态预览、跨会话隔离、停止和审批服务。桌面界面、审批弹窗与 Browser 自动开页仍需实机验收。旧版平台记录见 `docs/limitations.md` §2。
 - **首版不做**：SSR / Next / Nuxt、Svelte、Angular、webpack / CRA 的 React 项目、跨应用导航；截图交给模型的能力（`page_preview_capture`）如实返回 `unsupported`。
 
 ## Agent 工具
@@ -40,11 +39,13 @@
 
 ```bash
 cd dsh-page-preview
-npm install        # 依赖锁定在 DSH 0.2.2-rc.1
+npm ci             # 使用 DSH 0.4.0-rc.1 与 Cordis 4.3 的锁文件
 npm run build      # 输出到 lib/，并把 src/browser/ 复制到 browser/
 ```
 
-然后在 DSH 插件管理里从本地目录安装这个目录。`dataDir` 必须配置为可写的绝对路径，否则 `open` 会报 `config_invalid`：
+在 DSH 插件管理里从本地目录安装这个目录。升级旧链接时先核对插件是否仍在当前 profile 的启用列表中，再重新加载插件。工具名、项目配置和数据目录格式保持不变。回到 DSH 0.2 时要同时切回旧版插件源码和锁文件，重新执行以上两条命令。
+
+`dataDir` 必须配置为可写的绝对路径，否则 `open` 会报 `config_invalid`。
 
 ```yaml
 - id: page-preview

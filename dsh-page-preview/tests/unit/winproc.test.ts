@@ -26,12 +26,21 @@ test('parses the CIM process table and refuses unexpected lines', () => {
 })
 
 test('parses listeners and keeps only loopback addresses as loopback', () => {
-  const lines = ['127.0.0.1\t5173\t1200', '::1\t5174\t1200', '0.0.0.0\t3000\t77', '::\t445\t4']
+  const lines = [
+    'Proto Local Address Foreign Address State PID',
+    '  TCP   127.0.0.1:5173    0.0.0.0:0    LISTENING   1200',
+    '  TCP   [::1]:5174       [::]:0       监听         1200',
+    '  TCP   0.0.0.0:3000     0.0.0.0:0    LISTENING   77',
+    '  TCP   [::]:445         [::]:0       LISTENING   4',
+    '  TCP   127.0.0.1:5173   127.0.0.1:22 ESTABLISHED 1200',
+    '  UDP   127.0.0.1:5173   *:*                      1200',
+  ]
   const listeners = parseWinListeners(lines.join('\r\n'))
   assert.equal(listeners.length, 4)
   assert.deepEqual(listeners[0], { address: '127.0.0.1', port: 5173, pid: 1200 })
   assert.deepEqual(listeners.map(value => isLoopbackAddress(value.address)), [true, true, false, false])
   assert.throws(() => parseWinListeners('LISTENING 127.0.0.1:80'), /Unexpected Windows TCP listener/)
+  assert.throws(() => parseWinListeners(lines[0] + '\n TCP broken'), /Unexpected Windows TCP listener/)
 })
 
 test('start times compare numerically, not as text of different lengths', () => {

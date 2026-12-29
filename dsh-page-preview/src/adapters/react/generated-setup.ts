@@ -6,7 +6,7 @@
  * 也不进工具输出。模块是普通 JS（createElement），不要求项目配置 JSX 运行时之外的转换。
  */
 import { createHash } from 'node:crypto'
-import { relative } from 'node:path'
+import { projectPath, projectRelative } from '../../shared/config/paths.ts'
 import { isAbsoluteFile } from '../vite/paths.ts'
 import { parseEntryRegistrations } from './entry-replay.ts'
 import type { EntryReplayResult } from './entry-replay.ts'
@@ -29,7 +29,7 @@ interface EmitOptions {
 /** 生成模块源码：第三方与业务 Provider 重放，叶组件留空由预览目标挂载。 */
 export function generateSetupDraft(replay: EntryReplayResult, options: EmitOptions = {}): string {
   const draft = replay.draft
-  const importPath = options.importPath ?? ((file: string) => file)
+  const importPath = options.importPath ?? projectPath
   const absolute = (file: string) => isAbsoluteFile(file, options.platform)
   const needed = new Set<string>()
   for (const layer of draft.layers) {
@@ -118,7 +118,7 @@ export async function buildGeneratedSetup(
   }
   const source = generateSetupDraft(replay, importPath ? { importPath } : {})
   const hash = createHash('sha256').update(source).digest('hex')
-  return { entry: relative(appRoot, replay.entryFile), source, hash, replay }
+  return { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
 }
 
 /** worker 启动前：按计划记录的入口重新生成，并与批准时的摘要一致才可加载。 */

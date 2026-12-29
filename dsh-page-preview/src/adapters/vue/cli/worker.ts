@@ -4,13 +4,13 @@ import { offlineScene } from '../../../scenario/offline.ts'
 import { sceneFor } from '../../../shared/roles.ts'
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { isAbsolute, join, relative, resolve } from 'node:path'
+import { isAbsolute, join, resolve } from 'node:path'
 import { readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createResponseLayer } from '../../../runner/response-layer/server.ts'
 import type { Middleware } from '../../../runner/response-layer/server.ts'
-import { isWithinRoot, resolveProjectPath } from '../../../shared/config/paths.ts'
+import { isWithinRoot, projectPath, projectRelative, resolveProjectPath } from '../../../shared/config/paths.ts'
 import { resolveInstalledPackage } from '../../../shared/profile.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../../shared/errors.ts'
 import { CODE_FRAME_LIMIT, collectEnvPairs, createRedactor, envSecrets } from '../../../shared/redact.ts'
@@ -210,8 +210,8 @@ export async function runCliWorker(): Promise<void> {
         const normalize = (raw: string | undefined) => {
           const clean = raw?.split('?')[0]
           if (clean === undefined || clean === '') return undefined
-          if (isAbsolute(clean)) return isWithinRoot(root, clean) ? relative(root, clean) : undefined
-          return clean.startsWith('..') ? undefined : clean
+          if (isAbsolute(clean)) return isWithinRoot(root, clean) ? projectRelative(root, clean) : undefined
+          return clean.startsWith('..') ? undefined : projectPath(clean)
         }
         const error = errors.find(value => normalize(value.file) !== undefined) ?? errors[0] ?? {}
         const file = normalize(error.file)

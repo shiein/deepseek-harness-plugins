@@ -8,7 +8,7 @@ import type { ResolvedTarget } from '../../core/target/resolve.ts'
 import type { CapabilitySet, Diagnostic, NetworkCoverage, RefreshMode } from '../../shared/contracts.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
-import { resolveProjectPath } from '../../shared/config/paths.ts'
+import { projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
 import { installedPackageVersion, readProjectText } from '../../shared/profile.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
 import { parseVueSfc } from '../../shared/vue-sfc.ts'
@@ -129,7 +129,12 @@ export async function probeVue(ctx: AdapterContext, host: Host, target?: Resolve
 }
 export async function discoverVue(ctx: AdapterContext): Promise<DiscoverResult> {
   const scan = await scanProjectFiles(ctx.appRoot, 5000)
-  return { candidates: scan.files.filter(file => /\.vue$/i.test(file)).sort().map(file => ({ projectId: ctx.config.project.id, selector: { kind: 'file', path: relative(ctx.appRoot, file) }, relation: ['Existing Vue SFC; caller must choose the intended component/page'], evidence: 'weak' })), manualOnly: true,
+  const candidates = scan.files.filter(file => /\.vue$/i.test(file)).sort().map(file => ({
+    projectId: ctx.config.project.id,
+    selector: { kind: 'file' as const, path: projectRelative(ctx.appRoot, file) },
+    relation: ['Existing Vue SFC; caller must choose the intended component/page'], evidence: 'weak' as const,
+  }))
+  return { candidates, manualOnly: true,
     unresolved: ['Routes and dependency impact are not inferred by this manual discovery', ...(scan.limited ? ['Vue discovery reached its file budget'] : [])] }
 }
 
@@ -301,7 +306,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
         // 任务 C：手写 setup 接管后自动重放关闭，可能漏掉入口样式；只读核对，产出非阻断诊断。
         const gaps = await missingSetupStyles(ctx.appRoot, info.entry, file, buildConfig)
           .catch(() => [] as string[])
-        if (gaps.length) setupStyleGaps = { file: relative(ctx.appRoot, file), specifiers: gaps }
+        if (gaps.length) setupStyleGaps = { file: projectRelative(ctx.appRoot, file), specifiers: gaps }
       }
     }
   } else if (info?.entry) {
@@ -320,10 +325,10 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
       setupDraft = setupDraftPayload(replay, info.vue.major)
       missing.push({ code: DiagnosticCode.unsupportedCapability, phase: 'plan',
         message: 'Entry initialization requires an explicit reviewed runtime.setup; generated drafts are never executed automatically',
-        hint: setupDraft === undefined ? manualSetupHint(info.vue.major, relative(ctx.appRoot, replay.entryFile))
+        hint: setupDraft === undefined ? manualSetupHint(info.vue.major, projectRelative(ctx.appRoot, replay.entryFile))
           : 'Review the generated draft at setupDraft.path, then either copy it into runtime.setup yourself ' +
             'or retry page_preview_open with writeSetupTo (after the user agrees); approve the execution fingerprint',
-        location: { file: relative(ctx.appRoot, replay.entryFile) } })
+        location: { file: projectRelative(ctx.appRoot, replay.entryFile) } })
     }
   } else {
     const reasons = (info?.unresolved ?? []).filter(value => /entr|script/i.test(value))

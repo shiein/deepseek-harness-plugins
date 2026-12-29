@@ -5,8 +5,7 @@
  * 否则只接受归属核对通过的监听地址，失败返回 ownership_unverified。
  *
  * 平台实现：macOS 用 lsof/ps（已实测）；Linux 用 /proc/net/tcp* + /proc/<pid>/fd + /proc/<pid>/stat
- * （procfs.ts，解析器有合成树单测，真实 Linux 端到端验收仍是待办）；Windows 用 Get-NetTCPConnection
- * 与 CIM 进程表（winproc.ts，解析器有合成输出单测，真实 Windows 未验）；其余平台返回 unsupported。
+ * （procfs.ts）；Windows 用 netstat -ano 与 CIM 进程表（winproc.ts）；其余平台返回 unsupported。
  */
 
 import { execFile } from 'node:child_process'

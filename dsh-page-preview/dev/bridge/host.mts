@@ -5,7 +5,8 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-session-title'
-import { SessionId } from '@deepseek-ai/dsh-session'
+import { buildSessionHeader, checkSessionLog, SessionId } from '@deepseek-ai/dsh-session'
+import { ArraySessionData } from '@deepseek-ai/dsh-session-data'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type { CarrierCommand, CarrierReply } from './protocol.ts'
 import { writeFile, mkdir } from 'node:fs/promises'
@@ -31,7 +32,13 @@ export class CarrierProbe extends TypertRemoteService {
     super(ctx, 'pagePreviewPhase0')
     this.origin = origin
     this.output = output
-    ctx.sessions.create(this.sessionId, { meta: { cwd: process.cwd() } })
+    // 探针只借用宿主的状态注册表，使用内存日志，避免把固定 ID 写入用户持久化存储。
+    const header = buildSessionHeader(this.sessionId, { cwd: process.cwd() })
+    const log = checkSessionLog(this.sessionId, header, undefined, undefined, 'snapshot')
+    const data = new ArraySessionData(log, ctx.sessionData)
+    const session = ctx.sessions.prepare(data, { mode: 'create' })
+    ctx.effect(() => ctx.sessions.enter(session), 'page-preview.probe-session')
+    ctx.sessions.announce(session)
   }
 
   /** 只对登记的探针会话发送操作，其他会话不能接收或触发探针。 */
@@ -109,7 +116,7 @@ export class CarrierProbe extends TypertRemoteService {
 }
 
 export const name = 'page-preview-phase0-carrier'
-export const inject = ['sessions', 'typertGateway', 'sessionTitle']
+export const inject = ['sessions', 'sessionData', 'typertGateway', 'sessionTitle']
 
 /** 显式配置供运行中的 Desktop 使用；环境变量保留给隔离 CLI 探针。 */
 export function apply(ctx: Context, config: { origin?: string; output?: string } = {}): void {

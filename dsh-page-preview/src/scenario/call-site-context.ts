@@ -35,7 +35,8 @@
  * - 结果只进 fixtureDraft，永远不作为响应体；typeHint 与 shapeHints 同级，值是示例。
  */
 
-import { join, relative } from 'node:path'
+import { join } from 'node:path'
+import { projectRelative } from '../shared/config/paths.ts'
 import ts from 'typescript'
 import { readProjectText } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
@@ -150,7 +151,7 @@ export async function collectCallSiteContext(
     if (now() > deadline) { limited = true; break }
     const raw = await readProjectText(abs, appRoot).catch(() => undefined)
     if (raw === undefined || raw.length > FILE_MAX_BYTES) continue
-    const rel = relative(appRoot, abs)
+    const rel = projectRelative(appRoot, abs)
     const file: ParsedFile = { rel, abs, raw }
     parsed.push(file)
     if (!needles.some(needle => raw.includes(needle))) continue

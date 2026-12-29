@@ -186,9 +186,18 @@ flowchart TD
 
 ### 4.1 核对到的宿主机制
 
+2026-12-29 对照 Windows 桌面版和 npm 包 `0.4.0-rc.1`，依赖同步到 Cordis `~4.3.0` 和 Zod `4.6.6`。
+
+| 核对项 | 证据与结论 |
+| --- | --- |
+| 工具与审批 | SDK 源码与测试。用 `tools.setRoot(new NativeToolRegistry())` 安装测试用原生注册表，`tools.execute` 自建执行管线。插件仍向宿主注册六个工具。审批服务、取消、拒绝及 `/page-review` 活动轮次见 `tests/unit/execution-approval.test.mjs` 与 `page-review.test.mjs`。 |
+| 会话 | 类型与实测。`dsh-session` 提供接口，`dsh-session-store` 提供实现。开发探针使用内存日志和 `prepare → enter → announce`，测试使用官方 `createLiveSession`。产品继续按 `sessions.get` 与 `session.header.cwd` 确认身份和工作区。 |
+| 面板 | 对照新版 Browser 源码，将槽位注册的清理函数交给 `scope.effect`。构建产物在模拟客户端服务下核对了五个 Remote 描述符、挂载和卸载。新版桌面 UI 未实测。 |
+| Windows | Node 24.22.3 下通过插件入口调用静态预览，HTTP 返回样本内容并可停止。实测端口归属使用系统 `netstat.exe -ano` 的数字端点和 PID，静态服务另核对 nonce。 |
+
 2026-11-09 依赖升至 `0.2.2-rc.1`（`cordis ~4.1.0`），与桌面版一致。`src/` 无需改动，类型检查通过；变化在宿主组合：`ToolRuntime.execute` 改为批处理入口，工具执行器（`dsh-tool-executor-native`）和 `ApprovalService` 依赖的 `sessionProjections` 成为独立服务，桌面版自带，测试组合经 `tests/support/execute-tool.ts` 接入官方实现。全量测试通过，桌面版实机待验证。
 
-官方示例使用 `apply(ctx)` 注册能力；需要工具服务时声明 `inject = ['tools']`，通过 `defineTool()` 和 `ctx.tools.register()` 定义工具。`inject` 是依赖声明，不是所有插件都必须拥有的固定字段。实现时依赖锁定版本的类型定义。锁定的 `dsh-commands@0.2.2-rc.1` 提供 `commands.register`。
+官方示例使用 `apply(ctx)` 注册能力，通过 `defineTool()` 和 `ctx.tools.register()` 定义工具。产品 Host 声明 `tools`、`sessions` 和 `workingDirectory` 依赖。锁定的 `dsh-commands@0.4.0-rc.1` 提供 `commands.register`。
 `/page-review` 通过 Agent 的 `followup` 创建活动轮次，在 `agent/pre-step` 执行预览并消费自己的消息，
 让官方执行审批处于可审计轮次内。该步不用模型定位目标。 [DSH Tool API](https://deepseek-harness.github.io/deepseek-harness/en/develop/basic/tool)
 
@@ -907,7 +916,7 @@ stopping → failed                                     （曾失败的会话清
 - 托管服务优先分配空闲 loopback 端口；固定端口冲突明确失败或按适配器规则重试，不能误接入占用端口的其他服务。
 - 通过就绪信号/探针确认目标服务；日志出现 URL 不能独自作为启动成功依据。
 - **端口归属核对：**自有服务使用 6.8 的 nonce 探针；`project` 路径通过操作系统把监听端口反查到 PID（macOS 用 `lsof`，Linux 用 `/proc/net/tcp*` 加 `/proc/<pid>/fd`，Windows 用 `GetExtendedTcpTable` 或等价接口），确认它属于本次启动的进程树。分配端口与子进程实际绑定之间存在竞态，许多 dev server 在端口被占时会静默换端口，因此以实际监听结果为准：适配器能传入严格端口参数（如 Vite 的 `--strictPort`）时传入；不能传入时，只接受归属核对通过的监听地址，无法核对时返回 `ownership_unverified`。
-- **进程树终止：**POSIX 下以新进程组启动（`detached`），停止时向整个进程组发送 SIGTERM，超时后发送 SIGKILL；Windows 使用 Job Object 或 `taskkill /T`。（2026-11-10 实现：Windows 无进程组，按「组长后代 + 创建时间一致」核对成员并逐个 TerminateProcess；带 IPC 的执行器先断开 IPC 走优雅关闭。端口归属用 `Get-NetTCPConnection`，进程表/启动时间用 CIM `Win32_Process`。合成单测覆盖，未实机验收。）`npm run` 一类包装进程不一定转发信号，因此不能只结束直接子进程。调用 `setsid` 脱离进程组的后代进程无法覆盖，必须在清理结果中列为残留。
+- **进程树终止：**POSIX 下以新进程组启动（`detached`），停止时向整个进程组发送 SIGTERM，超时后发送 SIGKILL；Windows 按组长后代和创建时间核对成员，带 IPC 的执行器先断开 IPC，宽限期后逐个 TerminateProcess。端口归属用系统 `netstat.exe -ano` 核对，进程表和启动时间用 CIM `Win32_Process`。`npm run` 一类包装进程不一定转发信号，因此不能只结束直接子进程。调用 `setsid` 脱离进程组的后代进程无法覆盖，必须在清理结果中列为残留。
 - **资源账本：**每分配一项资源（PID 及其启动时间、端口、临时路径、所属会话），都先写入插件数据目录下的账本，再返回结果。Host 被强制结束时，进程内清理不会执行；下次 Host 或 Runner 启动时按账本对账：PID 仍存在且启动时间一致才视为同一进程（防止 PID 复用），然后提示或回收孤儿资源。不按进程名或命令行模糊匹配。
 
 2026-10-31 文件账本实现：每项资源使用独立 UUID 文件，写完临时文件后 rename 发布，避免多个会话读改写同一 JSON 丢失记录。`reconcile` 只释放确认消失的记录；活资源、启动时间不符、检查失败和组长已退出但组内后代未经核对时均保留并报告，不自动发信号或删除路径。生命周期层须另行核对并执行清理；文件账本通过不等于完整 Runner/stop 已通过。损坏记录明确报错。
@@ -1164,6 +1173,8 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| 新版 DSH 在内存会话加载插件，由会话 A 打开静态页，会话 B 查询，再由 A 停止 | 注册六个工具，HTTP 返回项目原文，B 看不到 A 的预览，A 停止成功（`tests/unit/dsh-host.test.mjs`） |
+| Windows 端口表含 IPv4、IPv6、已连接 TCP 和 UDP，或表格损坏 | 只统计监听 PID，无法解析表头或 TCP 行时报错，不能据此宣称端口已释放 |
 | 已确认写入、普通工作区改动、歧义或已有预览 | smart 只自动打开唯一明确的 Agent 写入目标，自动请求在工作区锁内禁止接管 |
 | 展开目录并按动态路由选页 | 保留注册目标、标题、路由与文件信息，拒绝未填的参数，不降低保存的 requirements |
 | 编辑角色和只读角色跨两个数据场景切换 | 角色和数据独立保留，重算路由，断言重新取证，草稿用数据名，写回保留角色 |

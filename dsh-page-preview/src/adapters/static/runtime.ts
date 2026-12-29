@@ -14,8 +14,7 @@ import { createResponseLayer } from '../../runner/response-layer/server.ts'
 import type { Middleware } from '../../runner/response-layer/server.ts'
 import { assertionEvidence, sameDocumentUrl } from '../../runner/response-layer/assertions.ts'
 import { observePageText } from '../../runner/response-layer/page-text.ts'
-import { findListeningPids } from '../../runner/port-ownership.ts'
-import { readProcessStartTime } from '../../runner/ledger.ts'
+import { findListeningPids, requireSupportedPlatform } from '../../runner/port-ownership.ts'
 import type { BrowserReport } from '../../runner/response-layer/report-channel.ts'
 import { STATIC_CONTENT_TYPES, findStaticDocument, findStaticFile } from '../../shared/static-files.ts'
 import { planStatic } from './preflight.ts'
@@ -36,7 +35,8 @@ export async function startStatic(ctx: StartContext): Promise<RunningHandle> {
   if (runtime.command || runtime.env !== undefined || runtime.setup || Object.values(ctx.config.project.scenarios ?? {}).some(value => value.handlers)) throw new Error('Static runtime cannot execute configured initialization')
   if (runtime.entry || runtime.styles?.length) throw new Error('Static entry replay and extra style bindings are not implemented')
   ctx.signal.throwIfAborted()
-  await readProcessStartTime(process.pid) // 已验证平台的端口归属检查不可用时，在分配端口前失败。
+  // 监听器属于当前 Runner。绑定后直接核对监听 PID 和 nonce，Runner 身份由 Host 登记。
+  requireSupportedPlatform()
   const root = await resolveProjectPath(ctx.appRoot, runtime.publicRoot ?? '.', runtime.dependencyRoots)
   if (!(await stat(root)).isDirectory()) throw new Error('Static publicRoot is not a directory')
   const selector = ctx.plan.selector

@@ -1,9 +1,9 @@
 /** 应用画像与工作区识别（方案 §5.1、§8、§11）；仅 JSON/YAML/文件元数据，绝不加载构建配置或运行脚本。 */
 import { lstat, readFile, realpath } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, matchesGlob, relative, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { parse as parseYaml } from 'yaml'
 import semver from 'semver'
-import { isWithinRoot, resolveProjectPath } from './config/paths.ts'
+import { isWithinRoot, projectRelative, resolveProjectPath } from './config/paths.ts'
 import { scanProjectFiles } from './project-files.ts'
 
 export type Confidence = 'confirmed' | 'candidate' | 'unknown'
@@ -92,14 +92,18 @@ export async function inspectApp(workspaceRoot: string, appRoot: string, exclude
   const root = await resolveProjectPath(workspace, relative(workspace, appRoot) || '.')
   const pkg = await manifest(join(root, 'package.json'), workspace)
   const scan = await scanProjectFiles(root, 5000, excludeRoots)
-  const profile: AppProfile = { root: relative(workspace, root) || '.', hasPackageJson: pkg !== undefined, languages: [], frameworks: [], buildTools: [], runtime: {}, existingPreview: [], unresolved: scan.limited ? ['Source metadata scan reached its 5000-entry budget'] : [] }
+  const profile: AppProfile = {
+    root: projectRelative(workspace, root) || '.', hasPackageJson: pkg !== undefined,
+    languages: [], frameworks: [], buildTools: [], runtime: {}, existingPreview: [],
+    unresolved: scan.limited ? ['Source metadata scan reached its 5000-entry budget'] : [],
+  }
   const languages = new Map<AppProfile['languages'][number]['value'], string[]>()
   for (const file of scan.files) {
     const name = file.toLowerCase()
     const language = /\.vue$/.test(name) ? 'vue-sfc' : /\.svelte$/.test(name) ? 'svelte' : /\.tsx$/.test(name) ? 'tsx' : /\.jsx$/.test(name) ? 'jsx' : /\.[cm]?ts$/.test(name) ? 'ts' : /\.[cm]?js$/.test(name) ? 'js' : /\.html?$/.test(name) ? 'html' : /\.(php|jsp|ejs|hbs|twig|erb)$/.test(name) ? 'server-template' : /\.(scss|sass|less|styl)$/.test(name) ? 'css-preprocessor' : undefined
     if (language) {
       const evidence = languages.get(language) ?? []
-      if (evidence.length < 3) evidence.push(relative(root, file))
+      if (evidence.length < 3) evidence.push(projectRelative(root, file))
       languages.set(language, evidence)
     }
   }
@@ -165,7 +169,7 @@ export async function detectApps(workspaceRoot: string): Promise<AppProfile[]> {
   const rootDependencies = { ...metadataObject(pkg?.dependencies ?? {}, join(workspace, 'package.json')), ...metadataObject(pkg?.devDependencies ?? {}, join(workspace, 'package.json')) }
   const rootHasTool = [...frameworkPackages, ...Object.keys(buildPackages)].some(name => Object.hasOwn(rootDependencies, name))
   const selected = [...roots].filter(root => {
-    const rel = relative(workspace, root).split(sep).join('/') || '.'
+    const rel = projectRelative(workspace, root) || '.'
     if (negative.some(pattern => matchesGlob(rel, pattern))) return false
     if (!positive.length) return true
     if (positive.some(pattern => matchesGlob(rel, pattern))) return true

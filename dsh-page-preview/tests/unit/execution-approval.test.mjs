@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { ApprovalService, setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
-import { SessionId, SessionSeq, SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionSeq } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession } from '../support/dsh.ts'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { ExecutionApprovalError, requestExecutionApproval } from '../../src/host/execution-approval.ts'
 import { collectExecutionItems, fingerprintExecutionItems } from '../../src/shared/config/fingerprint.ts'
@@ -24,9 +25,9 @@ async function setup(t) {
   await save(project)
   const config = { source: { kind: 'repo', file }, project, diagnostics: [] }
   const ctx = new Context()
-  const sessions = new SessionStore(ctx)
+  installSessions(ctx)
   const service = await installApproval(ctx, {})
-  const session = sessions.create(SessionId('synthetic-approval-user'), { meta: { cwd: workspace } })
+  const session = await liveSession(ctx, 'synthetic-approval-user', workspace)
   session.append('turn/start', { turn: 1 })
   const controller = new AbortController()
   // 该测试不创建/驱动模型；被测官方 service 仅借用 id/session 进行身份路由与审计。

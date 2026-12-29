@@ -6,7 +6,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession } from '../support/dsh.ts'
 import { RunnerClient } from '../../src/host/runner-client.ts'
 import { SessionRegistry } from '../../src/host/session-registry.ts'
 import type { SessionRegistryOptions } from '../../src/host/session-registry.ts'
@@ -26,12 +27,12 @@ async function setup(t: { after(callback: () => Promise<void>): void }, extra: S
   await writeFile(join(workspace, 'page-preview.config.json'), JSON.stringify({ schemaVersion: 1, projects: [project] }))
   const dataDir = join(dir, 'plugin')
   const ctx = new Context()
-  const sessions = new SessionStore(ctx)
+  const sessions = installSessions(ctx)
   const client = new RunnerClient({ dataDir })
   const registry = new SessionRegistry(client, undefined, { dataDir, ...extra })
   const service = new PanelService(ctx, registry, sessions)
-  sessions.create(SessionId('owner-A'), { meta: { cwd: workspace } })
-  sessions.create(SessionId('owner-B'), { meta: { cwd: workspace } })
+  await liveSession(ctx, 'owner-A', workspace)
+  await liveSession(ctx, 'owner-B', workspace)
   t.after(async () => {
     assert.deepEqual(await client.dispose(), { residual: [] })
     ctx.fiber.dispose()

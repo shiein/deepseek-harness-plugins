@@ -17,7 +17,8 @@ const event = (type: string) => ({ type, seq: 0, time: 0, data: {} }) as unknown
 
 /** 等 analyzeNow 的异步链结算（内部等 baseline promise + diff），有界轮询避免挂死。 */
 async function untilSettled(flag: () => boolean) {
-  for (let i = 0; i < 50 && !flag(); i++) await new Promise(resolve => setImmediate(resolve))
+  for (let i = 0; i < 200 && !flag(); i++) await new Promise(resolve => setTimeout(resolve, 10))
+  assert.ok(flag(), 'turn analysis did not settle')
 }
 
 test('turn/start builds a baseline only for absolute workspace cwd', async t => {

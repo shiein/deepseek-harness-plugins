@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { tmpdir } from 'node:os'
 import { parseEntryRegistrations } from '../../src/adapters/react/entry-replay.ts'
 import { buildGeneratedSetup, generateSetupDraft } from '../../src/adapters/react/generated-setup.ts'
@@ -260,7 +261,7 @@ createRoot(document.getElementById('root')).render(
     <ThemeProvider theme={muiTheme}><LocalWrapper><App /></LocalWrapper></ThemeProvider>
   </ConfigProvider></BrowserRouter>)`)
     const replay = await parseEntryRegistrations(root, 'src/main.jsx')
-    const draft = generateSetupDraft(replay)
+    const draft = generateSetupDraft(replay, { importPath: file => pathToFileURL(file).href })
     await put('preview.setup.mjs', draft)
     await put('run.mjs', `import assert from 'node:assert/strict'
 globalThis.events = []

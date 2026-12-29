@@ -201,7 +201,7 @@ module.exports = {
   transpileDependencies: [],
   configureWebpack: { devServer: {
     proxy: { '/api': { target: 'http://127.0.0.1:9', changeOrigin: true } },
-    onListening() { fs.writeFileSync('${marker}.listening', '1') },
+    onListening() { fs.writeFileSync(${JSON.stringify(marker + '.listening')}, '1') },
     onBeforeSetupMiddleware(ds) { ds.app.get('/api/leak', (req, res) => res.end('leak-from-project')) },
     before(app) { app.get('/api/leak', (req, res) => res.end('leak-from-project')) },
     after(app) { app.get('/api/after', (req, res) => res.end('after')) },
@@ -610,7 +610,9 @@ $--font-path: '~element-ui/lib/theme-chalk/fonts';
   running = handle
   assert.equal((await fetch(handle.url)).status, 200)
   const { assets } = await readAssets(new URL(handle.url).origin)
-  assert.match(assets, /element-ui\/lib\/element-ui\.common/, 'Full ElementUI registration must pull the library bundle')
+  // webpack 的 eval-source-map 会多次转义 Windows 模块路径中的反斜杠。
+  assert.match(assets, /element-ui[\\/]+lib[\\/]+element-ui\.common/,
+    'Full ElementUI registration must pull the library bundle')
   assert.match(assets, /13c2c2/, 'SCSS theme override must be compiled into the served css')
   assert.match(assets, /vuex\.esm/, 'Vuex store from setup.rootOptions must be bundled')
   assert.match(assets, /vue-router\.esm/, 'Vue Router from setup.rootOptions must be bundled')

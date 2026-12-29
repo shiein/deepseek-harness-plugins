@@ -38,7 +38,7 @@ test('host/runner log paths: absolute dataDir required, runner key is a stable w
   assert.equal(hostLogFile('relative/path'), undefined)
   assert.equal(hostLogFile(base), join(base, 'logs', 'host.jsonl'))
   const runner = runnerLogFile(base, '/some/workspace')
-  assert.match(runner, /\/logs\/runner-[0-9a-f]{16}\.jsonl$/)
+  assert.match(runner.replaceAll('\\', '/'), /\/logs\/runner-[0-9a-f]{16}\.jsonl$/)
   assert.equal(runner, runnerLogFile(base, '/some/workspace'))
   assert.notEqual(runner, runnerLogFile(base, '/other/workspace'))
   assert.notEqual(runner, hostLogFile(base))

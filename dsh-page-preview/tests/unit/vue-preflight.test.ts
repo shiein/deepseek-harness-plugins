@@ -479,8 +479,9 @@ createApp(App).mount('#app')`)
   for (const name of ['a', 'd', 'e', 'f', 'g']) await f.put('src/' + name + '.css', 'x {}')
   await f.put('src/theme/b.css', 'x {}')
   // 静态别名 @ → <root>/src、@theme → <root>/src/theme；setup 用别名导入即算覆盖。
+  const src = f.root.replaceAll('\\', '/') + '/src'
   await f.put('vite.config.ts',
-    `export default { resolve: { alias: { '@': '${f.root}/src', '@theme': '${f.root}/src/theme' } } }`)
+    `export default { resolve: { alias: { '@': '${src}', '@theme': '${src}/theme' } } }`)
   f.context.config.project.runtime.setup = 'setup.js'
   await f.put('setup.js', `import '@/a.css'; export default {}`)
   const result = await f.plan()

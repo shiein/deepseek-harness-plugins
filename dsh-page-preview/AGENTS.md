@@ -12,14 +12,14 @@
 
 - 进度与当前轮计划以 `docs/development-progress.md` 为准（每项一行状态加证据）；逐项完成说明和历史快照在 `docs/progress-log.md`。本节不记录进度，避免与进度文档分叉。
 - Aesc 的决策见方案 §0.3（v1.4），优先于方案正文。另有一条未写入方案的决定：不调用图片模型（overview/web 只做只读识别）。
-- 能力边界与已知限制以 `docs/limitations.md` 为准：`verified` 只覆盖实测组合，其余按 `unverified_toolchain` 如实执行；Windows 只有合成单测，未实机验收。
-- 授权边界：本地 commit 已授权；推送、发布 npm 包、对外上传任何内容、产品安装或重启需要新授权。zod 4.4.3 审计告警作为发布风险保留（`docs/r5-blockers.md` §2）。
+- 能力边界与已知限制以 `docs/limitations.md` 为准：`verified` 只覆盖实测组合，其余按 `unverified_toolchain` 如实执行。Windows 已跑过 SDK 静态预览，桌面界面待验收。
+- 授权边界：本地 commit 已授权；推送、发布 npm 包、对外上传任何内容、产品安装或重启需要新授权。zod 已随新版 SDK 升至 4.6.6，发布前应重新审计依赖，历史告警见 `docs/r5-blockers.md` §2。
 - 在 Docker 内执行 `npm ci` 会覆盖宿主 `node_modules` 中的平台可选依赖；跨平台跑批后要在本机重新 `npm ci`。
 
 ## 3. 常用命令
 
 ```bash
-npm install            # 依赖锁定在 DSH 0.2.2-rc.1（next 标签）
+npm ci                 # 依赖锁定在 DSH 0.4.0-rc.1
 npm run typecheck      # tsc --noEmit，必须为 0 错误
 npm test               # node --test，直接运行 .ts（Node ≥ 22.18 / 23.6 原生类型擦除）
 npm run build          # tsc 输出到 lib/，并把 src/browser/ 复制到 browser/
@@ -121,7 +121,7 @@ browser/          → 不 import src 中的任何 TS
 - 改变方案中的产品边界，例如放宽硬约束、修改首版范围或支持矩阵。
 - Phase 0 某个判定项不通过时采用哪种降级方式。
 
-## 10. DSH 事实速查（依赖已升至 `0.2.2-rc.1`，以下内容核对于 `0.2.1-rc.5`；来源为类型定义或文档，尚未实测）
+## 10. DSH 事实速查（`0.4.0-rc.1` 核对结果见方案 §4.1，以下为 `0.2.1-rc.5` 历史记录）
 
 - 插件导出 `name`、`inject = ['tools']`、`apply(ctx)`；用 `ctx.tools.register(defineTool({...}))` 注册工具；`ctx.effect(() => dispose)` 用于清理。
 - `defineTool` 的参数 DSL 为 `{ type, required: true, description, enum, items, properties, additionalProperties }`；`execute(args, exec)` 中的 `exec.signal` 是取消信号；可声明协作式超时 `timeoutMs`。

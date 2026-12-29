@@ -8,10 +8,8 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession, installTools } from '../support/dsh.ts'
 import type { PreviewPlan, StatusResult, StopResult, CaptureResult, OpenResult } from '../../src/shared/contracts.ts'
 import type { RefreshResult, WriteScenarioResult } from '../../src/shared/contracts.ts'
 import { fingerprintJson } from '../../src/shared/fingerprint.ts'
@@ -59,8 +57,7 @@ async function setup(
   const dataDir = join(dir, 'plugin')
   const client = new RunnerClient({ dataDir })
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
-  const tools = new ToolRuntime(ctx)
+  const tools = installTools(ctx)
   let caller: PreviewCaller = { ownerSessionId: 'A', workspaceRoot: workspace }
   const registry = new SessionRegistry(client, async () => caller,
     { ...(noDataDir ? {} : { dataDir }), ...(openWaitMs === undefined ? {} : { openWaitMs }), ...extra })
@@ -836,8 +833,7 @@ test('stop still works after the project directory is removed; transport failure
 test('unscoped SDK tool calls require an explicit session workspace and never use the host cwd', options, async t => {
   const f = await setup(t)
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
-  const tools = new ToolRuntime(ctx)
+  const tools = installTools(ctx)
   registerTools(ctx, new SessionRegistry(f.client))
   t.after(() => { ctx.fiber.dispose() })
   const result = await executeTool(tools, { callId: ToolCallId('no-agent'), name: 'page_preview_status', arguments: {}, signal: AbortSignal.timeout(1000) })
@@ -854,15 +850,16 @@ test('caller resolution uses real SDK session identity and immutable creation cw
   await mkdir(dir)
   t.after(() => rm(temporary, { recursive: true, force: true }))
   const ctx = new Context()
-  const sessions = new SessionStore(ctx)
+  const sessions = installSessions(ctx)
   t.after(() => { ctx.fiber.dispose() })
-  const session = sessions.create(SessionId('actual-owner'), { meta: { cwd: dir } })
+  const session = await liveSession(ctx, 'actual-owner', dir)
   assert.deepEqual(await resolvePreviewCaller(session), { ownerSessionId: 'actual-owner', workspaceRoot: dir })
   const alias = join(temporary, 'alias')
   await symlink(dir, alias)
-  assert.equal((await resolvePreviewCaller(sessions.create(SessionId('alias-owner'), { meta: { cwd: alias } }))).workspaceRoot, dir)
+  const aliasOwner = await liveSession(ctx, 'alias-owner', alias)
+  assert.equal((await resolvePreviewCaller(aliasOwner)).workspaceRoot, dir)
   await assert.rejects(resolvePreviewCaller(undefined))
-  await assert.rejects(resolvePreviewCaller(sessions.create(SessionId('no-workspace'))))
+  await assert.rejects(resolvePreviewCaller(await liveSession(ctx, 'no-workspace')))
   await rm(dir, { recursive: true })
   assert.deepEqual(await resolvePreviewCaller(session), { ownerSessionId: 'actual-owner', workspaceRoot: dir })
 })
@@ -885,8 +882,7 @@ test('unexpected Host errors forward their redacted cause instead of a generic m
   // 2026-11-03 实机：静态预检的 RangeError 曾被吞成 "could not be confirmed"，Agent 无从修复。
   const f = await setup(t)
   const second = new Context()
-  new SystemPrompt(second, {})
-  const tools = new ToolRuntime(second)
+  const tools = installTools(second)
   registerTools(second, new SessionRegistry(f.client, async () => {
     throw new RangeError('Maximum call stack size exceeded in /ws/web/js/vendor.js; Authorization: Bearer abc123')
   }, {}))
@@ -912,8 +908,7 @@ test('a missing plugin dataDir is reported as plugin configuration with the exac
   await writeFile(join(f.workspace, 'page-preview.config.json'),
     JSON.stringify({ schemaVersion: 1, projects: [project] }))
   const second = new Context()
-  new SystemPrompt(second, {})
-  const tools = new ToolRuntime(second)
+  const tools = installTools(second)
   const caller = async () => ({ ownerSessionId: 'A', workspaceRoot: f.workspace })
   registerTools(second, new SessionRegistry(f.client, caller, {
     requestApproval: async () => { throw new Error('must not be asked without a dataDir') },

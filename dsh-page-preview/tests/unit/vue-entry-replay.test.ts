@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { generateSetupDraft, parseEntryRegistrations } from '../../src/adapters/vue/entry-replay.ts'
@@ -349,7 +349,7 @@ if (!token) initVue(); else getLoginInfo()`)
   assert.deepEqual(result.diagnostics, [])
   // 相对说明符在草稿里是绝对路径；importPath 映射回受控子进程可执行的本地文件。
   const draft = generateSetupDraft(result, '3', {
-    importPath: file => './src/' + file.split('/').pop() + '.js',
+    importPath: file => './src/' + basename(file) + '.js',
   })
   // 复制的 const 的初始化器调用入口导入：getToken 的 import 必须随 token 一起收口。
   assert.match(draft, /const token = getToken\(\)/)

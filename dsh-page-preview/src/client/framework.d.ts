@@ -11,7 +11,7 @@ declare module '@deepseek-ai/cordis' {
   interface Context {
     /** dsh-client-ui-slots 的宿主注册面：按位（seat）注册体或注入键控实现。 */
     slots: {
-      inject(name: 'sidebar.right.pane.tab', provider: () => unknown): unknown
+      inject(name: 'sidebar.right.pane.tab', provider: () => unknown): () => void
       register(descriptor: { name: 'sidebar.right.pane.tab'; key: string; locale?: string; inject?: (sessionId: string) => object }, body: unknown): () => void
     }
     /** dsh-client-locale 的文案命名空间绑定与注册。 */

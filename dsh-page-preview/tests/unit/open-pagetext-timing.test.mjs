@@ -6,10 +6,8 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { Context } from '@deepseek-ai/cordis'
-import { ToolRuntime } from '@deepseek-ai/dsh-tools'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { SessionId, SessionStore } from '@deepseek-ai/dsh-session'
+import { installSessions, liveSession, installTools } from '../support/dsh.ts'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { RunnerClient } from '../../src/host/runner-client.ts'
 import { SessionRegistry } from '../../src/host/session-registry.ts'
@@ -33,11 +31,10 @@ test('open pageText is post-mount only; earlier observations are annotated, neve
   await fixture.put('heavy.js', 'export const heavy = 1')
   await writeFile(join(fixture.root, 'page-preview.config.json'), JSON.stringify({ schemaVersion: 1, projects: [project] }))
   const ctx = new Context()
-  new SystemPrompt(ctx, {})
-  const tools = new ToolRuntime(ctx)
-  const sessions = new SessionStore(ctx)
+  const tools = installTools(ctx)
+  installSessions(ctx)
   await installApproval(ctx, {})
-  const session = sessions.create(SessionId('open-pagetext-user'), { meta: { cwd: fixture.root } })
+  const session = await liveSession(ctx, 'open-pagetext-user', fixture.root)
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session, ctx, options: {} }
   const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })

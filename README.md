@@ -20,7 +20,7 @@
 - `dsh-business-flow` 需要 profile 中配置可用的默认模型。
 - `dsh-data-masking` 依赖 DSH `0.2.2-rc.1` 的 `llm/stream` waterfall 和非公开的 `LlmRuntime.adapterStream()`；DSH 升级后若该接口变化，插件会在脱敏开启时阻止模型请求，而不是放行原文。
 - `dsh-maintenance-backup` 需要安装并授权夸克网盘技能（`~/.dsh/skills/quarkclouddrive`）。
-- `dsh-page-preview` 为 TypeScript 工程，依赖锁定 DSH `0.2.2-rc.1` 的 npm 包；安装前先在其目录运行 `npm install && npm run build`（构建产物 `lib/`、`browser/` 不入库）。macOS arm64 实测，Linux 仅在 Docker 中验证，Windows 已实现但未实机验收。
+- `dsh-page-preview` 单独跟进 DSH `0.4.0-rc.1`。在插件目录运行 `npm ci`、`npm run build` 后按[安装说明](./dsh-page-preview#安装)配置 `dataDir`。Windows 下已用新版 SDK 验证静态预览，桌面界面待验收。
 
 ## 安装
 
