@@ -465,7 +465,7 @@ it('keeps an inline draft at its source after lost delivery until a confirmed qu
     .mockRejectedValueOnce(new Error('offline'))
     .mockRejectedValueOnce(new Error('offline'))
     .mockResolvedValueOnce(success({ ...inline, revision: 2 }))
-    .mockResolvedValueOnce(success({ ...inline, phase: 'queued', revision: 3 }))
+    .mockResolvedValueOnce(success({ ...inline, phase: 'queued', revision: 3, instruction: 'unsaved' }))
   const open = vi.fn()
   const client = new SessionHandoffClient(request, open)
   await client.refresh('source')

@@ -43,7 +43,11 @@ export function createSwitchKeyboardProxy(
   const submit: NativeKeyboard['submit'] = (mode, source) => {
     const { sessionId, canHandoff, clearDraft } = liveRef.current
     if (sessionId && canHandoff && inlineSwitch.activeDraft(sessionId)) {
-      void inlineSwitch.submitFromNative(sessionId, nativeKeyboard.snapshot, clearDraft)
+      const snapshot = nativeKeyboard.snapshot
+      void inlineSwitch.submitFromNative(sessionId, snapshot, () => {
+        const current = nativeKeyboard.snapshot
+        if (current.draft === snapshot.draft && current.attachmentIds.length === 0) clearDraft()
+      })
       return
     }
     nativeKeyboard.submit(mode, source)

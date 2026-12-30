@@ -215,17 +215,6 @@ export class InlineSwitchController {
         rev,
       )
       entry.revision = rev.current
-      const latest = this.handoffs.get(sessionId)
-      if (latest?.id === record.id && (latest.phase === 'queued' || latest.phase === 'completed')) {
-        try {
-          clearNativeDraft()
-        } catch {
-          // Source composer may already have detached during destination navigation.
-        }
-        this.entries.delete(sessionId)
-        this.emit()
-        return
-      }
     } catch (error) {
       const reachable = await this.checkReachable(sessionId)
       if (this.disposed || this.entries.get(sessionId) !== entry) return
@@ -236,22 +225,9 @@ export class InlineSwitchController {
         return
       }
       const latest = this.handoffs.get(sessionId)
-      if (!latest || latest.id !== record.id || latest.phase !== 'draft') {
-        if (
-          latest?.id === record.id &&
-          (latest.phase === 'queued' || latest.phase === 'completed') &&
-          latest.instruction === snapshot.draft
-        ) {
-          try {
-            clearNativeDraft()
-          } catch {
-            // Source composer may already have detached.
-          }
-        }
-        this.entries.delete(sessionId)
-        this.emit()
-        return
-      }
+      if (!latest || latest.id !== record.id || latest.phase !== 'draft') return
+      entry.sentDraft = undefined
+      entry.clearDraft = undefined
       const key = handoffErrorKey(error)
       if (key === 'handoffTooLong' && error instanceof Error && 'details' in error) {
         const details = error.details
@@ -291,9 +267,8 @@ export class InlineSwitchController {
     try {
       await this.handoffs.change(sessionId, { kind: 'cancel', id: record.id, revision: rev.current }, rev)
       entry.revision = rev.current
-      if (this.handoffs.get(sessionId)?.phase === 'cancelled') {
-        this.entries.delete(sessionId)
-        this.emit()
+      const latest = this.handoffs.get(sessionId)
+      if (!this.disposed && latest?.id === record.id && latest.phase === 'cancelled') {
         afterCancel?.()
         return true
       }
@@ -341,24 +316,7 @@ export class InlineSwitchController {
       await this.handoffs.refresh(sessionId)
       if (this.disposed || this.entries.get(sessionId) !== entry) return
       const saved = this.handoffs.get(sessionId)
-      if (!saved || saved.id !== entry.recordId || saved.phase !== 'draft') {
-        if (
-          entry.unconfirmed &&
-          entry.sentDraft !== undefined &&
-          saved?.id === entry.recordId &&
-          (saved.phase === 'queued' || saved.phase === 'completed') &&
-          saved.instruction === entry.sentDraft
-        ) {
-          try {
-            entry.clearDraft?.()
-          } catch {
-            // Source composer may already have detached.
-          }
-        }
-        this.entries.delete(sessionId)
-        this.emit()
-        return
-      }
+      if (!saved || saved.id !== entry.recordId || saved.phase !== 'draft') return
       if (entry.unconfirmed && saved.revision > entry.revision) {
         entry.unconfirmed = false
         entry.conflict = true
@@ -428,8 +386,11 @@ export class InlineSwitchController {
     for (const [sessionId, entry] of [...this.entries]) {
       const current = this.handoffs.get(sessionId)
       if (!current || current.id !== entry.recordId || current.phase !== 'draft') {
+        // Both the send RPC and a status read publish synchronously before
+        // their promises settle. Consume a matching receipt exactly once here.
+        this.entries.delete(sessionId)
         if (
-          entry.unconfirmed &&
+          (entry.sending || entry.unconfirmed) &&
           entry.sentDraft !== undefined &&
           current?.id === entry.recordId &&
           (current.phase === 'queued' || current.phase === 'completed') &&
@@ -441,7 +402,6 @@ export class InlineSwitchController {
             // Source composer may already have detached.
           }
         }
-        this.entries.delete(sessionId)
         changed = true
         continue
       }

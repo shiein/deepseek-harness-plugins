@@ -53,10 +53,12 @@ function setup(handler?: HandoffRequest) {
       }
       return { ok: true, value: current }
     })
-  const handoffs = new SessionHandoffClient(request, () => {})
+  const open = vi.fn()
+  const handoffs = new SessionHandoffClient(request, open)
   const controller = new InlineSwitchController(handoffs)
   return {
     handoffs,
+    open,
     controller,
     commands,
     setCurrent: (view: AcpHandoffView | null) => {
@@ -113,6 +115,43 @@ describe('InlineSwitchController', () => {
     expect(controller.activeDraft('source-1')).toBeUndefined()
     controller.dispose()
     handoffs.dispose()
+  })
+
+  it.each(['queued', 'completed'] as const)(
+    'does not clear or navigate on another window’s %s receipt',
+    async (phase) => {
+      const { arm, controller, open } = setup(async (_, command) => ({
+        ok: true,
+        value:
+          command.kind === 'excerpt'
+            ? makeDraft()
+            : makeDraft({ phase, revision: 1, instruction: 'Their message', destinationSessionId: 'other' }),
+      }))
+      await arm()
+      const clear = vi.fn()
+      await controller.submitFromNative('source-1', { draft: 'My message', attachmentIds: [], phase: 'plain' }, clear)
+      expect(clear).not.toHaveBeenCalled()
+      expect(open).not.toHaveBeenCalled()
+    },
+  )
+
+  it('clears exactly once when the first status after a lost acknowledgement confirms the send', async () => {
+    const { arm, controller, handoffs, open } = setup(async (_, command) => {
+      if (command.kind === 'send') throw new Error('lost response')
+      return {
+        ok: true,
+        value:
+          command.kind === 'excerpt'
+            ? makeDraft()
+            : makeDraft({ phase: 'queued', revision: 1, instruction: 'My message', destinationSessionId: 'dest' }),
+      }
+    })
+    await arm()
+    const clear = vi.fn()
+    await controller.submitFromNative('source-1', { draft: 'My message', attachmentIds: [], phase: 'plain' }, clear)
+    await handoffs.refresh('source-1')
+    expect(clear).toHaveBeenCalledOnce()
+    expect(open).toHaveBeenCalledOnce()
   })
 
   it('uses return when canReturn is set', async () => {
@@ -252,6 +291,21 @@ describe('createSwitchKeyboardProxy', () => {
       return this.arbitrateResult
     }
   }
+
+  it('preserves edits made after submit while waiting for the receipt', async () => {
+    const { controller, arm, handoffs } = setup()
+    await arm()
+    const shell = new FakeShell()
+    const clearDraft = vi.fn(() => shell.setDraft(''))
+    const proxy = createSwitchKeyboardProxy(shell as never, controller, {
+      current: { sessionId: 'source-1', canHandoff: true, clearDraft },
+    })
+    proxy.submit('queue', 'enter')
+    shell.setDraft('Newer draft')
+    await vi.waitFor(() => expect(handoffs.get('source-1')?.phase).toBe('queued'))
+    expect(shell.snapshot.draft).toBe('Newer draft')
+    expect(clearDraft).not.toHaveBeenCalled()
+  })
 
   it('preserves ES6 class prototype getters/methods and routes submit & escape cleanly', async () => {
     const { handoffs, controller, commands, arm } = setup()

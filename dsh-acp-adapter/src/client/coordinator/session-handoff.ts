@@ -68,7 +68,10 @@ export class SessionHandoffClient {
   private readonly reads = new Map<string, Promise<void>>()
   private readonly writes = new Map<string, Promise<void>>()
   private readonly editors = new Map<EditorRevision, { id: string; pending: PendingEdits }>()
-  private readonly openOnDraft = new Map<string, { signal: AbortSignal; open: OpenDestination | undefined }>()
+  private readonly openOnDraft = new Map<
+    string,
+    { signal: AbortSignal; open: OpenDestination | undefined; instruction?: string }
+  >()
   private connection = 0
   private stopped = false
 
@@ -157,7 +160,11 @@ export class SessionHandoffClient {
         this.get(session)?.excerpt &&
         (!this.get(session)?.destinationSessionId || this.get(session)?.inline)
       )
-        this.openOnDraft.set(command.id, { signal: this.beginNavigation(), open: this.navigationFrom?.(session) })
+        this.openOnDraft.set(command.id, {
+          signal: this.beginNavigation(),
+          open: this.navigationFrom?.(session),
+          ...(this.get(session)?.inline && { instruction: command.instruction }),
+        })
       this.invalidateReads(session, command.id)
       // Autosaves and Send from the same editor may already be queued. Advance
       // only from writes that editor actually saw acknowledged.
@@ -256,7 +263,11 @@ export class SessionHandoffClient {
     ) {
       const navigation = this.openOnDraft.get(view.id)
       this.openOnDraft.delete(view.id)
-      if (navigation && !navigation.signal.aborted) {
+      if (
+        navigation &&
+        !navigation.signal.aborted &&
+        (navigation.instruction === undefined || navigation.instruction === view.instruction)
+      ) {
         // The draft remains reachable from its source when the initiating pane closed.
         if (navigation.open) {
           try {
