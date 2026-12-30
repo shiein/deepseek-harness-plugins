@@ -1,9 +1,10 @@
 # DeepSeek Harness Plugins
 
-为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）桌面版编写的一组本地插件，每个都是独立的 profile bundle。Host 端 HTTP 接口只接受本机回环地址请求。`dsh-page-preview` 为 Agent 提供页面预览工具，`dsh-data-masking` 对模型请求做脱敏，两者的界面都在会话右侧栏；其余插件在 Web GUI 左侧栏增加入口。
+为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）桌面版编写的一组本地插件，每个都是独立的 profile bundle。Host 端 HTTP 接口只接受本机回环地址请求。ACP 适配器通过模型菜单连接外部 Agent，页面预览工具位于会话右侧栏，Agent 中心与业务流程分析从左侧栏进入。
 
 | 插件 | 包名 | 作用 |
 |---|---|---|
+| [ACP 适配器](./dsh-acp-adapter) | `@zaimokuza/dsh-acp-adapter` | 通过 ACP 连接 Devin、Codex、Claude Agent、OpenCode、Antigravity、CodeBuddy 和 Grok Build，支持审批、会话恢复和跨 Agent 交接 |
 | [Agent 中心](./dsh-agent-center) | `@local/dsh-agent-center` | 从一个左侧栏入口管理技能、MCP 和 Agent 提示词，查看 Token 用量和历史对话。沿用旧版数据，安装前先构建 |
 | [业务流程分析](./dsh-business-flow) | `@local/dsh-business-flow` | 用默认模型分析本地项目中某项业务的数据流程并绘成拓扑图，可切换全貌 / 调用链 / 数据 / 权限 / 外部视图；选中节点可把粗略需求改写成精准的实现 prompt，并在项目中新建会话 |
 | [数据脱敏](./dsh-data-masking) | `@local/dsh-data-masking` | 发给模型前把区域、部门、术语、人员、地址、ID 段等敏感信息替换为占位符，回复时自动还原；可配置词库与正则规则、在线预览、查看拦截记录，同时阻止受保护会话上传原始 Session Log、拦截携带敏感数据的出网工具调用。不覆盖 ACP Agent |
@@ -16,6 +17,7 @@
 - 基于 DSH 桌面版 `0.2.2-rc.1`（macOS arm64）开发。插件依赖 DSH 内部服务和 Client 槽位，DSH 升级后可能需要适配。
 - Agent 中心的历史对话和 Token 用量同时适配 macOS 和 Windows 路径，具体兼容情况见[功能文档](./dsh-agent-center)。
 - `dsh-business-flow` 需要 profile 中配置可用的默认模型。
+- `dsh-acp-adapter` 对应 DSH `0.4.0-rc.2`。使用 Node.js `24.22.3` 和 pnpm `10.34.9`，进入插件目录依次运行 `pnpm install --frozen-lockfile` 和 `pnpm build`。使用本仓库修改版时，请从本地目录安装。上游 npm 包不包含本仓库的改动。
 - `dsh-data-masking` 依赖 DSH `0.2.2-rc.1` 的 `llm/stream` waterfall 和非公开的 `LlmRuntime.adapterStream()`；DSH 升级后若该接口变化，插件会在脱敏开启时阻止模型请求，而不是放行原文。
 - `dsh-page-preview` 单独跟进 DSH `0.4.0-rc.1`。在插件目录运行 `npm ci`、`npm run build` 后按[安装说明](./dsh-page-preview#安装)配置 `dataDir`。Windows 下已用新版 SDK 验证静态预览，桌面界面待验收。
 
@@ -28,7 +30,7 @@
    ```
 
 2. 在 DSH Web GUI 插件管理中选择「从本地目录安装 bundle」，指向插件目录（如 `deepseek-harness-plugins/dsh-agent-center`）；或让 DSH 中的 Agent 调用 `plugin_manager install_bundle`，target 传该目录的绝对路径。
-3. 安装后左侧栏出现对应入口。更新代码后：
+3. 安装后在对应入口启用插件。更新 TypeScript 插件时先重新构建。其他更新方式如下。
    - 改了 Host 端（`index.js`、`host/`）：在插件管理中停用再启用，或重启 DSH；
    - 只改了 `client.js`：刷新页面即可。
 
@@ -61,6 +63,6 @@
 
 ## 说明
 
-- 均为个人插件，未发布到 npm；除 `dsh-page-preview` 外使用 `@local/` 作用域。
+- ACP 适配器基于 [上游项目](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter) 的本地修改版，保留原包名及 [MIT 许可证](./dsh-acp-adapter/LICENSE)。源码直接由本仓库管理，未导入上游 Git 历史。
 - `dsh-page-preview` 是从其独立本地仓库导出的快照，不含提交历史。
 - 部分测试脚本和文档包含作者本机路径，在其他机器上运行测试前需先修改。

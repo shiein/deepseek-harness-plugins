@@ -1,0 +1,60 @@
+<p align="center">
+  <img src="icon.svg" width="64" height="64" alt="">
+</p>
+
+<h1 align="center">DSH ACP Adapter</h1>
+
+<p align="center">
+  <a href="https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.4.0-rc.2"><img alt="DSH 0.4.0-rc.2" src="https://img.shields.io/badge/DSH-0.4.0--rc.2-4263EB"></a>
+  <a href="https://www.npmjs.com/package/@zaimokuza/dsh-acp-adapter?activeTab=versions"><img alt="npm next" src="https://img.shields.io/npm/v/%40zaimokuza%2Fdsh-acp-adapter/next?label=npm%20next"></a>
+  <a href="https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/actions/workflows/ci.yml/badge.svg?branch=0.4.0-alpha&amp;event=push"></a>
+</p>
+
+[English](README.en.md) · [安装与更新](#安装与更新) · [连接 Agent](#连接-agent) · [排障](docs/native-reuse.md#排障与反馈)
+
+在 **DeepSeek Harness** 模型菜单中选择 Devin、Codex、Claude Agent、OpenCode、Antigravity、CodeBuddy 或 Grok Build。Claude ACP 需显式配置 API 密钥，API 单独计费。
+
+安装 [Grok 官方 CLI](https://x.ai/cli)，在终端运行 `grok login`，然后添加 **Grok Build**。预设通过标准输入输出连接 ACP，使用默认权限，仅为本次进程关闭自动更新。登录和原生工具由 CLI 管理。插件不为 Grok 查询额度或启用 AI 审查。
+
+![DSH 会话展示 Agent 的思考、代码差异、测试结果和剩余额度](docs/images/conversation-zh.png)
+
+**展开工作详情**，可以查看 Agent 上报的思考、工具调用和代码差异。点击输入框旁的额度条，查看可用时段和重置时间。截图使用示例数据，模型和额度取决于实际连接。
+
+## 安装与更新
+
+> 首次启动 0.4 前请[备份配置和会话](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)，旧版无法读取升级后的工作区和新的会话环境事件。
+
+**首次安装**　在 DSH「关于」里确认版本，打开 **插件 → 添加插件**，粘贴匹配的完整包名，点击 **安装** 并启用。
+
+| DSH           | 复制到「包名或地址」                         |
+| ------------- | -------------------------------------------- |
+| 0.4.0-rc.1    | `@zaimokuza/dsh-acp-adapter@0.4.0-rc.1.4`    |
+| 0.4.0-alpha.3 | `@zaimokuza/dsh-acp-adapter@0.4.0-alpha.3.1` |
+
+在 DSH `0.4.0-rc.2` 本地试用候选版 `@zaimokuza/dsh-acp-adapter@0.4.0-rc.2.1` 时，请在 **添加插件** 中选择 `zaimokuza-dsh-acp-adapter-0.4.0-rc.2.1.tgz`。新宿主会跳过 rc.1 的插件包，装好匹配版本即可继续使用原配置。
+
+**更新通过 npm 安装的插件**
+
+1. 打开 **插件 → 已安装 → ACP 适配器**。在右栏找到 **版本信息**，窄屏下切换到同名标签页。DSH 0.3 中叫「版本」。
+2. 点击 **重新检查**。即使提示「没有可直接安装的新版本」，也可以展开列表。只有查到比当前版本更新的预发布版时，才会出现 **显示预发布版本**。勾选后即可查看 Alpha 和 RC。
+3. 对照上表，在与当前 DSH 匹配的版本旁点击 **更新** 并确认。
+
+> 本地包和 Git 安装没有这份版本列表。安装时省略版本号会使用 npm 的 `latest`，可能与当前 DSH 不兼容。[其他版本](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/releases) · [迁移旧配置](docs/agent-compatibility.md#旧配置与迁移)
+
+## 连接 Agent
+
+1. 在运行 DSH 的电脑上[安装并登录 Agent CLI](docs/agent-compatibility.md#启动与登录)。
+2. 打开 **插件 → ACP 适配器 → 设置 → 添加 Agent**。DSH 0.3 可直接在插件详情中添加。搜索名称或启动命令，选中后保存，等待连接检查完成。
+3. 在新会话右下角打开模型菜单，按图标和名称选择 Agent。若连接成功但没有列出模型，选择 **Agent 当前配置**。
+
+![ACP 适配器中的六个 Agent、连接状态和添加入口](docs/images/agents-zh.png)
+
+## 开始工作
+
+- **调整模式**　左下角显示 Agent 确认的选项。可以从这里查看 Agent 命令和[套餐与额度](docs/native-reuse.md#查看账户与用量)。
+- **选择思考档位**　检查连接后，打开 **管理 → 编辑 → 默认思考档位**，设置通用档位或[为模型单独指定](docs/native-reuse.md#会话与输入)。仅支持独立档位的模型会使用这项设置。
+- **审查操作**　Agent 自带工具遵循它的权限设置。调用 DSH 工具时，宿主会另外检查参数与授权。可选用独立模型进行 [AI 审批](docs/permission-policy.md#ai-审批)，默认关闭。
+- **查看成果**　展开编辑记录核对差异。通过 DSH 交付的文件可从文件卡片打开，支持的格式可在侧栏预览。[工具与结果](docs/native-reuse.md#工具与结果)
+- **接续任务**　更换 Agent 时可新建空白会话或交接已有工作。发送前请核对工作区、摘要和附件，所选内容可能会交给 Agent 及其模型服务。[会话与交接](docs/native-reuse.md#会话与输入)
+
+[团队协作](docs/permission-policy.md#团队范围与后台运行) · [实验性功能](docs/native-reuse.md#dsh-实验性功能与-acp) · [接入其他 Agent](docs/agent-compatibility.md) · [反馈问题](https://github.com/zaimokuza-yoshiteru/dsh-acp-adapter/issues)

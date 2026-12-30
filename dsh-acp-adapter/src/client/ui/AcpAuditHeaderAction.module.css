@@ -1,0 +1,382 @@
+.root {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: min(300px, 70vh);
+  container: acp-audit / inline-size;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xs-13);
+  overflow-wrap: anywhere;
+}
+
+.root strong,
+.root h3 {
+  font-weight: 500;
+}
+.root p,
+.root h3 {
+  margin: 0;
+}
+
+.toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 16px;
+  padding: 0 0 12px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.toolbarInner,
+.filters,
+.actions,
+.ledgerMeta,
+.detailsHeader,
+.detailsTitle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+}
+
+.toolbarInner,
+.detailsHeader,
+.ledgerMeta {
+  justify-content: space-between;
+}
+
+.filters {
+  gap: 6px;
+}
+
+.actions {
+  gap: 6px;
+}
+
+.current {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.current strong {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.search {
+  box-sizing: border-box;
+  width: 236px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.split {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.split[hidden] {
+  display: none;
+}
+
+.tablePane,
+.detailsBody,
+.exportPane {
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.tablePane {
+  container: audit-table / inline-size;
+  padding-top: 12px;
+}
+.ledgerMeta {
+  margin: 0 0 12px;
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+}
+.skeleton {
+  height: 18px;
+  width: 70%;
+  border-radius: var(--dsw-radius-xs);
+  background: var(--dsw-alias-interactive-bg-hover);
+  box-shadow:
+    0 32px var(--dsw-alias-interactive-bg-hover),
+    0 64px var(--dsw-alias-interactive-bg-hover);
+}
+
+.table {
+  width: 100%;
+  min-width: 0;
+  border-spacing: 0;
+  table-layout: fixed;
+  color: var(--dsw-alias-label-primary);
+  font: var(--dsw-font-xxs-12);
+}
+
+.eventColumn {
+  width: 110px;
+}
+.contentColumn {
+  width: auto;
+}
+.table tr {
+  cursor: pointer;
+}
+
+.table tr:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .table tr:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+}
+
+.table tr[data-selected='true'] {
+  background: var(--dsw-alias-interactive-bg-active);
+}
+
+.event,
+.content {
+  min-width: 0;
+  padding: 8px 6px 8px 0;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  box-sizing: border-box;
+}
+
+.eventInner,
+.kindSlot,
+.contentInner {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+
+.contentInner {
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xs-13);
+}
+
+.time {
+  flex: none;
+  color: var(--dsw-alias-label-secondary);
+  font: var(--dsw-font-xxs-12);
+  font-variant-numeric: tabular-nums;
+}
+
+.details {
+  display: flex;
+  flex: none;
+  width: clamp(320px, 42%, 440px);
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  border-left: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.detailsHeader {
+  flex: none;
+  padding: 8px 0 8px 14px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+
+.detailsLocation {
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.detailsBody {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 12px;
+  scrollbar-gutter: stable;
+}
+
+.detailsSummary,
+.overview,
+.copy,
+.noDetails {
+  flex: none;
+  padding: 0 6px 0 14px;
+  white-space: pre-line;
+}
+.overview {
+  margin: 0;
+}
+.overview > div {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  min-height: 22px;
+  align-items: baseline;
+}
+.overview dd {
+  margin: 0;
+}
+
+.copy {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* The details body owns vertical scrolling, including the native JSON tree. */
+.jsonPayload.jsonPayload {
+  flex: none;
+  min-width: 0;
+  overflow: visible;
+}
+
+.detailPayload {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  margin: 0;
+  padding: 14px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-markdown-code-block-small);
+}
+
+.more.more {
+  display: flex;
+  margin: 12px auto;
+}
+
+.muted,
+.end,
+.noDetails,
+.overview dt {
+  font: var(--dsw-font-xxs-12);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.root .end {
+  padding: 12px;
+  text-align: center;
+}
+
+.error {
+  color: var(--dsw-alias-state-error-primary);
+  padding: 8px 0;
+}
+
+.currentIssue,
+.exportResult {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  border-radius: var(--dsw-radius-md);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.currentIssue,
+.tablePane > button:first-child {
+  margin-bottom: 12px;
+}
+
+.currentIssue details {
+  max-width: 100%;
+}
+
+.currentIssue summary {
+  cursor: pointer;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.exportContent {
+  max-width: 620px;
+  margin: 0 auto;
+  padding: 20px 6px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.exportContent h3 {
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.exportContent > p {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.exportContent .filters,
+.exportContent .actions {
+  padding: 4px 0;
+}
+
+@container acp-audit (max-width: 720px) {
+  .tablePane[data-details-open] {
+    display: none;
+  }
+  .details {
+    width: 100%;
+    border-left: 0;
+  }
+  .detailsHeader,
+  .detailsSummary,
+  .overview,
+  .copy,
+  .noDetails {
+    padding-left: 0;
+  }
+}
+
+@container acp-audit (max-width: 540px) {
+  .toolbar {
+    gap: 12px;
+  }
+  .search {
+    width: 100%;
+  }
+}
+
+@container audit-table (max-width: 520px) {
+  .eventColumn:lang(zh) {
+    width: 82px;
+  }
+  .event {
+    vertical-align: top;
+  }
+  .contentInner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+  .summary {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}

@@ -1,0 +1,2086 @@
+/**
+ * Minimal ACP session owner used by the provider adapter.
+ *
+ * This is deliberately not a DSH Agent or AgentLoop.  It owns one ACP
+ * connection and one ACP session for one DSH model route, while the stock DSH
+ * loop remains responsible for turns, history, cancellation and UI.
+ */
+/// <reference types="node" />
+
+import type * as acp from '@agentclientprotocol/sdk/unstable'
+import type { observeReviewReply, ReviewReplyActivity } from './review-reply-activity.ts'
+import { codexElicitationMatchesCall, codexElicitationPolicyAvailable } from '../../agents/codex.ts'
+import { codexOnceApproval } from '../../domain/policy/elicitation.ts'
+import {
+  mergeToolCallSnapshot,
+  raceAbort,
+  resolvePromptPermission,
+  type PendingPermission,
+} from './prompt-permission.ts'
+import type { AcpHistoryForkPoint } from '../../contract/fork-point.ts'
+import { AcpPromptForkPoints, AcpSessionForkCursors } from './fork-point.ts'
+import { CodexForkReplay } from './codex-fork-replay.ts'
+import { isCodexMessageForkPeer } from '../../agents/codex.ts'
+import { AcpClientConnection, supportsFork } from '../../protocol/v1/connection.ts'
+import type { AcpConnectionSpec, AcpSpawnPlanView } from '../process/types.ts'
+import type { SubprocessSeam } from '../process/subprocess.ts'
+import type { AgyPreToolUseInput, AgyPreToolUseReply } from '../process/agy-pre-tool-use.ts'
+import { AgyPreToolCalls } from './agy-pre-tool.ts'
+import { HOOK_UNAVAILABLE } from '../process/agy-hook-wire.ts'
+import { realpath } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
+import { processWarningReporter } from '../process/warnings.ts'
+import type { AcpFileSystemHandlers } from '../client-capabilities/filesystem.ts'
+import { acpConfigOptionsSnapshot } from '../../protocol/v1/config-options.ts'
+import type { AcpSessionNotification, AcpTerminalHandlers } from '../../protocol/v1/types.ts'
+import { waitWithin } from '../process/timeout.ts'
+import { AcpHostSettlementError } from './mcp-lease.ts'
+import type { AcpMcpLease } from './mcp-lease.ts'
+import type { AcpPatchTarget, AcpPermissionFeedback } from '../../domain/policy/permissions.ts'
+import type { AcpPermissionCheck } from '../../domain/policy/permission-check.ts'
+import type { LiveDiagnosticEvent, LiveDiagnosticTrace } from '../../contract/live-diagnostic-trace.ts'
+import { AcpClientError } from '../../protocol/v1/errors.ts'
+import { startPromptTrace, watchPromptCancellation } from './prompt-lifecycle.ts'
+import { generatedContextBlock, type AcpPromptProjection } from '../text-block-boundary.ts'
+import { ACP_CONFIG_IDENTIFIER_MAX } from '../../contract/config-options.ts'
+
+/** Deliberately protocol-local: runtime restoration does not own persistence. */
+export interface AcpRuntimeBindingRef {
+  readonly agentSessionId: string
+  readonly agent?: { readonly name?: string }
+  readonly protocolVersion?: number
+  readonly requireFreshConfig?: boolean
+  /** Request full history replay when the caller explicitly needs it. */
+  readonly requireReplay?: boolean
+}
+
+export class AcpRestoreUnsupportedError extends Error {
+  constructor() {
+    super('ACP agent does not advertise session/resume or session/load')
+    this.name = 'AcpRestoreUnsupportedError'
+  }
+}
+
+function assertBoundAgent(
+  binding: AcpRuntimeBindingRef,
+  agent: acp.Implementation | null | undefined,
+  version: number | undefined,
+): void {
+  if (
+    (binding.protocolVersion !== undefined && binding.protocolVersion !== version) ||
+    (binding.agent?.name !== undefined && binding.agent.name !== agent?.name)
+  )
+    throw new Error('The ACP connection does not match the Agent recorded for this session')
+}
+export interface AcpRuntimeConfig {
+  readonly command: string
+  readonly args: readonly string[]
+  readonly env: Record<string, string>
+}
+
+export interface AcpRuntimeLaunch {
+  readonly argv: readonly string[]
+  readonly env: Record<string, string>
+  readonly spawnPlan: AcpSpawnPlanView
+  /** Release per-process customizations. Concurrent shutdown paths share the same result. */
+  readonly close?: () => Promise<void>
+}
+
+export interface AcpRuntimeContextUsage {
+  readonly used: number
+  readonly size: number
+  readonly cost?: { readonly amount: number; readonly currency: string } | null
+}
+
+export interface AcpSessionRuntimeOptions {
+  /** Optional observer borrowed from the Host/run owner; the runtime never owns its sink. */
+  readonly diagnosticTrace?: LiveDiagnosticTrace
+  /** DSH session id used only by the opt-in live-test diagnostic observer. */
+  readonly diagnosticDshSessionId?: string
+  readonly mcpKey?: () => unknown
+  readonly createMcpLease?: (capabilities: acp.AgentCapabilities | undefined) => Promise<AcpMcpLease | undefined>
+  readonly profileId: string
+  /** Negotiate the standard plan operations on this connection when its caller opts in. */
+  readonly enablePlanUpdates?: boolean
+  /** Explicit runtime-bound gate for Claude's private draft extension. */
+  readonly enableClaudeDraftSubagents?: boolean
+  /** Explicit opt-in for nonstandard peers. Never enabled by DSH. */
+  readonly enableCodexMessageFork?: boolean
+  readonly config: AcpRuntimeConfig
+  readonly subprocess: SubprocessSeam
+  readonly cwd: string
+  readonly verifyReviewOrigin?: () => Promise<boolean>
+  readonly prepareLaunch: (
+    config: AcpRuntimeConfig,
+    cwd: string,
+    preToolUse?: (input: AgyPreToolUseInput, signal: AbortSignal) => Promise<AgyPreToolUseReply>,
+  ) => Promise<AcpRuntimeLaunch>
+  /** Optional host capability handlers, created after the native launch environment is known. */
+  readonly createFileSystemHandlers?: (context: {
+    readonly cwd: string
+    readonly env: Readonly<Record<string, string>>
+  }) => AcpFileSystemHandlers
+  readonly createTerminalHandlers?: (context: {
+    readonly cwd: string
+    readonly env: Readonly<Record<string, string>>
+  }) => AcpTerminalHandlers
+  /** Replay/load notifications are staging-only; the DSH log remains authoritative. */
+  readonly onSessionUpdate?: (notification: AcpSessionNotification) => void
+  readonly onNativeCommandsChanged?: () => void
+  /** Host-owned approval bridge. The optional signal is the active prompt lifetime. */
+  readonly onPermissionRequest?: (
+    params: acp.RequestPermissionRequest,
+    signal?: AbortSignal,
+    onPolicyDenial?: (feedback: AcpPermissionFeedback) => void,
+    reviewContext?: AcpPermissionReviewContext,
+    verifiedToolName?: string,
+    hints?: { readonly humanReviewOnly?: true; readonly patchTargets?: readonly AcpPatchTarget[] },
+  ) => Promise<acp.RequestPermissionResponse>
+  readonly onPermissionCheck?: (
+    check: AcpPermissionCheck,
+    request: Pick<acp.RequestPermissionRequest, 'sessionId' | 'toolCall'>,
+  ) => Promise<void>
+  /** A live unattended owner can decline a form or question which requires human input. */
+  readonly unattendedQuestionReason?: (hostToolName?: string) => string | undefined
+  readonly hasAgyPreToolPolicy?: () => boolean
+  readonly onAgyPreToolUse?: (
+    sessionId: string,
+    call: acp.ToolCallUpdate,
+    signal: AbortSignal,
+  ) => Promise<AgyPreToolUseReply>
+  /** Host-owned form elicitation bridge; URL elicitation is intentionally not advertised. */
+  readonly onElicitationRequest?: (
+    params: acp.CreateElicitationRequest,
+    signal?: AbortSignal,
+    hostToolName?: string,
+    hostToolCall?: acp.ToolCallUpdate,
+    agentTool?: { readonly agentName: string; readonly toolCall?: acp.ToolCallUpdate },
+    humanQuestionAllowed?: () => boolean,
+  ) => Promise<acp.CreateElicitationResponse>
+  /** One-shot diagnostic for optional private capability degradation. */
+  readonly onCapabilityDegraded?: (message: string) => void
+  /** Host-owned structured process warning sink; teardown contains reporting failures. */
+  readonly onProcessWarn?: (message: string) => void
+  /** Best-effort notification when a terminal ACP response is waiting on Host settlement. */
+  readonly onHostSettlementChanged?: () => void
+  /** Invalidate the session's live capabilities if its negotiated peer disconnects while idle. */
+  readonly onPeerDisconnected?: () => void
+  /** Reopen a confirmed-cancelled native session before its next bound prompt. */
+  readonly refreshSessionAfterCancelledPrompt?: (agentName: string | undefined) => boolean
+  /** Grace period after `session/cancel` before the Agent process is closed. */
+  readonly cancelGraceMs?: number
+}
+
+export type AcpForkPreDispatchCode =
+  'ACP_FORK_UNSUPPORTED' | 'ACP_FORK_POINT_UNSUPPORTED' | 'ACP_FORK_PRECONDITION_FAILED' | 'ACP_FORK_INTENT_FAILED'
+
+/** A fork failure established before RPC dispatch; matching display text is not such proof. */
+export class AcpForkPreDispatchError extends Error {
+  readonly code: AcpForkPreDispatchCode
+
+  constructor(code: AcpForkPreDispatchCode, cause?: unknown) {
+    const messages: Record<AcpForkPreDispatchCode, string> = {
+      ACP_FORK_UNSUPPORTED: 'The ACP Agent does not advertise session/fork',
+      ACP_FORK_POINT_UNSUPPORTED: 'The ACP Agent does not support this historical fork position',
+      ACP_FORK_PRECONDITION_FAILED: 'The ACP Agent no longer matches the parent binding',
+      ACP_FORK_INTENT_FAILED: 'The ACP fork intent could not be persisted before dispatch',
+    }
+    super(messages[code], { cause })
+    this.name = 'AcpForkPreDispatchError'
+    this.code = code
+  }
+}
+
+/** Fork succeeded, but this known child cannot safely be used for the selected history. */
+export class AcpForkHistoryUnverifiedError extends Error {
+  constructor(cause: unknown) {
+    super('ACP_FORK_HISTORY_UNVERIFIED', { cause })
+  }
+}
+
+/** The input did not cross the RPC boundary. */
+export class AcpPromptNotDispatchedError extends Error {
+  readonly code = 'ACP_PROMPT_NOT_DISPATCHED'
+
+  constructor(
+    readonly cancelled = false,
+    reason?: 'agent-settings' | 'working-location' | { readonly message: string },
+  ) {
+    super(
+      cancelled
+        ? 'The ACP prompt was cancelled before it was sent.'
+        : typeof reason === 'object'
+          ? reason.message
+          : reason === 'agent-settings'
+            ? 'The Agent settings changed before this request was sent. Review the settings and retry.'
+            : reason === 'working-location'
+              ? 'The working location selected for this request changed. Restore it before retrying.'
+              : 'The ACP connection changed before this request was sent. Retry to continue the original session.',
+    )
+    this.name = 'AcpPromptNotDispatchedError'
+  }
+}
+
+/** Detached wire evidence owned by this prompt, before display normalization. */
+export interface AcpPermissionReviewContext {
+  readonly onRecorded?: ReturnType<typeof observeReviewReply>['recorded']
+
+  readonly agent: acp.Implementation | null | undefined
+  readonly task: () => string | undefined
+  readonly toolCall: acp.ToolCallUpdate
+  /** A Claude operation verified against its original request and preceding tool update. */
+  readonly claudeOperation?: acp.ToolCallUpdate
+  /** Available only when this business connection passed its source check before spawn. */
+  readonly verifiedActorCwd?: string | undefined
+  readonly sessionModel?: string | undefined
+  readonly humanOnly: boolean
+  /** Parent evidence may change independently while the original permission card stays live. */
+  readonly intentCurrent?: () => boolean
+  readonly current: () => boolean
+}
+
+/** Options for one `prompt()` call. */
+export interface AcpPromptOptions {
+  readonly onReviewReply?: (receipt: ReviewReplyActivity) => void
+  readonly onDelegationBlocked?: (reason: string) => void
+  /** Identity changes when the Host admits new steering input in the same ACP prompt. */
+  readonly reviewInput?: () => Pick<AcpPermissionReviewContext, 'task'> & {
+    model?: () => string | undefined
+    capture?: () => Pick<AcpPermissionReviewContext, 'task' | 'current'> | undefined
+  }
+  /** Revalidate asynchronous grants after draining Host work. Refusal must prove non-dispatch. */
+  readonly recheckAccess?: (signal: AbortSignal) => Promise<void>
+  /** Recheck the admitted input after local Host work has drained and immediately before SDK dispatch. */
+  readonly beforeDispatch?: () => void
+  /** Host execution lifetime, distinct from directory/input handoff cancellation. */
+  readonly hostBodySignal?: AbortSignal
+  readonly projection?: AcpPromptProjection | undefined
+}
+
+const POLICY_FEEDBACK_MAX = 16
+
+/** Transient failure while refreshing an already-settled, cancelled session. */
+export class AcpSessionRefreshRetryError extends Error {
+  readonly code = 'ACP_SESSION_REFRESH_FAILED'
+
+  constructor(cause: unknown) {
+    super('The cancelled ACP session could not be refreshed before dispatch', { cause })
+    this.name = 'AcpSessionRefreshRetryError'
+  }
+}
+
+/** The runtime was explicitly closed while refreshing a cancelled session. */
+export class AcpSessionRefreshAbortedError extends Error {
+  readonly code = 'ACP_SESSION_REFRESH_ABORTED'
+
+  constructor(cause?: unknown) {
+    super('The cancelled ACP session refresh was cancelled before dispatch', { cause })
+    this.name = 'AcpSessionRefreshAbortedError'
+  }
+}
+
+/** A conforming Agent normally settles cancellation immediately; this only
+ * bounds an Agent that ignores `session/cancel`. */
+const ACP_CANCEL_SETTLE_GRACE_MS = 5_000
+
+function isAborted(signal: AbortSignal | undefined): boolean {
+  return signal?.aborted === true
+}
+
+interface RuntimeStartup {
+  readonly controller: AbortController
+  readonly task: Promise<void>
+  connection: AcpClientConnection | undefined
+  cleanup: Promise<void> | undefined
+}
+
+interface RuntimeCommandDirectory {
+  readonly connectionId: string
+  readonly commands: ReturnType<typeof commandList>
+}
+
+interface SessionCreation {
+  readonly stageControls: boolean
+  readonly connection: AcpClientConnection
+  readonly connectionAbort: AbortController
+  readonly updates: Map<
+    string,
+    {
+      configOptions?: acp.SessionConfigOption[]
+      currentModeId?: string
+      commands?: ReturnType<typeof commandList>
+    }
+  >
+}
+
+function commandList(commands: readonly acp.AvailableCommand[]) {
+  return commands.map(({ name, description, input }) => ({
+    name,
+    description,
+    ...(input?.hint === undefined ? {} : { inputHint: input.hint }),
+  }))
+}
+
+export function waitForReconnect(signal: AbortSignal | undefined, delayMs: number): Promise<void> {
+  if (signal?.aborted === true) return Promise.reject(signal.reason ?? new DOMException('Aborted', 'AbortError'))
+  return new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, delayMs)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+      reject(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    if (signal?.aborted === true) onAbort()
+  })
+}
+
+function isTransientSessionRefreshFailure(error: unknown): boolean {
+  return error instanceof AcpClientError && (error.kind === 'crash' || error.kind === 'timeout')
+}
+
+/** A bounded, detached ACP session configuration snapshot. */
+/** One reusable ACP connection/session, lazily started on the first prompt. */
+export class AcpSessionRuntime {
+  private verifiedReviewConnection: AcpClientConnection | undefined
+  private connection: AcpClientConnection | undefined
+  private mcpLease: AcpMcpLease | undefined
+  private mcpKey: unknown
+  /** Present from launch verification through durable adoption of this exact transport. */
+  private launchRestore:
+    { readonly originalId: string; connection?: AcpClientConnection; mayStartReplacement: boolean } | undefined
+  private readonly unconfirmedExits = new Set<AcpClientConnection>()
+  private sessionId: string | undefined
+  private forkReplayRead:
+    { connection: AcpClientConnection; sessionId: string; replay: CodexForkReplay; settled: Promise<void> } | undefined
+  private completedForkPoint: AcpHistoryForkPoint | undefined
+  private forkCursors = new AcpSessionForkCursors()
+  private forkCursorSessionId: string | undefined
+
+  private sessionForkCursors(sessionId: string): AcpSessionForkCursors {
+    if (this.forkCursorSessionId !== sessionId) {
+      this.forkCursorSessionId = sessionId
+      this.forkCursors = new AcpSessionForkCursors()
+      this.completedForkPoint = undefined
+    }
+    return this.forkCursors
+  }
+
+  isHistoryForkPointAvailable(point: AcpHistoryForkPoint): boolean {
+    return point.kind === 'cursor'
+      ? this.forkCursors.available(point.cursorId)
+      : this.options.enableCodexMessageFork === true &&
+          isCodexMessageForkPeer(this.agentInfo) &&
+          this.agentCapabilities?.loadSession === true
+  }
+
+  get historyForkPoint(): AcpHistoryForkPoint | undefined {
+    return this.completedForkPoint
+  }
+  private starting: RuntimeStartup | undefined
+  /** Keep restore/new initialization behind process teardown. Lease shutdown is
+   * allowed its own grace, but must not shorten the subprocess close ladder. */
+  private closing: Promise<void> | undefined
+  private cancelledRefreshController: AbortController | undefined
+  private launch: AcpRuntimeLaunch | undefined
+  private preToolPolicyAtLaunch = false
+  private replayHandler: ((notification: AcpSessionNotification) => void) | undefined
+  private restoringSessionId: string | undefined
+  private connectionAbort: AbortController | undefined
+  private sessionCreation: SessionCreation | undefined
+  private commandDirectory: RuntimeCommandDirectory | undefined
+  private promptAbort: AbortController | undefined
+  private promptSignal: AbortSignal | undefined
+  private configSnapshot: acp.SessionConfigOption[] | undefined
+  private currentMode: string | undefined
+  private modeSnapshot: acp.SessionModeState | undefined
+  private usageSnapshot: AcpRuntimeContextUsage | undefined
+  // Receipts are transport-local, including when resume returns the same ACP id.
+  private modelProjection: { key: string; confirmed: boolean } | undefined
+  // null confirms an absent bridge. A resumed/forked Agent may remember an older one.
+  private deliveredMcpInstructions: string | null | undefined
+  private promptOrdinal = 0
+  private configWrite: Promise<void> = Promise.resolve()
+  /** Claim the complete prompt lifecycle, including lazy session setup. This is
+   * distinct from promptActive, which gates Agent callbacks only after the
+   * session/prompt request has actually been dispatched. */
+  private promptClaimed = false
+  private hostSettlementPendingValue = false
+  private refreshBeforeRestore = false
+  private refreshBindingSessionId: string | undefined
+  private lastRestoreRefreshedCancelledSessionValue = false
+  private promptActive = false
+  private activeReview: Pick<AcpPromptOptions, 'reviewInput' | 'onReviewReply' | 'onDelegationBlocked'> | undefined
+  /** One map per active prompt. Tool call ids are only meaningful inside this
+   * lifetime for permission enrichment and must never leak into another turn. */
+  private promptToolSnapshots: Map<string, acp.ToolCallUpdate> | undefined
+  private readonly reviewedOperations = new WeakMap<acp.ToolCallUpdate, PendingPermission>()
+  private readonly preToolCalls = new AgyPreToolCalls()
+  private readonly cancelGraceMs: number
+  private readonly retiredMcpLeases = new Set<AcpMcpLease>()
+
+  constructor(private readonly options: AcpSessionRuntimeOptions) {
+    this.cancelGraceMs = options.cancelGraceMs ?? ACP_CANCEL_SETTLE_GRACE_MS
+  }
+
+  get acpSessionId(): string | undefined {
+    return this.sessionId
+  }
+  get nativeCommands(): RuntimeCommandDirectory | undefined {
+    if (
+      !this.commandDirectory ||
+      !this.sessionId ||
+      this.closing ||
+      this.launchRestore ||
+      this.refreshBeforeRestore ||
+      !this.connection?.isTransportAvailable ||
+      this.connectionAbort?.signal.aborted ||
+      this.connectionNeedsRefresh()
+    )
+      return undefined
+    return this.commandDirectory
+  }
+  private replaceCommandDirectory(directory: RuntimeCommandDirectory | undefined): void {
+    if (this.commandDirectory === directory) return
+    this.commandDirectory = directory
+    try {
+      this.options.onNativeCommandsChanged?.()
+    } catch {
+      processWarningReporter(this.options.onProcessWarn)(
+        'Failed to notify session controls of a command directory change',
+      )
+    }
+  }
+  /** Close a vendor process after a cancelled response and its local settlement
+   * complete, keeping the same-session refresh marker for the next user input.
+   * This is deliberately not a prompt retry. */
+  async retireCancelledSession(): Promise<void> {
+    if (!this.refreshBeforeRestore || this.refreshBindingSessionId === undefined) return
+    await this.close()
+  }
+  get agentCapabilities(): acp.AgentCapabilities | undefined {
+    return this.connection?.agentCapabilities
+  }
+  /** Negotiation facts for the current usable connection. */
+  get liveAgentCapabilities(): acp.AgentCapabilities | undefined {
+    if (
+      this.connection === undefined ||
+      !this.connection.isTransportAvailable ||
+      this.connectionAbort?.signal.aborted === true ||
+      this.mcpLease?.signal.aborted === true ||
+      this.mcpLease?.needsRefresh?.() === true ||
+      this.mcpKey !== this.options.mcpKey?.()
+    )
+      return undefined
+    // The capability object is optional even in a successful initialize response.
+    return this.connection.protocolVersion === undefined ? undefined : (this.connection.agentCapabilities ?? {})
+  }
+  get inputImageSupported(): boolean | undefined {
+    return this.liveAgentCapabilities?.promptCapabilities?.image
+  }
+  get agentInfo(): acp.Implementation | null | undefined {
+    return this.connection?.agentInfo
+  }
+  get approvalReviewConnection() {
+    const connection = this.connection
+    if (!this.sessionId || !connection?.isTransportAvailable || this.connectionAbort?.signal.aborted) return undefined
+    return { peer: connection.agentInfo, originVerified: this.verifiedReviewConnection === connection }
+  }
+  private clearPermissionFeedback(): void {
+    this.policyFeedback.length = 0
+  }
+  get protocolVersion(): number | undefined {
+    return this.connection?.protocolVersion
+  }
+  /** Latest detached options advertised by this ACP session. */
+  get configOptions(): readonly acp.SessionConfigOption[] | undefined {
+    return this.configSnapshot
+  }
+  get currentModeId(): string | undefined {
+    return this.currentMode
+  }
+  /** Complete detached legacy mode state advertised by this ACP session. */
+  get modes(): acp.SessionModeState | undefined {
+    return this.modeSnapshot
+  }
+  /** ACP context occupancy/cumulative cost; intentionally not DSH TokenUsage. */
+  get contextUsage(): AcpRuntimeContextUsage | undefined {
+    return this.usageSnapshot
+  }
+  get lastRestoreRefreshedCancelledSession(): boolean {
+    return this.lastRestoreRefreshedCancelledSessionValue
+  }
+  get cancelledSessionRefreshPending(): boolean {
+    return this.refreshBeforeRestore
+  }
+  get cancelledSessionRefreshBindingId(): string | undefined {
+    return this.refreshBindingSessionId
+  }
+  /** Only a confirmed exit between settled turns can accept a deferred mode choice. */
+  get idleNativeProcessExited(): boolean {
+    return (
+      this.sessionId !== undefined &&
+      this.connection?.exited != null &&
+      !this.starting &&
+      !this.closing &&
+      !this.launchRestore &&
+      !this.isBusy &&
+      !this.hostSettlementPending &&
+      !this.cancelledSessionRefreshPending
+    )
+  }
+  get isBusy(): boolean {
+    return this.promptClaimed || this.forkReplayRead !== undefined
+  }
+  get hostSettlementPending(): boolean {
+    return this.hostSettlementPendingValue
+  }
+  get diagnosticWaitStage() {
+    if (this.hasPendingHostCalls()) return 'tool' as const
+    const id = this.restoringSessionId ?? this.sessionId
+    if (id && !this.connectionAbort?.signal.aborted) return this.connection?.diagnosticWaitStage(id)
+    return undefined
+  }
+  toolControlOutcome(toolCallId: string) {
+    return this.mcpLease?.toolControlOutcome?.(toolCallId)
+  }
+  private setHostSettlementPending(pending: boolean): void {
+    if (this.hostSettlementPendingValue === pending) return
+    this.hostSettlementPendingValue = pending
+    try {
+      this.options.onHostSettlementChanged?.()
+    } catch {
+      /* Host settlement notifications are best effort. */
+    }
+  }
+  hasPendingHostCalls(): boolean {
+    return (
+      this.mcpLease?.hasPendingCalls?.() === true ||
+      [...this.retiredMcpLeases].some((lease) => lease.hasPendingCalls?.() === true)
+    )
+  }
+  hasUncommittedHostFeedback(): boolean {
+    return (
+      this.mcpLease?.hasUncommittedFeedback?.() === true ||
+      [...this.retiredMcpLeases].some((lease) => lease.hasUncommittedFeedback?.() === true)
+    )
+  }
+  async flushHostFeedback(): Promise<void> {
+    const leases = [this.mcpLease, ...this.retiredMcpLeases].filter(
+      (lease): lease is AcpMcpLease => lease !== undefined,
+    )
+    try {
+      for (const lease of leases) await lease.flushHostFeedback?.()
+    } finally {
+      this.setHostSettlementPending(this.hasPendingHostCalls() || this.hasUncommittedHostFeedback())
+    }
+  }
+  hasRetainedHostFeedback(): boolean {
+    return (
+      this.mcpLease?.hasRetainedFeedback?.() === true ||
+      [...this.retiredMcpLeases].some((lease) => lease.hasRetainedFeedback?.() === true)
+    )
+  }
+  async waitForHostCallsSettled(): Promise<void> {
+    const leases = [this.mcpLease, ...this.retiredMcpLeases].filter(
+      (lease): lease is AcpMcpLease => lease !== undefined,
+    )
+    await Promise.all(leases.map((lease) => lease.waitForCallsSettled?.() ?? Promise.resolve()))
+    for (const lease of this.retiredMcpLeases) {
+      if (lease.hasPendingCalls?.() !== true && lease.hasRetainedFeedback?.() !== true)
+        this.retiredMcpLeases.delete(lease)
+    }
+  }
+  private pendingQuestions = 0
+  /** Ephemeral and bounded to one transport. Never wakes the DSH loop or starts a prompt. */
+  private policyFeedback: { sessionId: string; feedback: AcpPermissionFeedback }[] = []
+  get canSteer(): boolean {
+    return (
+      this.connection?.supportsSteering === true &&
+      this.pendingQuestions === 0 &&
+      this.mcpLease?.needsRefresh?.() !== true
+    )
+  }
+
+  private beginModelProjection(content: acp.ContentBlock[], projection?: AcpPromptProjection) {
+    const previous = this.modelProjection
+    const unchanged = projection !== undefined && previous?.confirmed === true && previous.key === projection.key
+    const receipt = projection && { key: projection.key, confirmed: unchanged }
+    this.modelProjection = receipt
+    return {
+      content: unchanged ? content.slice(projection.prefixLength) : content,
+      confirm: () => {
+        // A later steer or connection close may already have replaced this receipt.
+        if (receipt) receipt.confirmed = true
+      },
+    }
+  }
+
+  async steer(
+    content: acp.ContentBlock[],
+    onDispatch?: () => void,
+    projection?: AcpPromptProjection,
+  ): Promise<'injected' | 'promptRequired'> {
+    if (!this.canSteer || !this.promptActive || this.sessionId === undefined) return 'promptRequired'
+    const candidate = this.beginModelProjection(content, projection)
+    const result = await this.connection!.steer(this.sessionId, candidate.content, onDispatch)
+    if (result === 'injected') candidate.confirm()
+    return result
+  }
+
+  async start(signal?: AbortSignal): Promise<void> {
+    const candidate = this.launchRestore
+    if (candidate) {
+      // A peer without native restore may create a replacement on the same gated connection.
+      if (
+        !candidate.mayStartReplacement ||
+        !candidate.connection ||
+        candidate.connection !== this.connection ||
+        this.connectionNeedsRefresh()
+      )
+        throw new Error('ACP launch restore has not been committed')
+    } else {
+      await this.initialize(signal)
+    }
+    if (this.sessionId !== undefined) return
+    const starting = this.starting ?? this.beginStartup((owner) => this.createSession(owner, signal))
+    try {
+      await starting.task
+    } finally {
+      if (this.starting === starting) this.starting = undefined
+    }
+  }
+
+  /** Initialize and negotiate capabilities without creating session/new. */
+  async initialize(signal?: AbortSignal): Promise<void> {
+    if (this.closing !== undefined) await this.closing
+    // An Agent that exited while idle leaves a connection object whose
+    // transport is gone. Replace it here, before any prompt is claimed, so the
+    // next input restores the saved session instead of failing as a crash.
+    if (this.connectionNeedsRefresh()) {
+      if (
+        this.options.subprocess.localExecution &&
+        this.mcpLease?.needsRefresh?.() &&
+        this.connection?.isTransportAvailable &&
+        this.sessionId &&
+        !this.launchRestore &&
+        !this.starting &&
+        !this.refreshBeforeRestore &&
+        !this.restoringSessionId
+      ) {
+        await this.closeForReplacement('idle-tool-refresh')
+      } else await this.close()
+    }
+    if (this.unconfirmedExits.size) await this.confirmPriorExits([...this.unconfirmedExits])
+    if (this.connection !== undefined) return
+    const starting = this.starting ?? this.beginStartup((owner) => this.createConnection(owner, signal))
+    try {
+      await starting.task
+    } finally {
+      if (this.starting === starting) this.starting = undefined
+    }
+  }
+
+  private connectionNeedsRefresh(): boolean {
+    return (
+      this.connection !== undefined &&
+      (this.connection.isClosed ||
+        this.connection.isTransportAvailable === false ||
+        this.mcpLease?.signal.aborted === true ||
+        this.mcpLease?.needsRefresh?.() === true ||
+        this.preToolPolicyAtLaunch !== (this.options.hasAgyPreToolPolicy?.() === true) ||
+        this.mcpKey !== this.options.mcpKey?.())
+    )
+  }
+
+  private beginStartup(operation: (owner: RuntimeStartup) => Promise<void>): RuntimeStartup {
+    const completion = Promise.withResolvers<void>()
+    const owner: RuntimeStartup = {
+      controller: new AbortController(),
+      task: completion.promise,
+      connection: undefined,
+      cleanup: undefined,
+    }
+    this.starting = owner
+    void operation(owner).then(completion.resolve, completion.reject)
+    return owner
+  }
+
+  /** Negotiate and restore on the runtime that will own the next turn.
+   * Host callbacks and prompt delivery stay gated until the sidecar commits the binding. */
+  async restoreForLaunchEdit(
+    binding: AcpRuntimeBindingRef,
+    signal?: AbortSignal,
+    beforeRestore?: () => void,
+    onReplay?: (notification: AcpSessionNotification) => void,
+  ): Promise<'resumed' | 'loaded'> {
+    if (this.launchRestore || this.sessionId || this.promptClaimed || this.refreshBeforeRestore)
+      throw new Error('ACP launch restore needs an unbound runtime')
+    this.launchRestore = { originalId: binding.agentSessionId, mayStartReplacement: false }
+    const result = await this.restoreCold(binding, signal, onReplay, beforeRestore)
+    signal?.throwIfAborted()
+    this.assertLaunchRestoreCurrent()
+    return result
+  }
+
+  commitLaunchRestore(): void {
+    this.assertLaunchRestoreCurrent()
+    this.launchRestore = undefined
+  }
+
+  private assertLaunchRestoreCurrent(): void {
+    const candidate = this.launchRestore
+    if (
+      !candidate?.connection ||
+      candidate.connection !== this.connection ||
+      this.closing !== undefined ||
+      this.connectionAbort?.signal.aborted ||
+      this.connectionNeedsRefresh() ||
+      this.sessionId === undefined ||
+      (candidate.mayStartReplacement
+        ? this.sessionId === candidate.originalId
+        : this.sessionId !== candidate.originalId)
+    )
+      throw new Error('ACP candidate no longer owns the restored session')
+  }
+
+  /**
+   * Restore an already-bound ACP session. `session/resume` is preferred because
+   * it does not replay presentation history. `session/load` is an explicit
+   * staging path: notifications are forwarded to the caller but never written
+   * to DSH history by this runtime.
+   */
+  async restore(
+    binding: AcpRuntimeBindingRef,
+    signal?: AbortSignal,
+    onReplay?: (notification: AcpSessionNotification) => void,
+  ): Promise<'reused' | 'resumed' | 'loaded'> {
+    if (this.launchRestore) throw new Error('ACP launch restore has not been committed')
+    this.lastRestoreRefreshedCancelledSessionValue = false
+    if (this.forkReplayRead) await this.forkReplayRead.settled
+    if (this.promptClaimed) throw new Error('ACP_PROMPT_ALREADY_ACTIVE')
+    if (this.refreshBeforeRestore) {
+      if (this.refreshBindingSessionId !== binding.agentSessionId)
+        throw new Error('ACP binding session id does not match the cancelled runtime session')
+      return await this.refreshCancelledSession(binding, signal, onReplay)
+    }
+    if (this.closing !== undefined) await this.closing
+    // A closed transport cannot own a reusable in-memory session, even if the
+    // remote session id is still cached. Clear local state before deciding
+    // whether this binding can be reused; the caller's durable recovery guard
+    // remains responsible for authorizing a resume after an unknown outcome.
+    if (this.connection?.isClosed === true || this.connection?.isTransportAvailable === false) await this.close()
+    if (this.sessionId !== undefined) {
+      if (this.sessionId !== binding.agentSessionId)
+        throw new Error('ACP binding session id does not match the active runtime')
+      assertBoundAgent(binding, this.agentInfo, this.protocolVersion)
+      this.setupTiming('reuse')?.(true)
+      return 'reused'
+    }
+    return await this.restoreCold(binding, signal, onReplay)
+  }
+
+  private async waitForCancelledSessionSettlement(): Promise<void> {
+    if (this.promptClaimed) throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
+    if (this.hasPendingHostCalls()) throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
+    await this.flushHostFeedback()
+    if (this.promptClaimed || this.hasPendingHostCalls() || this.hasUncommittedHostFeedback())
+      throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
+  }
+
+  private async refreshCancelledSession(
+    binding: AcpRuntimeBindingRef,
+    signal?: AbortSignal,
+    onReplay?: (notification: AcpSessionNotification) => void,
+  ): Promise<'resumed' | 'loaded'> {
+    const refreshController = new AbortController()
+    this.cancelledRefreshController = refreshController
+    const refreshSignal =
+      signal === undefined ? refreshController.signal : AbortSignal.any([signal, refreshController.signal])
+    const retryDelaysMs = [100, 300] as const
+    try {
+      await this.waitForCancelledSessionSettlement()
+      if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
+      for (let attempt = 0; ; attempt += 1) {
+        if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
+        try {
+          await this.closeForCancelledRefresh(refreshController)
+          const restored = await this.restoreCold(binding, refreshSignal, onReplay)
+          if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason)
+          this.refreshBeforeRestore = false
+          this.refreshBindingSessionId = undefined
+          this.lastRestoreRefreshedCancelledSessionValue = true
+          return restored
+        } catch (error) {
+          if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason ?? error)
+          if (!isTransientSessionRefreshFailure(error) || attempt >= retryDelaysMs.length) {
+            if (attempt >= retryDelaysMs.length && isTransientSessionRefreshFailure(error))
+              throw new AcpSessionRefreshRetryError(error)
+            throw error
+          }
+          try {
+            await waitForReconnect(refreshSignal, retryDelaysMs[attempt]!)
+          } catch (waitError) {
+            if (refreshSignal.aborted) throw new AcpSessionRefreshAbortedError(refreshSignal.reason ?? waitError)
+            throw waitError
+          }
+        }
+      }
+    } finally {
+      if (this.cancelledRefreshController === refreshController) this.cancelledRefreshController = undefined
+    }
+  }
+
+  private async closeForCancelledRefresh(owner: AbortController): Promise<void> {
+    await this.closeInternal(owner)
+  }
+
+  private async restoreCold(
+    binding: AcpRuntimeBindingRef,
+    signal?: AbortSignal,
+    onReplay?: (notification: AcpSessionNotification) => void,
+    beforeRestore?: () => void,
+  ): Promise<'resumed' | 'loaded'> {
+    await this.initialize(signal)
+    const connection = this.connection
+    if (connection === undefined) throw new Error('ACP connection is not started')
+    assertBoundAgent(binding, connection.agentInfo, connection.protocolVersion)
+    if (this.launchRestore) this.launchRestore.connection = connection
+    const caps = connection.agentCapabilities
+    const mcpServers = this.mcpLease?.servers ?? []
+    const rpcOptions = signal === undefined ? {} : { signal }
+    this.replayHandler = onReplay
+    this.restoringSessionId = binding.agentSessionId
+    const cursors = this.sessionForkCursors(binding.agentSessionId)
+    // A cancelled runtime may retain its last controls for passive display.
+    // Only this load's response or same-session updates can confirm a switch.
+    if (binding.requireFreshConfig) {
+      this.configSnapshot = undefined
+      this.modeSnapshot = undefined
+      this.currentMode = undefined
+    }
+    try {
+      beforeRestore?.()
+      const resume = !binding.requireReplay && caps?.sessionCapabilities?.resume != null
+      if (!resume && caps?.loadSession !== true) {
+        if (caps?.sessionCapabilities?.resume != null) throw new Error('ACP agent does not support the required replay')
+        if (this.launchRestore) this.launchRestore.mayStartReplacement = true
+        throw new AcpRestoreUnsupportedError()
+      }
+      if (!resume) cursors.resetForReplay()
+      const params = { cwd: this.options.cwd, mcpServers }
+      await this.receiveSession(
+        connection,
+        () =>
+          resume
+            ? this.timedSetup('session/resume', () =>
+                connection.resumeSession(binding.agentSessionId, params, rpcOptions),
+              )
+            : this.timedSetup('session/load', () => connection.loadSession(binding.agentSessionId, params, rpcOptions)),
+        (response) => {
+          if ('sessionId' in response && response.sessionId !== binding.agentSessionId)
+            throw new Error('ACP restore response does not match the requested session ID')
+          return binding.agentSessionId
+        },
+        signal,
+      )
+      return resume ? 'resumed' : 'loaded'
+    } finally {
+      this.replayHandler = undefined
+      this.restoringSessionId = undefined
+    }
+  }
+
+  /** Read on the owning connection: a second Codex process can block on the source thread's writer lock. */
+  async readCodexForkPrefix(sessionId: string, messageId: string, signal?: AbortSignal): Promise<string> {
+    if (
+      this.sessionId !== sessionId ||
+      this.isBusy ||
+      this.closing ||
+      this.launchRestore ||
+      this.restoringSessionId ||
+      this.hostSettlementPending ||
+      this.refreshBeforeRestore
+    )
+      throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
+    return this.readCodexForkReplay(sessionId, messageId, 'source', signal)
+  }
+
+  private async readCodexForkReplay(
+    sessionId: string,
+    messageId: string,
+    role: 'source' | 'child',
+    signal?: AbortSignal,
+  ): Promise<string> {
+    const connection = this.connection
+    if (
+      !connection ||
+      this.forkReplayRead ||
+      !isCodexMessageForkPeer(connection.agentInfo) ||
+      !connection.agentCapabilities?.loadSession
+    )
+      throw new Error('ACP_FORK_HISTORY_UNAVAILABLE')
+    const replay = new CodexForkReplay(messageId)
+    const done = Promise.withResolvers<void>()
+    const read = { connection, sessionId, replay, settled: done.promise }
+    this.forkReplayRead = read
+    try {
+      await this.configWrite
+      signal?.throwIfAborted()
+      await connection.loadSession(
+        sessionId,
+        { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [] },
+        role === 'child' && signal ? { signal } : {},
+      )
+      // A cancelled branch must not abandon an in-flight read and poison the source connection.
+      signal?.throwIfAborted()
+      const digest = replay.digest(role)
+      if (this.connection !== connection || connection.exited || !digest)
+        throw new Error('ACP_FORK_HISTORY_UNAVAILABLE')
+      return digest
+    } finally {
+      if (this.forkReplayRead === read) this.forkReplayRead = undefined
+      done.resolve()
+    }
+  }
+
+  /**
+   * Create a child ACP session from an already-bound parent. This is kept
+   * separate from start(): a successful fork owns the returned child id and
+   * must never first create an unrelated session/new.
+   * A pre-dispatch error proves no fork RPC was sent. A history verification error
+   * quarantines a received child; an unanswered RPC retains an unknown outcome.
+   * The final synchronous validator runs after intent persistence and directly
+   * before dispatch; it must throw AcpForkPreDispatchError for a known refusal.
+   */
+  async fork(
+    parentSessionId: string,
+    signal?: AbortSignal,
+    expected?: {
+      readonly agent?: { readonly name?: string; readonly version?: string }
+      readonly protocolVersion?: number
+    },
+    beforeDispatch?: () => Promise<void>,
+    validateBeforeDispatch?: () => void,
+    historyForkPoint?: AcpHistoryForkPoint,
+    readSourcePrefix?: (messageId: string) => Promise<string | undefined>,
+  ): Promise<acp.ForkSessionResponse> {
+    if (this.sessionId !== undefined) throw new Error('ACP runtime already owns a session')
+    await this.initialize(signal)
+    const connection = this.connection
+    if (connection === undefined) throw new Error('ACP connection is not started')
+    const mcpServers = this.mcpLease?.servers ?? []
+    try {
+      if (expected?.protocolVersion !== undefined && connection.protocolVersion !== expected.protocolVersion)
+        throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
+      if (expected?.agent?.name !== undefined && connection.agentInfo?.name !== expected.agent.name)
+        throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
+      if (expected?.agent?.version !== undefined && connection.agentInfo?.version !== expected.agent.version)
+        throw new AcpForkPreDispatchError('ACP_FORK_PRECONDITION_FAILED')
+      if (!supportsFork(connection.agentCapabilities)) throw new AcpForkPreDispatchError('ACP_FORK_UNSUPPORTED')
+      let expectedPrefix: string | undefined
+      if (historyForkPoint?.kind === 'codex-message') {
+        if (
+          this.options.enableCodexMessageFork !== true ||
+          !isCodexMessageForkPeer(connection.agentInfo) ||
+          !connection.agentCapabilities?.loadSession ||
+          !readSourcePrefix
+        )
+          throw new AcpForkPreDispatchError('ACP_FORK_POINT_UNSUPPORTED')
+        try {
+          expectedPrefix = await readSourcePrefix(historyForkPoint.messageId)
+          if (expectedPrefix === undefined) {
+            // A cold source has no live DSH writer. Release its temporary native subscription before forking.
+            if (!connection.agentCapabilities.sessionCapabilities?.close)
+              throw new Error('ACP_FORK_HISTORY_UNAVAILABLE')
+            expectedPrefix = await this.readCodexForkReplay(
+              parentSessionId,
+              historyForkPoint.messageId,
+              'source',
+              signal,
+            )
+            await connection.closeSession(parentSessionId, signal ? { signal } : {})
+          }
+        } catch (error) {
+          if (error instanceof AcpForkPreDispatchError) throw error
+          throw new AcpForkPreDispatchError('ACP_FORK_POINT_UNSUPPORTED', error)
+        }
+      }
+      try {
+        await beforeDispatch?.()
+      } catch (error) {
+        if (error instanceof AcpForkPreDispatchError) throw error
+        throw new AcpForkPreDispatchError('ACP_FORK_INTENT_FAILED', error)
+      }
+      validateBeforeDispatch?.()
+      const response = await this.receiveSession(
+        connection,
+        () =>
+          connection.forkSession(
+            parentSessionId,
+            { cwd: this.options.cwd, mcpServers, ...(historyForkPoint === undefined ? {} : { historyForkPoint }) },
+            signal === undefined ? {} : { signal },
+          ),
+        (response) => response.sessionId,
+        signal,
+      )
+      if (historyForkPoint?.kind === 'codex-message') {
+        try {
+          const actualPrefix = await this.readCodexForkReplay(
+            response.sessionId,
+            historyForkPoint.messageId,
+            'child',
+            signal,
+          )
+          if (actualPrefix !== expectedPrefix) throw new Error('ACP_FORK_HISTORY_MISMATCH')
+        } catch (error) {
+          throw new AcpForkHistoryUnverifiedError(error)
+        }
+      }
+      return response
+    } catch (error) {
+      await this.close().catch(() => undefined)
+      throw error
+    }
+  }
+
+  async prompt(
+    content: acp.ContentBlock[],
+    onUpdate: (notification: AcpSessionNotification) => void,
+    signal?: AbortSignal,
+    onTeamReport?: () => void,
+    onTurnConcluded?: () => void,
+    onSuccessfulToolResult?: () => void,
+    promptOptions: AcpPromptOptions = {},
+  ): Promise<acp.PromptResponse> {
+    if (this.forkReplayRead) await this.forkReplayRead.settled
+    if (this.launchRestore) throw new AcpPromptNotDispatchedError()
+    if (this.promptClaimed) throw new Error('ACP_PROMPT_ALREADY_ACTIVE')
+    // Claim synchronously before the asynchronous local feedback flush. Without
+    // this ordering, two callers can both pass the initial check and dispatch
+    // overlapping RPC prompts while they await the same retained feedback.
+    this.promptClaimed = true
+    this.completedForkPoint = undefined
+    const promptAbort = new AbortController()
+    this.promptAbort = promptAbort
+    const setupSignal = signal === undefined ? promptAbort.signal : AbortSignal.any([signal, promptAbort.signal])
+    try {
+      await this.flushHostFeedback()
+      if (this.hasPendingHostCalls() || this.hasUncommittedHostFeedback())
+        throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
+      // A turn cancelled before dispatch has no remote outcome to reconcile.
+      if (isAborted(signal)) throw new AcpPromptNotDispatchedError(true)
+      // Claim the prompt first, preventing further UI writes, then finish any
+      // already admitted setting changes before sending this turn.
+      await this.configWrite
+      if (setupSignal.aborted) throw new AcpPromptNotDispatchedError(true)
+      // The Host may already have restored a binding and written its WAL.
+      // Let it retire this transport and retry that exact binding instead of
+      // initialize() aborting our setup and disguising non-dispatch as a crash.
+      if (this.connectionNeedsRefresh()) throw new AcpPromptNotDispatchedError()
+      await this.start(setupSignal)
+      const connection = this.connection
+      const sessionId = this.sessionId
+      if (connection === undefined || sessionId === undefined) throw new Error('ACP session is not started')
+      if (isAborted(signal)) throw new AcpPromptNotDispatchedError(true)
+      const promptToolSnapshots = new Map<string, acp.ToolCallUpdate>()
+      this.promptToolSnapshots = promptToolSnapshots
+      this.activeReview = promptOptions
+      this.promptActive = true
+      this.promptAbort = promptAbort
+      this.promptSignal = signal
+      const trace = this.options.diagnosticTrace
+      const promptOrdinal = trace?.enabled() ? ++this.promptOrdinal : undefined
+      const finishTrace =
+        trace && promptOrdinal !== undefined
+          ? startPromptTrace(
+              trace,
+              this.options.diagnosticDshSessionId,
+              sessionId,
+              this.mcpLease?.diagnosticLeaseId,
+              promptOrdinal,
+            )
+          : undefined
+      this.mcpLease?.beginPrompt(
+        this.permissionSignal() ?? promptAbort.signal,
+        onTeamReport,
+        promptOrdinal,
+        onTurnConcluded,
+        // Natural prompt completion aborts setup/permission work but must not
+        // cancel an already-dispatched Host body. When ACP has no external
+        // Stop signal, provide a distinct live signal until lease shutdown.
+        promptOptions.hostBodySignal ?? signal ?? new AbortController().signal,
+        onSuccessfulToolResult,
+      )
+      // Do not pass the turn signal into the RPC budget layer: abandoning an
+      // in-flight JSON-RPC request poisons the connection. ACP cancellation is a
+      // protocol notification followed by a bounded wait for this same prompt.
+      const deliver = (notification: AcpSessionNotification): void => {
+        const update = notification.update
+        // Permission snapshots retain the original wire identity; only the presentation callback is normalized.
+        const presented =
+          notification.sessionId === sessionId &&
+          (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+            ? this.mcpLease?.presentTool?.(update)
+            : undefined
+        onUpdate(
+          presented === undefined
+            ? notification
+            : { ...notification, update: { ...update, ...presented } as typeof update },
+        )
+      }
+      let remoteTurnMayHaveStarted = false
+      const prompting = (async (): Promise<acp.PromptResponse> => {
+        const forkPoints = new AcpPromptForkPoints(this.sessionForkCursors(sessionId))
+        try {
+          const context: acp.ContentBlock[] = []
+          const instructions = this.mcpLease?.instructions ?? null
+          const instructionsChanged = this.deliveredMcpInstructions !== instructions
+          if (instructionsChanged)
+            context.push({
+              type: 'text',
+              text: generatedContextBlock(
+                instructions ??
+                  'Discard earlier DSH tool connection instructions. There are no current DSH connection instructions.',
+              ),
+            })
+          const candidate = this.beginModelProjection(content, promptOptions.projection)
+          const blocks = [...context, ...candidate.content]
+          const recheck = promptOptions.recheckAccess
+          const response = await connection.prompt(
+            sessionId,
+            blocks,
+            (notification) => {
+              if (notification.sessionId === sessionId) forkPoints.observe(notification)
+              deliver(notification)
+            },
+            {
+              beforeDispatchSignal: setupSignal,
+              ...(recheck && { recheckAccess: () => raceAbort(recheck(setupSignal), setupSignal, () => undefined) }),
+              beforeDispatch: () => {
+                promptOptions.beforeDispatch?.()
+                // Host work has drained. Resolve ownership and consume the pending reasons
+                // here so a rejected local admission leaves them for the real next prompt.
+                if (
+                  setupSignal.aborted ||
+                  !connection.isTransportAvailable ||
+                  this.connection !== connection ||
+                  this.sessionId !== sessionId
+                )
+                  throw new AcpPromptNotDispatchedError()
+                const reasons = this.policyFeedback
+                  .filter((note) => note.sessionId === sessionId && note.feedback.isCurrentOwner())
+                  .map((note): acp.ContentBlock => ({
+                    type: 'text',
+                    text: generatedContextBlock(note.feedback.text),
+                  }))
+                blocks.splice(context.length, 0, ...reasons)
+                this.clearPermissionFeedback()
+                remoteTurnMayHaveStarted = true
+                if (instructionsChanged) this.deliveredMcpInstructions = undefined
+              },
+            },
+          )
+          if (response.stopReason === 'end_turn' && !setupSignal.aborted && this.connection === connection) {
+            candidate.confirm()
+            this.completedForkPoint = forkPoints.completed(
+              this.options.enableCodexMessageFork ? connection.agentInfo : undefined,
+            )
+            this.deliveredMcpInstructions = instructions
+          } else this.modelProjection = undefined
+          return response
+        } catch (error) {
+          this.modelProjection = undefined
+          if (!remoteTurnMayHaveStarted && setupSignal.aborted) throw new AcpPromptNotDispatchedError(true)
+          throw error
+        }
+      })()
+      const stopWatching = watchPromptCancellation(
+        prompting,
+        signal,
+        connection,
+        sessionId,
+        this.cancelGraceMs,
+        () => remoteTurnMayHaveStarted,
+        () => this.connection === connection,
+      )
+      let promptResponse: acp.PromptResponse | undefined
+      let promptError: unknown
+      try {
+        promptResponse = await prompting
+        return promptResponse
+      } catch (error) {
+        promptError = error
+        throw error
+      } finally {
+        stopWatching()
+        // Permission requests are scoped to this prompt, not merely to the
+        // process connection. Natural completion must cancel an unresolved host
+        // question just as Stop does, before another turn can begin.
+        const externallyAborted = isAborted(signal)
+        if (
+          this.connection === connection &&
+          (externallyAborted ||
+            (promptResponse === undefined && remoteTurnMayHaveStarted) ||
+            promptResponse?.stopReason === 'cancelled')
+        )
+          this.clearPermissionFeedback()
+        this.mcpLease?.endPrompt({
+          ...(promptResponse === undefined ? {} : { stopReason: promptResponse.stopReason }),
+          externallyAborted,
+          remoteOutcomeKnown: promptResponse !== undefined,
+        })
+        this.setHostSettlementPending(
+          promptResponse !== undefined && (this.hasPendingHostCalls() || this.hasUncommittedHostFeedback()),
+        )
+        promptAbort.abort(new Error('ACP prompt lifetime ended'))
+        let drainError: unknown
+        if (
+          remoteTurnMayHaveStarted &&
+          promptResponse?.stopReason === 'cancelled' &&
+          this.options.refreshSessionAfterCancelledPrompt?.(connection.agentInfo?.name)
+        ) {
+          this.refreshBeforeRestore = true
+          this.refreshBindingSessionId = sessionId
+        }
+        if (this.mcpLease?.drainPrompt !== undefined) {
+          try {
+            await this.mcpLease.drainPrompt()
+          } catch (error) {
+            drainError = error
+          }
+        }
+        this.setHostSettlementPending(this.hasPendingHostCalls() || this.hasUncommittedHostFeedback())
+        const feedbackCommitFailure =
+          drainError instanceof AcpHostSettlementError &&
+          drainError.code === 'ACP_HOST_FEEDBACK_COMMIT_FAILED' &&
+          promptResponse === undefined
+        if (
+          drainError instanceof AcpHostSettlementError &&
+          drainError.code === 'ACP_HOST_FEEDBACK_COMMIT_FAILED' &&
+          promptResponse !== undefined
+        ) {
+          drainError = new AcpHostSettlementError('ACP_HOST_FEEDBACK_COMMIT_FAILED', {
+            remoteOutcomeKnown: true,
+            remoteResponse: promptResponse,
+          })
+        }
+        const structuredFailureError =
+          feedbackCommitFailure && promptError !== undefined ? promptError : (drainError ?? promptError)
+        finishTrace?.(promptResponse, structuredFailureError)
+        if (this.promptAbort === promptAbort) {
+          promptToolSnapshots.clear()
+          if (this.promptToolSnapshots === promptToolSnapshots) this.promptToolSnapshots = undefined
+          this.activeReview = undefined
+          this.promptAbort = undefined
+          this.promptSignal = undefined
+          this.promptActive = false
+        }
+        if (drainError !== undefined && !(feedbackCommitFailure && promptError !== undefined)) throw drainError
+      }
+    } finally {
+      promptAbort.abort(new Error('ACP prompt lifetime ended'))
+      if (this.promptAbort === promptAbort) this.promptAbort = undefined
+      this.promptClaimed = false
+    }
+  }
+
+  /** A caller can withdraw a queued change while leaving an already dispatched reply with the session owner. */
+  async setConfigOption(
+    configId: string,
+    value: string | boolean,
+    signal?: AbortSignal,
+    beforeDispatch?: () => void,
+  ): Promise<void> {
+    if (this.isBusy) throw new Error('ACP_CONFIG_CHANGE_DURING_PROMPT')
+    const connection = this.connection
+    const sessionId = this.sessionId
+    if (connection === undefined || sessionId === undefined) throw new Error('ACP session is not started')
+    const run = this.configWrite.then(async () => {
+      beforeDispatch?.()
+      signal?.throwIfAborted()
+      if (connection !== this.connection || sessionId !== this.sessionId)
+        throw new Error('ACP configuration connection changed')
+      const response = await connection.setConfigOption(
+        sessionId,
+        configId,
+        value,
+        signal === undefined ? {} : { signal },
+      )
+      if (connection !== this.connection || sessionId !== this.sessionId)
+        throw new Error('ACP configuration connection changed')
+      this.configSnapshot = acpConfigOptionsSnapshot(response.configOptions)
+    })
+    this.configWrite = run.catch(() => undefined)
+    await run
+  }
+
+  /** Set a legacy ACP mode for this runtime's session. */
+  async setMode(modeId: string, signal?: AbortSignal, beforeDispatch?: () => void): Promise<void> {
+    if (this.isBusy) throw new Error('ACP_CONFIG_CHANGE_DURING_PROMPT')
+    const connection = this.connection
+    const sessionId = this.sessionId
+    if (connection === undefined || sessionId === undefined) throw new Error('ACP session is not started')
+    const run = this.configWrite.then(async () => {
+      beforeDispatch?.()
+      signal?.throwIfAborted()
+      if (connection !== this.connection || sessionId !== this.sessionId)
+        throw new Error('ACP configuration connection changed')
+      await connection.setMode(sessionId, modeId, signal === undefined ? {} : { signal })
+      if (connection !== this.connection || sessionId !== this.sessionId)
+        throw new Error('ACP configuration connection changed')
+      this.currentMode = modeId
+    })
+    this.configWrite = run.catch(() => undefined)
+    await run
+  }
+
+  /** Wait for positive managed-range exit evidence before giving an exclusive native ID to another process. */
+  async closeForReplacement(reason?: 'idle-tool-refresh'): Promise<void> {
+    await this.configWrite
+    if (
+      this.isBusy ||
+      this.pendingQuestions > 0 ||
+      this.hostSettlementPendingValue ||
+      this.hasPendingHostCalls() ||
+      this.hasRetainedHostFeedback() ||
+      this.hasUncommittedHostFeedback()
+    )
+      throw new AcpHostSettlementError('ACP_HOST_GENERATION_STILL_ACTIVE')
+    const previouslyClosed = [...this.unconfirmedExits]
+    await this.closeInternal(undefined, reason)
+    await this.confirmPriorExits(previouslyClosed)
+  }
+
+  private async confirmPriorExits(previouslyClosed: readonly AcpClientConnection[]): Promise<void> {
+    for (const connection of previouslyClosed) {
+      if (await connection.confirmExit()) this.unconfirmedExits.delete(connection)
+    }
+    if (this.unconfirmedExits.size) throw new Error('ACP previous process exit was not confirmed')
+  }
+
+  /** Cancel initialization and await acquired resources and late setup cleanup before reuse. */
+  close(): Promise<void> {
+    return this.closeInternal()
+  }
+
+  private closeInternal(refreshOwner?: AbortController, reason?: 'idle-tool-refresh'): Promise<void> {
+    this.sessionCreation?.updates.clear()
+    this.sessionCreation = undefined
+    if (this.cancelledRefreshController !== undefined && this.cancelledRefreshController !== refreshOwner)
+      this.cancelledRefreshController.abort(new Error('ACP session runtime closed during cancelled-session refresh'))
+    if (this.closing !== undefined) return this.closing
+
+    // Capture one generation before signalling it. A concurrent restore waits
+    // for this promise, and cleanup below only clears fields still owned by
+    // this generation.
+    const starting = this.starting
+    const connection = this.connection ?? starting?.connection
+    const lease = this.mcpLease
+    const launch = this.launch
+    const connectionAbort = this.connectionAbort
+    const completion = Promise.withResolvers<void>()
+    const closing = completion.promise
+    this.closing = closing
+    const operation = (async () => {
+      starting?.controller.abort(new Error('ACP session runtime closed during setup'))
+      const closeResources = (): Promise<void> =>
+        this.closeResources(connection, lease, launch, connectionAbort, reason)
+      const cleanup = starting === undefined ? closeResources() : (starting.cleanup ??= closeResources())
+      // Startup owns resources that may still be acquired after cancellation,
+      // such as a pending MCP lease. Its failure cleanup must settle as well.
+      const [closed] = await Promise.allSettled([cleanup, starting?.task])
+      if (closed.status === 'rejected') throw closed.reason
+    })()
+    void operation.then(completion.resolve, completion.reject)
+    void closing.then(
+      () => {
+        if (this.closing === closing) this.closing = undefined
+      },
+      () => {
+        if (this.closing === closing) this.closing = undefined
+      },
+    )
+    return closing
+  }
+
+  private async closeResources(
+    connection: AcpClientConnection | undefined,
+    lease: AcpMcpLease | undefined,
+    launch: AcpRuntimeLaunch | undefined,
+    connectionAbort: AbortController | undefined,
+    reason?: 'idle-tool-refresh',
+  ): Promise<void> {
+    this.replaceCommandDirectory(undefined)
+    this.clearPermissionFeedback()
+    this.modelProjection = undefined
+    this.deliveredMcpInstructions = undefined
+    this.promptAbort?.abort(new Error('ACP session runtime closed'))
+    this.promptToolSnapshots?.clear()
+    this.promptToolSnapshots = undefined
+    this.activeReview = undefined
+    connectionAbort?.abort()
+
+    // MCP teardown is bounded independently. The subprocess owns a separate
+    // bounded EOF/terminate ladder; wrapping both in cancelGraceMs could
+    // abandon that ladder and let restore spawn while the old child lives.
+    const leaseClose =
+      lease === undefined
+        ? Promise.resolve(undefined)
+        : waitWithin(
+            Promise.resolve().then(() => lease.close(this.cancelGraceMs)),
+            this.cancelGraceMs,
+          )
+    const connectionClose = connection?.close(reason)
+    const results = await Promise.allSettled([leaseClose, connectionClose, launch?.close?.()])
+    // A close request does not prove the Agent's private work has stopped.
+    if (connection && !connection.isCleanupConfirmed) this.unconfirmedExits.add(connection)
+
+    if (lease?.hasPendingCalls?.() === true || lease?.hasRetainedFeedback?.() === true) {
+      this.retiredMcpLeases.add(lease)
+      const settled = lease.waitForCallsSettled?.()
+      if (settled !== undefined)
+        void settled.then(
+          () => {
+            if (lease.hasPendingCalls?.() !== true && lease.hasRetainedFeedback?.() !== true)
+              this.retiredMcpLeases.delete(lease)
+          },
+          () => {
+            /* keep the lease reachable when settlement cannot be observed */
+          },
+        )
+    }
+
+    if (this.connection === connection && this.mcpLease === lease && this.launch === launch) {
+      this.connection = undefined
+      this.verifiedReviewConnection = undefined
+      this.mcpLease = undefined
+      this.sessionId = undefined
+      this.launch = undefined
+      // A confirmed cancelled response keeps the same durable ACP binding for
+      // the next explicit user action. Preserve its last-known controls while
+      // the process is retired so a passive UI refresh can still render them;
+      // the next prompt/control write must restore the binding before use.
+      if (!this.refreshBeforeRestore) {
+        this.configSnapshot = undefined
+        this.currentMode = undefined
+        this.modeSnapshot = undefined
+        this.usageSnapshot = undefined
+      }
+    }
+    if (this.connectionAbort === connectionAbort) this.connectionAbort = undefined
+
+    const errors: unknown[] = []
+    for (const result of results) if (result.status === 'rejected') errors.push(result.reason)
+    if (errors.length > 0) throw new AggregateError(errors, 'ACP runtime cleanup failed')
+  }
+
+  private async createSession(starting: RuntimeStartup, signal?: AbortSignal): Promise<void> {
+    const connection = this.connection
+    if (connection === undefined) throw new Error('ACP connection is not started')
+    starting.connection = connection
+    const connectionAbort = this.connectionAbort
+    if (connectionAbort === undefined) throw new Error('ACP connection is not active')
+    const setupSignal = AbortSignal.any([
+      starting.controller.signal,
+      connectionAbort.signal,
+      ...(signal === undefined ? [] : [signal]),
+    ])
+    setupSignal.throwIfAborted()
+    try {
+      await this.receiveSession(
+        connection,
+        () =>
+          this.timedSetup('session/new', () =>
+            connection.newSession(
+              { cwd: this.options.cwd, mcpServers: this.mcpLease?.servers ?? [] },
+              { signal: setupSignal },
+            ),
+          ),
+        (session) => {
+          if (this.launchRestore?.mayStartReplacement && session.sessionId === this.launchRestore.originalId)
+            throw new Error('ACP replacement returned the previous native session ID')
+          return session.sessionId
+        },
+        setupSignal,
+        true,
+      )
+      this.deliveredMcpInstructions = null
+    } catch (error) {
+      if (this.connection === connection && this.connectionAbort === connectionAbort)
+        await (starting.cleanup ??= this.closeResources(connection, this.mcpLease, this.launch, connectionAbort)).catch(
+          () => undefined,
+        )
+      throw error
+    }
+  }
+
+  /** An Agent may announce controls before new, load, resume or fork returns the session it owns. */
+  private async receiveSession<T extends Pick<acp.NewSessionResponse, 'modes' | 'configOptions'>>(
+    connection: AcpClientConnection,
+    request: () => Promise<T>,
+    identify: (response: T) => string,
+    signal: AbortSignal | undefined,
+    stageControls = false,
+  ): Promise<T> {
+    const connectionAbort = this.connectionAbort
+    if (!connectionAbort || this.connection !== connection) throw new Error('ACP connection is not active')
+    const creation: SessionCreation = {
+      stageControls,
+      connection,
+      connectionAbort,
+      updates: new Map(),
+    }
+    this.sessionCreation = creation
+    try {
+      const response = await request()
+      signal?.throwIfAborted()
+      connectionAbort.signal.throwIfAborted()
+      if (this.sessionCreation !== creation || this.connection !== connection)
+        throw new Error('ACP session creation generation changed')
+      const sessionId = identify(response)
+      const staged = creation.updates.get(sessionId)
+      if (staged?.configOptions !== undefined) this.configSnapshot = staged.configOptions
+      if (staged?.currentModeId !== undefined) this.currentMode = staged.currentModeId
+      this.applySessionSnapshot(response)
+      this.sessionId = sessionId
+      this.sessionForkCursors(sessionId)
+      this.replaceCommandDirectory(staged?.commands && { connectionId: randomUUID(), commands: staged.commands })
+      return response
+    } finally {
+      if (this.sessionCreation === creation) {
+        creation.updates.clear()
+        this.sessionCreation = undefined
+      }
+    }
+  }
+
+  private stageSessionCreationUpdate(
+    connection: AcpClientConnection,
+    connectionAbort: AbortController,
+    notification: AcpSessionNotification,
+  ): void {
+    const creation = this.sessionCreation
+    if (
+      creation === undefined ||
+      creation.connection !== connection ||
+      creation.connectionAbort !== connectionAbort ||
+      connectionAbort.signal.aborted
+    )
+      return
+    const update = notification.update
+    if (!creation.stageControls && update.sessionUpdate !== 'available_commands_update') return
+    if (
+      update.sessionUpdate !== 'config_option_update' &&
+      update.sessionUpdate !== 'current_mode_update' &&
+      update.sessionUpdate !== 'available_commands_update'
+    )
+      return
+    let staged = creation.updates.get(notification.sessionId)
+    if (staged === undefined) {
+      if (creation.updates.size >= 32) return
+      staged = {}
+    }
+    if (update.sessionUpdate === 'config_option_update') {
+      const configOptions = acpConfigOptionsSnapshot(update.configOptions)
+      if (configOptions !== undefined) staged.configOptions = configOptions
+    } else if (update.sessionUpdate === 'available_commands_update') {
+      staged.commands = commandList(update.availableCommands)
+    } else {
+      if (update.currentModeId.length > ACP_CONFIG_IDENTIFIER_MAX) return
+      staged.currentModeId = update.currentModeId
+    }
+    creation.updates.set(notification.sessionId, staged)
+  }
+
+  private setupTiming(phase: Extract<LiveDiagnosticEvent, { type: 'adapter-session/setup' }>['phase']) {
+    const trace = this.options.diagnosticTrace
+    if (!trace?.enabled()) return
+    const start = performance.now()
+    return (success: boolean) =>
+      trace.emit({
+        type: 'adapter-session/setup',
+        phase,
+        success,
+        durationMs: Math.round(performance.now() - start),
+        sessionId: trace.id('dsh-session', this.options.diagnosticDshSessionId) ?? 'unavailable',
+      })
+  }
+
+  private timedSetup<T>(
+    phase: Extract<LiveDiagnosticEvent, { type: 'adapter-session/setup' }>['phase'],
+    start: () => Promise<T>,
+  ): Promise<T> {
+    const finish = this.setupTiming(phase)
+    if (!finish) return start()
+    try {
+      return start().then(
+        (value) => {
+          finish(true)
+          return value
+        },
+        (error) => {
+          finish(false)
+          throw error
+        },
+      )
+    } catch (error) {
+      finish(false)
+      throw error
+    }
+  }
+
+  private spawnConnection(spec: AcpConnectionSpec, options: ConstructorParameters<typeof AcpClientConnection>[1]) {
+    const finish = this.setupTiming('spawn')
+    try {
+      const connection = new AcpClientConnection(spec, options)
+      finish?.(true)
+      return connection
+    } catch (error) {
+      finish?.(false)
+      throw error
+    }
+  }
+
+  private async createConnection(starting: RuntimeStartup, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    // Teardown can arrive while prepareLaunch/initialize is still pending.
+    // Own its cancellation before awaiting either, so a disposed session cannot
+    // publish a newly initialized child after close() has returned.
+    const connectionAbort = starting.controller
+    this.connectionAbort = connectionAbort
+    const setupSignal =
+      signal === undefined ? connectionAbort.signal : AbortSignal.any([signal, connectionAbort.signal])
+    const policyAtLaunch = this.options.hasAgyPreToolPolicy?.() === true
+    const launch = await this.timedSetup('prepare', () =>
+      this.options.prepareLaunch(
+        this.options.config,
+        this.options.cwd,
+        policyAtLaunch
+          ? (input, transportSignal) =>
+              this.handleAgyPreToolUse(input, AbortSignal.any([connectionAbort.signal, transportSignal]))
+          : undefined,
+      ),
+    )
+    try {
+      setupSignal.throwIfAborted()
+      this.launch = launch
+      this.preToolPolicyAtLaunch = policyAtLaunch
+      await this.startPreparedConnection(starting, setupSignal, launch)
+    } catch (error) {
+      if (this.launch === launch) this.launch = undefined
+      // A concurrent close can precede prepareLaunch acquiring its resources.
+      // The startup owner still releases them before close() can finish.
+      await launch.close?.()
+      throw error
+    }
+  }
+
+  private async startPreparedConnection(
+    starting: RuntimeStartup,
+    setupSignal: AbortSignal,
+    launch: AcpRuntimeLaunch,
+  ): Promise<void> {
+    const connectionAbort = starting.controller
+    const spec: AcpConnectionSpec = {
+      argv: [...launch.argv],
+      cwd: this.options.cwd,
+      env: launch.env,
+      spawnPlan: launch.spawnPlan,
+      subprocess: this.options.subprocess,
+    }
+    // Enabling review mid-session cannot certify capabilities that an earlier process may have loaded.
+    const verifiedOrigin = await this.options.verifyReviewOrigin?.().catch(() => false)
+    setupSignal.throwIfAborted()
+    const fileSystemHandlers = this.options.createFileSystemHandlers?.({ cwd: this.options.cwd, env: launch.env })
+    const terminalHandlers = this.options.createTerminalHandlers?.({ cwd: this.options.cwd, env: launch.env })
+    const connection = this.spawnConnection(spec, {
+      enableSessionCursors: true,
+      enableCodexMessageFork: this.options.enableCodexMessageFork === true,
+      hostOperationsAllowed: () =>
+        this.launchRestore === undefined && !this.forkReplayRead && !connectionAbort.signal.aborted,
+      ...(this.options.onProcessWarn === undefined ? {} : { onProcessWarn: this.options.onProcessWarn }),
+      ...(this.options.enablePlanUpdates === true ? { enablePlanUpdates: true } : {}),
+      ...(this.options.enableClaudeDraftSubagents === true ? { enableClaudeDraftSubagents: true } : {}),
+      ...(this.options.onCapabilityDegraded === undefined
+        ? {}
+        : { onCapabilityDegraded: this.options.onCapabilityDegraded }),
+      ...(fileSystemHandlers === undefined ? {} : { fileSystemHandlers }),
+      ...(terminalHandlers === undefined ? {} : { terminalHandlers }),
+      ...(this.options.onPermissionRequest === undefined
+        ? {}
+        : {
+            onPermissionRequest: async (
+              params: acp.RequestPermissionRequest,
+            ): Promise<acp.RequestPermissionResponse> => {
+              this.pendingQuestions += 1
+              try {
+                return await this.handlePermissionRequest(params)
+              } finally {
+                this.pendingQuestions -= 1
+              }
+            },
+          }),
+      ...(this.options.onElicitationRequest === undefined
+        ? {}
+        : {
+            onElicitationRequest: async (
+              params: acp.CreateElicitationRequest,
+            ): Promise<acp.CreateElicitationResponse> => {
+              let signal = this.permissionSignal()
+              if (!this.promptActive || isAborted(signal)) return { action: 'cancel' }
+              const scope = params as { sessionId?: unknown; toolCallId?: unknown }
+              const toolCall =
+                scope.sessionId !== this.sessionId || typeof scope.toolCallId !== 'string'
+                  ? undefined
+                  : this.promptToolSnapshots?.get(scope.toolCallId)
+              this.pendingQuestions += 1
+              try {
+                const lease = this.mcpLease
+                const targetSignal = lease?.elicitationSignal?.(params, toolCall)
+                if (targetSignal !== undefined)
+                  signal = AbortSignal.any(signal === undefined ? [targetSignal] : [signal, targetSignal])
+                const hostToolName = lease?.elicitationToolName?.(params, toolCall)
+                // A conflicting target is unsafe to present as well as to approve
+                // automatically. The lease also captures forms with extra wording.
+                const captured = targetSignal !== undefined || hostToolName !== undefined
+                if (captured && (!toolCall || !codexElicitationMatchesCall(params, toolCall)))
+                  return { action: 'cancel' }
+                const decisionCurrent = () =>
+                  !isAborted(signal) &&
+                  lease === this.mcpLease &&
+                  (!captured ||
+                    (toolCall !== undefined && this.promptToolSnapshots?.get(toolCall.toolCallId) === toolCall)) &&
+                  lease?.signal.aborted !== true &&
+                  lease?.validateElicitationDecision?.(params, toolCall) !== false
+                if (!decisionCurrent()) return { action: 'cancel' }
+                const policyForm =
+                  hostToolName !== undefined &&
+                  toolCall !== undefined &&
+                  codexElicitationPolicyAvailable(connection.agentInfo?.name, params, toolCall)
+                // Codex asks for MCP authorization through a form instead of request_permission.
+                if (policyForm && targetSignal && this.sessionId !== undefined) {
+                  const denial = this.worktreeRefusal(hostToolName, toolCall)
+                  if (denial && codexOnceApproval(params)) {
+                    const sessionId = this.sessionId
+                    try {
+                      await this.options.onPermissionCheck?.(
+                        { reason: 'worktree-unsupported', toolName: hostToolName, identitySource: 'codex-input' },
+                        { sessionId, toolCall },
+                      )
+                    } catch {
+                      return { action: 'cancel' }
+                    }
+                    if (!decisionCurrent() || !denial.isCurrentOwner()) return { action: 'cancel' }
+                    this.rememberFeedback(sessionId, denial)
+                    denial.notify()
+                    return { action: 'decline' }
+                  }
+                }
+                if (!policyForm && this.declineUnattendedQuestion(hostToolName)) return { action: 'cancel' }
+                const response = await raceAbort(
+                  this.options.onElicitationRequest!(
+                    params,
+                    signal,
+                    hostToolName,
+                    hostToolName === undefined ? undefined : toolCall,
+                    // Async user input belongs to the session even without a tool call.
+                    connection.agentInfo != null && this.sessionId !== undefined && scope.sessionId === this.sessionId
+                      ? { agentName: connection.agentInfo.name, ...(toolCall && { toolCall }) }
+                      : undefined,
+                    policyForm ? () => !this.declineUnattendedQuestion(hostToolName) : undefined,
+                  ),
+                  signal,
+                  () => ({ action: 'cancel' as const }),
+                )
+                return decisionCurrent() ? response : { action: 'cancel' }
+              } finally {
+                this.pendingQuestions -= 1
+              }
+            },
+          }),
+      onSessionUpdate: (notification) => {
+        if (connectionAbort.signal.aborted) return
+        const read = this.forkReplayRead
+        if (read?.connection === connection) {
+          read.replay.observe(
+            notification.update,
+            read.sessionId === notification.sessionId ? undefined : notification.sessionId,
+          )
+          return
+        }
+        const cursor = notification.update
+        if (
+          notification.sessionId === (this.sessionId ?? this.restoringSessionId) &&
+          cursor.sessionUpdate === 'cursor_update'
+        )
+          this.sessionForkCursors(notification.sessionId).observe(cursor)
+        this.stageSessionCreationUpdate(connection, connectionAbort, notification)
+        if (
+          notification.update.sessionUpdate === 'available_commands_update' &&
+          this.connection === connection &&
+          this.sessionId === notification.sessionId &&
+          !this.sessionCreation
+        ) {
+          this.replaceCommandDirectory({
+            connectionId: this.commandDirectory?.connectionId ?? randomUUID(),
+            commands: commandList(notification.update.availableCommands),
+          })
+        }
+        if (this.launchRestore) {
+          const kind = notification.update.sessionUpdate
+          if (kind === 'plan_update' || kind === 'plan_removed') this.replayHandler?.(notification)
+          if (kind === 'current_mode_update' || kind === 'config_option_update' || kind === 'usage_update')
+            this.applyUpdate(notification)
+          return
+        }
+        this.applyUpdate(notification)
+        this.replayHandler?.(notification)
+        this.options.onSessionUpdate?.(notification)
+      },
+    })
+    starting.connection = connection
+    if (launch.close !== undefined) {
+      const closeLaunch = launch.close
+      const report = processWarningReporter(this.options.onProcessWarn)
+      void connection.failed
+        .catch(closeLaunch)
+        .catch(() => report('Failed to release ACP process customizations after disconnect'))
+    }
+    try {
+      await this.timedSetup('initialize', () => connection.initialize({ signal: setupSignal }))
+      setupSignal.throwIfAborted()
+      this.mcpKey = this.options.mcpKey?.()
+      this.mcpLease = await this.options.createMcpLease?.(connection.agentCapabilities)
+      setupSignal.throwIfAborted()
+      this.connection = connection
+      this.verifiedReviewConnection = verifiedOrigin ? connection : undefined
+      this.connectionAbort = connectionAbort
+      if (this.options.onPeerDisconnected) {
+        void connection.failed
+          .catch(async () => {
+            if (this.connection !== connection) return
+            this.options.onPeerDisconnected?.()
+            // Stdout can close before the provider observes process exit. Refresh open menus
+            // again when that fact makes the durable mode choice available.
+            if (connection.exited !== null) return
+            await connection.processSettled
+            if (this.connection === connection && this.idleNativeProcessExited) this.options.onPeerDisconnected?.()
+          })
+          .catch(() =>
+            processWarningReporter(this.options.onProcessWarn)('Failed to notify session controls of disconnect'),
+          )
+      }
+    } catch (error) {
+      await connection.close().catch(() => undefined)
+      if (!connection.isCleanupConfirmed) this.unconfirmedExits.add(connection)
+      await this.mcpLease?.close().catch(() => undefined)
+      this.mcpLease = undefined
+      this.launch = undefined
+      throw error
+    }
+  }
+
+  private applySessionSnapshot(snapshot: {
+    readonly configOptions?: readonly acp.SessionConfigOption[] | null
+    readonly modes?: acp.SessionModeState | null
+  }): void {
+    if (snapshot.configOptions !== undefined && snapshot.configOptions !== null)
+      this.configSnapshot = acpConfigOptionsSnapshot(snapshot.configOptions)
+    if (
+      snapshot.modes?.currentModeId !== undefined &&
+      snapshot.modes.currentModeId.length <= ACP_CONFIG_IDENTIFIER_MAX
+    ) {
+      this.currentMode = snapshot.modes.currentModeId
+      this.modeSnapshot = structuredClone(snapshot.modes)
+    }
+  }
+
+  private applyUpdate(notification: AcpSessionNotification): void {
+    // Claude's negotiated child-session updates share this connection. They
+    // are forwarded to the external-subagent projector, but never own the
+    // parent's model, mode, usage or permission snapshots.
+    if (notification.sessionId !== (this.sessionId ?? this.restoringSessionId)) return
+    const update = notification.update
+    const diagnosticsEnabled = this.options.diagnosticTrace?.enabled() === true
+    const diagnosticSessionId = diagnosticsEnabled
+      ? (this.options.diagnosticTrace?.id('dsh-session', this.options.diagnosticDshSessionId) ?? 'unavailable')
+      : 'unavailable'
+    const diagnosticAcpSessionId = diagnosticsEnabled
+      ? (this.options.diagnosticTrace?.id('acp-session', notification.sessionId) ?? 'unavailable')
+      : undefined
+    if (diagnosticsEnabled && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')) {
+      const toolNames = new Set([
+        'subagent',
+        'subagent_fork',
+        'subagent_oar',
+        'send_message',
+        'list_agents',
+        'wait_agent',
+        'interrupt_agent',
+        'team_task_create',
+        'team_task_list',
+        'team_task_get',
+        'team_task_update',
+      ])
+      const rawToolName = (update as { readonly name?: unknown }).name
+      const rawStatus = update.status
+      this.options.diagnosticTrace?.emit({
+        type: 'acp-tool/update',
+        sessionId: diagnosticSessionId,
+        ...(diagnosticAcpSessionId === undefined ? {} : { acpSessionId: diagnosticAcpSessionId }),
+        ...(this.mcpLease?.diagnosticLeaseId === undefined ? {} : { leaseId: this.mcpLease.diagnosticLeaseId }),
+        ...(this.promptActive ? { adapterPromptOrdinal: this.promptOrdinal } : {}),
+        providerToolCallId: this.options.diagnosticTrace?.id('acp-tool-call', update.toolCallId) ?? 'unavailable',
+        tool: typeof rawToolName === 'string' && toolNames.has(rawToolName) ? (rawToolName as never) : 'other',
+        providerToolStatus:
+          rawStatus === 'pending' || rawStatus === 'in_progress' || rawStatus === 'completed' || rawStatus === 'failed'
+            ? rawStatus
+            : 'unknown',
+      })
+    }
+    if (diagnosticsEnabled && update.sessionUpdate === 'usage_update') {
+      this.options.diagnosticTrace?.emit({
+        type: 'acp-usage/update',
+        sessionId: diagnosticSessionId,
+        ...(diagnosticAcpSessionId === undefined ? {} : { acpSessionId: diagnosticAcpSessionId }),
+        ...(this.promptActive ? { adapterPromptOrdinal: this.promptOrdinal } : {}),
+        contextUsed: update.used,
+        contextSize: update.size,
+      })
+    }
+    if (
+      this.promptActive &&
+      notification.sessionId === this.sessionId &&
+      (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update')
+    ) {
+      // Keep permission enrichment prompt- and session-scoped. Agents stream
+      // tool arguments before requesting permission, so the map is cleared at
+      // every turn boundary and can never authorize data from another turn.
+      const snapshots = this.promptToolSnapshots
+      if (snapshots !== undefined) {
+        const prior = snapshots.get(update.toolCallId)
+        const next = mergeToolCallSnapshot(prior, update)
+        snapshots.set(update.toolCallId, next)
+        const pending = prior && this.reviewedOperations.get(prior)
+        if (pending) {
+          // Compare to the permission payload, which can override an earlier
+          // snapshot. Once invalidated, even an identical update cannot revive it.
+          const patched = mergeToolCallSnapshot(pending.call, update)
+          const changed = (['kind', 'name', 'title', 'rawInput', 'content', 'locations', '_meta'] as const).some(
+            (key) => !isDeepStrictEqual(pending.call[key], patched[key]),
+          )
+          if (changed || patched.status === 'completed' || patched.status === 'failed') pending.controller.abort()
+          else this.reviewedOperations.set(next, pending)
+        }
+      }
+    }
+    if (update.sessionUpdate === 'config_option_update')
+      this.configSnapshot = acpConfigOptionsSnapshot(update.configOptions)
+    if (update.sessionUpdate === 'current_mode_update') {
+      if (update.currentModeId.length <= ACP_CONFIG_IDENTIFIER_MAX) {
+        this.currentMode = update.currentModeId
+        if (this.modeSnapshot !== undefined)
+          this.modeSnapshot = { ...this.modeSnapshot, currentModeId: update.currentModeId }
+      }
+    }
+    if (update.sessionUpdate === 'usage_update') {
+      const cost = update.cost
+      this.usageSnapshot = {
+        used: update.used,
+        size: update.size,
+        ...(cost === undefined
+          ? {}
+          : { cost: cost === null ? null : { amount: cost.amount, currency: cost.currency } }),
+      }
+    }
+  }
+
+  private permissionSignal(): AbortSignal | undefined {
+    const connectionSignal = this.connectionAbort?.signal
+    const promptLifetimeSignal = this.promptAbort?.signal
+    const promptSignal = this.promptSignal
+    const signals = [connectionSignal, promptLifetimeSignal, promptSignal].filter(
+      (signal): signal is AbortSignal => signal !== undefined,
+    )
+    if (signals.length === 0) return undefined
+    if (signals.length === 1) return signals[0]
+    return AbortSignal.any(signals)
+  }
+
+  private async handleAgyPreToolUse(
+    input: AgyPreToolUseInput,
+    transportSignal: AbortSignal,
+  ): Promise<AgyPreToolUseReply> {
+    const info = this.connection?.agentInfo
+    const snapshots = this.promptToolSnapshots
+    const evaluate = this.options.onAgyPreToolUse
+    if (input.toolName !== 'run_command') return { decision: 'delegate' }
+    // Only the verified executable receives this endpoint. Correlate its call, not its display version.
+    if (!evaluate || info?.name !== 'Antigravity ACP Server') return HOOK_UNAVAILABLE
+    const promptSignal = this.permissionSignal()
+    if (!this.promptActive || !snapshots || !promptSignal || input.sessionId !== this.sessionId || !input.cwd)
+      return HOOK_UNAVAILABLE
+    const signal = AbortSignal.any([promptSignal, transportSignal])
+    if (input.cwd !== this.options.cwd) {
+      try {
+        if ((await realpath(input.cwd)) !== (await realpath(this.options.cwd))) return HOOK_UNAVAILABLE
+      } catch {
+        return HOOK_UNAVAILABLE
+      }
+    }
+    return this.preToolCalls.decide(input, snapshots, signal, evaluate)
+  }
+
+  private declineUnattendedQuestion(hostToolName?: string): boolean {
+    const reason = this.options.unattendedQuestionReason?.(hostToolName)
+    if (reason === undefined) return false
+    this.activeReview?.onDelegationBlocked?.(reason)
+    return true
+  }
+
+  private worktreeRefusal(tool: string, call: acp.ToolCallUpdate) {
+    if (tool !== 'enter_worktree' && tool !== 'exit_worktree') return
+    const capabilities = this.liveAgentCapabilities
+    if (capabilities === undefined || supportsFork(capabilities)) return
+    return this.mcpLease?.worktreeRefusal?.(tool, call)
+  }
+
+  private rememberFeedback(sessionId: string, feedback: AcpPermissionFeedback) {
+    // Keep only recent context if an Agent makes many denied calls in one turn.
+    if (this.policyFeedback.length === POLICY_FEEDBACK_MAX) this.policyFeedback.shift()
+    this.policyFeedback.push({ sessionId, feedback })
+  }
+
+  private async handlePermissionRequest(params: acp.RequestPermissionRequest): Promise<acp.RequestPermissionResponse> {
+    const cancelled = (): acp.RequestPermissionResponse => ({ outcome: { outcome: 'cancelled' } })
+    if (!this.promptActive || this.sessionId === undefined || params.sessionId !== this.sessionId) return cancelled()
+    const handler = this.options.onPermissionRequest
+    if (handler === undefined) return cancelled()
+    const signal = this.permissionSignal()
+    if (isAborted(signal)) return cancelled()
+    const snapshots = this.promptToolSnapshots
+    return resolvePromptPermission(params, {
+      snapshots,
+      signal,
+      handler,
+      review: this.activeReview,
+      reviewedOperations: this.reviewedOperations,
+      onPermissionCheck: this.options.onPermissionCheck,
+      lease: () => this.mcpLease,
+      worktreeRefusal: (name, call) => this.worktreeRefusal(name, call),
+      agent: () => this.connection?.agentInfo,
+      verifiedCwd: () =>
+        this.verifiedReviewConnection && this.connection === this.verifiedReviewConnection
+          ? this.options.cwd
+          : undefined,
+      isCurrent: (input) =>
+        this.promptActive && this.promptToolSnapshots === snapshots && this.activeReview?.reviewInput?.() === input,
+      rememberFeedback: (feedback) => this.rememberFeedback(params.sessionId, feedback),
+    })
+  }
+}

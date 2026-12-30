@@ -1,0 +1,250 @@
+.anchor {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--dsw-alias-label-tertiary);
+}
+.reviewBadge,
+.trigger,
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 20px;
+  cursor: pointer;
+}
+.reviewBadge,
+.trigger {
+  color: inherit;
+  width: 28px;
+  padding: 0;
+}
+.trigger {
+  anchor-name: var(--acp-plan-anchor);
+  border-radius: var(--dsw-radius-sm);
+  min-width: 28px;
+  width: auto;
+}
+.meter {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  padding-inline: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  color: var(--dsw-alias-label-secondary);
+}
+.period {
+  color: var(--dsw-alias-label-tertiary);
+}
+.loadingMeter {
+  display: inline-flex;
+  justify-content: center;
+  width: 38px;
+  margin-inline: 6px;
+}
+.meter progress {
+  width: 38px;
+  height: 4px;
+  accent-color: var(--dsw-alias-state-business-primary);
+}
+.trigger[data-stale] .meter {
+  color: var(--dsw-alias-state-warn-label);
+}
+@container (max-width: 560px) {
+  .meter {
+    gap: 4px;
+    padding-inline: 3px;
+  }
+  .meter progress,
+  .loadingMeter {
+    width: 26px;
+  }
+}
+@container (max-width: 420px) {
+  .period {
+    display: none;
+  }
+}
+@container (max-width: 380px) {
+  .meter progress,
+  .loadingMeter {
+    width: 20px;
+  }
+}
+/* Make room for the Agent's current option without losing the quota bar. */
+@container (min-width: 305px) and (max-width: 374px) {
+  .meter[data-with-progress] {
+    flex-direction: column;
+    gap: 2px;
+    line-height: 16px;
+    padding-inline: 2px;
+  }
+  .meter progress {
+    order: 1;
+    width: 30px;
+  }
+}
+@container (max-width: 320px) {
+  .meter progress,
+  .loadingMeter {
+    width: 16px;
+  }
+}
+@media not (forced-colors: active) {
+  .meter progress {
+    appearance: none;
+    border: 0;
+    border-radius: var(--dsw-radius-sm);
+    overflow: hidden;
+    background: var(--dsw-alias-interactive-bg-active);
+  }
+  .meter progress::-webkit-progress-bar {
+    background: transparent;
+  }
+  .meter progress::-webkit-progress-value {
+    border-radius: 999px;
+    corner-shape: round;
+    background: var(--dsw-alias-state-business-primary);
+  }
+  .meter progress::-moz-progress-bar {
+    border-radius: 999px;
+    corner-shape: round;
+    background: var(--dsw-alias-state-business-primary);
+  }
+}
+.panel [data-dsh-acp-account-details] {
+  gap: 8px 12px;
+}
+/* A refresh transfers focus from its button to the live account details. */
+[data-dsh-acp-account-details]:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 4px;
+  border-radius: var(--dsw-radius-sm);
+}
+.notice[data-updating] {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.trigger[aria-expanded='true'],
+.trigger:active {
+  background: var(--dsw-alias-interactive-bg-active);
+  color: var(--dsw-alias-label-primary);
+}
+.trigger:focus-visible,
+.reviewBadge:focus-visible,
+.close:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+}
+@media (hover: hover) {
+  .reviewBadge:hover,
+  .trigger:hover:not([aria-expanded='true']),
+  .close:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+.panel {
+  --plan-width: min(326px, calc(100vw - 16px));
+  position: fixed;
+  position-anchor: var(--acp-plan-anchor);
+  top: calc(anchor(bottom) + 6px);
+  bottom: 8px;
+  left: clamp(8px, anchor(left), calc(100vw - var(--plan-width) - 8px));
+  align-self: start;
+  width: var(--plan-width);
+  height: fit-content;
+  max-height: min(360px, calc(100dvh - 16px));
+  position-try-fallbacks: --acp-plan-above, --acp-plan-short-below, --acp-plan-short-above;
+  z-index: 20;
+  box-sizing: border-box;
+  padding: 10px 14px 12px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  box-shadow: var(--dsw-elevation-panel);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+@position-try --acp-plan-above {
+  top: max(8px, var(--dsh-frame-overlay-top, 8px));
+  bottom: calc(anchor(top) + 6px);
+  align-self: end;
+}
+/* Keep the header and close button reachable when neither side fits the whole list. */
+@position-try --acp-plan-short-below {
+  min-height: 110px;
+  max-height: stretch;
+}
+@position-try --acp-plan-short-above {
+  top: max(8px, var(--dsh-frame-overlay-top, 8px));
+  bottom: calc(anchor(top) + 6px);
+  align-self: end;
+  max-height: stretch;
+}
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.header strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.close {
+  flex: 0 0 28px;
+}
+/* In settings the trigger shares the Agent's action row. The details wrap below its siblings. */
+.disclosure {
+  display: contents;
+}
+.disclosure > [data-dsh-acp-account-details] {
+  order: 1;
+  flex: 1 0 100%;
+  max-width: none;
+  gap: 6px 12px;
+}
+.notice {
+  flex: 1 0 100%;
+}
+.prompt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  min-width: 0;
+}
+.external {
+  margin-inline-start: 2px;
+  vertical-align: text-bottom;
+}
+.footer {
+  display: flex;
+  flex: 1 0 100%;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+.footer > button {
+  margin-inline-start: auto;
+}

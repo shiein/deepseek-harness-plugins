@@ -1,0 +1,184 @@
+.dock,
+.editor {
+  box-sizing: border-box;
+  width: calc(100% - var(--dsh-composer-side-clearance) - var(--dsh-composer-side-clearance));
+  max-width: var(--dsh-composer-card-max-width);
+  min-width: 0;
+  margin: 0 auto 8px;
+  color: var(--dsw-alias-label-primary);
+  overflow-wrap: anywhere;
+}
+
+.dock,
+.header,
+.history,
+.actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.dock {
+  font-size: 13px;
+  justify-content: center;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.editor {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  max-height: min(78dvh, 590px);
+  container-type: inline-size;
+  overflow-y: auto;
+  padding: 14px;
+  border: 0;
+  --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-specific-input-major);
+  box-shadow: var(--dsw-elevation-soft);
+}
+
+.header {
+  justify-content: space-between;
+}
+
+.header strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.document,
+.instruction {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  color: inherit;
+  background: var(--dsw-alias-bg-layer-1);
+  border: 0.5px solid var(--dsw-alias-border-l4);
+  border-radius: var(--dsw-radius-md);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.task {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+
+.task textarea {
+  color: var(--dsw-alias-label-primary);
+}
+
+.history {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  line-height: 20px;
+  font-size: 13px;
+}
+
+.history input {
+  flex: none;
+  margin: 3px 0 0;
+}
+
+.history label {
+  cursor: pointer;
+  font-weight: 500;
+}
+.historyWarning {
+  display: grid;
+  gap: 4px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.confirm {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.actions {
+  justify-content: flex-end;
+}
+
+.actions > .discard {
+  margin-inline-end: auto;
+}
+
+.actions button {
+  max-width: 100%;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+}
+
+@container (width < 390px) {
+  .actions[data-paired] {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .actions[data-paired] > .discard {
+    grid-column: 1 / -1;
+    margin-inline: auto;
+  }
+}
+
+.copyStatus,
+.error {
+  margin: 0;
+  font-size: 13px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.task textarea:focus-visible,
+.error:focus-visible,
+.history input:focus-visible {
+  outline: 2px solid var(--dsw-focus-ring-color, var(--dsw-alias-state-business-primary));
+  outline-offset: 2px;
+}
+
+.retainedDocument {
+  flex-basis: 100%;
+  min-width: 0;
+}
+
+.retainedDocument summary {
+  cursor: pointer;
+}
+
+.retainedDocument textarea {
+  margin-top: 8px;
+}
+
+/* Match the native editor's touch size so focusing the draft does not zoom the page. */
+@media (pointer: coarse) {
+  .document,
+  .instruction {
+    font-size: 16px;
+  }
+}
