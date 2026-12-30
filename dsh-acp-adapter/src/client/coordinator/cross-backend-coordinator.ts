@@ -120,7 +120,7 @@ export class CrossBackendCoordinator {
   private readonly queued: CrossBackendPending[] = []
   private readonly pickerChoices = new Map<
     string,
-    { selection: CrossBackendModelSelection; open: OpenDestination | undefined }
+    { selection: CrossBackendModelSelection; open: OpenDestination | undefined; release: () => void }
   >()
   private readonly pickerWatches = new Map<
     string,
@@ -214,11 +214,14 @@ export class CrossBackendCoordinator {
       this.pickerChoices.delete(sessionId)
       let previous = directory.getSnapshot().pending
       let release: (() => void) | undefined
+      const releasePicker = () => {
+        release?.()
+        release = undefined
+      }
       const unsubscribe = directory.subscribe(() => {
         const state = directory.getSnapshot()
-        if (!sameSelection(previous, state.pending)) {
-          release?.()
-          release = undefined
+        if (state.pending && !sameSelection(previous, state.pending)) {
+          releasePicker()
           const last = this.observed.get(sessionId as SessionId)?.lastProjection?.lastUsed
           if (
             last &&
@@ -230,9 +233,15 @@ export class CrossBackendCoordinator {
             release = this.holdInput?.(sessionId as SessionId)
         }
         if (state.pending && !sameSelection(previous, state.pending))
-          this.pickerChoices.set(sessionId, { selection: state.pending, open: this.navigation?.from(sessionId) })
-        else if (!state.pending && (state.status === 'error' || state.status === 'idle'))
+          this.pickerChoices.set(sessionId, {
+            selection: state.pending,
+            open: this.navigation?.from(sessionId),
+            release: releasePicker,
+          })
+        else if (!state.pending && (state.status === 'error' || state.status === 'idle')) {
+          releasePicker()
           this.pickerChoices.delete(sessionId)
+        }
         previous = state.pending
       })
       shared = {
@@ -525,70 +534,85 @@ export class CrossBackendCoordinator {
     // Subagent model selection belongs to the native member RPC and its own grants.
     // Restoring its projection here would rewrite it as an ordinary root-session choice.
     if (row?.origin === 'subagent') return
-    const picked = this.pickerChoices.get(sessionId)
-    if (picked && sameSelection(picked.selection, projection.next)) this.pickerChoices.delete(sessionId)
-    if (sameSelection(observed.lastProjection?.next, projection.next)) return
-    const sessionPreset = observed.binding.session.projections.faceOf('agentPreset').getSnapshot()
-    const preset = typeof sessionPreset === 'string' ? sessionPreset : row?.projectionValues?.agentPreset
-    const canSwitchSessionModel =
-      row !== undefined &&
-      includesRoute(this.routes.getSnapshot().switchableProviders ?? [], projection.lastUsed?.provider)
-    // `lastUsed` is the last committed turn model.  A stock picker change can
-    // leave an uncommitted `next` selection in the projection (for example a
-    // same-profile reasoning change); if the user immediately chooses another
-    // backend, cancellation must restore that visible pre-transition choice,
-    // not the older committed model.
-    const modelSwitch =
-      projection.next !== null &&
-      requiresAcpModelSwitchExit(projection.lastUsed, projection.next, this.ownsRoute, preset, canSwitchSessionModel)
-    const firstObservation = observed.lastProjection === undefined
-    const lastChoice = observed.lastProjection?.next
-    const previousChoice =
-      projection.lastUsed == null || lastChoice?.provider === projection.lastUsed.provider ? lastChoice : undefined
-    const sourceSelection =
-      modelSwitch &&
-      previousChoice != null &&
-      requiresAcpModelSwitchExit(projection.lastUsed, previousChoice, this.ownsRoute, preset, canSwitchSessionModel)
-        ? projection.lastUsed
-        : (previousChoice ?? projection.lastUsed)
-    observed.lastProjection = projection
-    if (sameSelection(observed.suppressed, projection.next) && observed.suppressed !== undefined) {
-      observed.suppressed = undefined
-      return
-    }
-    if (
-      observed.staging ||
-      this.pending?.ticket.sourceSessionId === sessionId ||
-      this.queued.some((item) => item.ticket.sourceSessionId === sessionId)
-    )
-      return
-    const next = projection.next
-    if (next === null || sameSelection(projection.lastUsed, next)) return
-    const sourceProvider = projection.lastUsed?.provider
-    const historical =
-      !this.ownsRoute(sourceProvider) && includesRoute(this.routes.getSnapshot().historicalProviders, sourceProvider)
-    const transition = shouldConfirmBackendTransition(
-      { lastUsed: projection.lastUsed, next, blank: row?.blank === true, preset, canSwitchSessionModel },
-      this.ownsRoute,
-    )
-    if (!transition && !historical) return
-    // A retired model cannot be written back. Its pending choice can survive
-    // cancel, navigation or reload; only a new choice opens this dialog.
-    if (firstObservation && historical) return
+    // Keep the latest pick until the in-flight restore settles. Re-read
+    // the projection then, without treating another window as local intent.
+    if (observed.staging) return
+    const choice = this.pickerChoices.get(sessionId)
+    const picked = choice && sameSelection(choice.selection, projection.next) ? choice : undefined
+    if (picked) this.pickerChoices.delete(sessionId)
+    try {
+      if (
+        this.pending?.ticket.sourceSessionId === sessionId &&
+        this.pending.failure?.phase === 'restore-source' &&
+        !sameSelection(projection.next, this.pending.ticket.targetSelection)
+      ) {
+        this.withdraw(this.pending.ticket.key)
+        this.withdrawChangedRoutes()
+      }
+      if (sameSelection(observed.lastProjection?.next, projection.next)) return
+      const sessionPreset = observed.binding.session.projections.faceOf('agentPreset').getSnapshot()
+      const preset = typeof sessionPreset === 'string' ? sessionPreset : row?.projectionValues?.agentPreset
+      const canSwitchSessionModel =
+        row !== undefined &&
+        includesRoute(this.routes.getSnapshot().switchableProviders ?? [], projection.lastUsed?.provider)
+      // `lastUsed` is the last committed turn model.  A stock picker change can
+      // leave an uncommitted `next` selection in the projection (for example a
+      // same-profile reasoning change); if the user immediately chooses another
+      // backend, cancellation must restore that visible pre-transition choice,
+      // not the older committed model.
+      const modelSwitch =
+        projection.next !== null &&
+        requiresAcpModelSwitchExit(projection.lastUsed, projection.next, this.ownsRoute, preset, canSwitchSessionModel)
+      const firstObservation = observed.lastProjection === undefined
+      const lastChoice = observed.lastProjection?.next
+      const previousChoice =
+        projection.lastUsed == null || lastChoice?.provider === projection.lastUsed.provider ? lastChoice : undefined
+      const sourceSelection =
+        modelSwitch &&
+        previousChoice != null &&
+        requiresAcpModelSwitchExit(projection.lastUsed, previousChoice, this.ownsRoute, preset, canSwitchSessionModel)
+          ? projection.lastUsed
+          : (previousChoice ?? projection.lastUsed)
+      observed.lastProjection = projection
+      if (sameSelection(observed.suppressed, projection.next) && observed.suppressed !== undefined) {
+        observed.suppressed = undefined
+        return
+      }
+      if (
+        this.pending?.ticket.sourceSessionId === sessionId ||
+        this.queued.some((item) => item.ticket.sourceSessionId === sessionId)
+      )
+        return
+      const next = projection.next
+      if (next === null || sameSelection(projection.lastUsed, next)) return
+      const sourceProvider = projection.lastUsed?.provider
+      const historical =
+        !this.ownsRoute(sourceProvider) && includesRoute(this.routes.getSnapshot().historicalProviders, sourceProvider)
+      const transition = shouldConfirmBackendTransition(
+        { lastUsed: projection.lastUsed, next, blank: row?.blank === true, preset, canSwitchSessionModel },
+        this.ownsRoute,
+      )
+      if (!transition && !historical) return
+      // A retired model cannot be written back. Its pending choice can survive
+      // cancel, navigation or reload; only a new choice opens this dialog.
+      if (firstObservation && historical) return
 
-    if (this.handoffs && row?.blank === false && next.provider !== sourceSelection?.provider) {
-      // A destination receiving its first handoff can already be nonblank before
-      // lastUsed hydrates. Only a local choice may open the unrouted-history fallback.
-      if (!sameSelection(picked?.selection, next)) return
-    }
+      if (this.handoffs && row?.blank === false && next.provider !== sourceSelection?.provider) {
+        // A destination receiving its first handoff can already be nonblank before
+        // lastUsed hydrates. Only a local choice may open the unrouted-history fallback.
+        if (!sameSelection(picked?.selection, next)) return
+      }
 
-    this.offerChoice(sessionId, observed, projection, {
-      next,
-      preset,
-      open: sameSelection(picked?.selection, next) ? picked?.open : undefined,
-      sourceSelection: sourceSelection ?? undefined,
-      transition,
-    })
+      this.offerChoice(sessionId, observed, projection, {
+        next,
+        preset,
+        open: sameSelection(picked?.selection, next) ? picked?.open : undefined,
+        sourceSelection: sourceSelection ?? undefined,
+        transition,
+      })
+    } finally {
+      picked?.release()
+    }
   }
 
   private offerChoice(
@@ -734,6 +758,15 @@ export class CrossBackendCoordinator {
     if (!current()) {
       this.forget(ticket.key)
       return
+    }
+    const latest = observed.binding.session.projections.faceOf('modelSelection').getSnapshot() as
+      ModelProjection | undefined
+    if (latest && !sameSelection(latest.next, projection.next)) {
+      this.observe(ticket.sourceSessionId as SessionId, observed)
+      if (!sameSelection(latest.next, source)) {
+        this.forget(ticket.key)
+        return
+      }
     }
     const pending: CrossBackendPending = {
       reason:

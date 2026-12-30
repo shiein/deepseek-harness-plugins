@@ -1117,3 +1117,45 @@ describe('cross-backend coordinator', () => {
     stop()
   })
 })
+
+it('holds input after picker success until projection and replaces a stale restore with the latest local choice', async () => {
+  const source = { provider: 'acp-devin', model: 'a' }
+  const b = { provider: 'acp-codex', model: 'b' }
+  const c = { provider: 'acp-grok', model: 'c' }
+  const f = fixture({ projection: { lastUsed: source, next: source } })
+  f.routes.set({ providers: [source.provider, b.provider, c.provider], historicalProviders: [] })
+  const restoring = Promise.withResolvers<{ ok: boolean; error: { message: string } }>()
+  f.select.mockReturnValueOnce(restoring.promise)
+  let holds = 0
+  const coordinator = new CrossBackendCoordinator(
+    f.ctx,
+    f.routes,
+    { begin: vi.fn() } as never,
+    { from: () => vi.fn() } as never,
+    () => {
+      holds++
+      return () => {
+        holds--
+      }
+    },
+  )
+  const stop = coordinator.start()
+  const directory = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const unwatch = coordinator.watchPicker('session-1', directory as never)
+  directory.set({ status: 'selecting', pending: b })
+  directory.set({ status: 'ready', pending: null })
+  expect(holds).toBe(1)
+  f.projection.set({ lastUsed: source, next: b })
+  expect(holds).toBe(1)
+  directory.set({ status: 'selecting', pending: c })
+  f.projection.set({ lastUsed: source, next: c })
+  directory.set({ status: 'ready', pending: null })
+  restoring.resolve({ ok: false, error: { message: 'stale' } })
+  await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.ticket.targetSelection).toEqual(c))
+  expect(coordinator.getSnapshot().pending?.inline).toBe(true)
+  await coordinator.cancel()
+  expect(coordinator.getSnapshot().pending).toBeNull()
+  expect(holds).toBe(0)
+  unwatch()
+  stop()
+})
