@@ -27,6 +27,7 @@ import type { AcpHandoffView } from '../../contract/handoff.ts'
 import {
   copyableHandoff,
   savedHandoffRevision,
+  draftOwner,
   type HandoffFields,
   type SessionHandoffClient,
 } from '../coordinator/session-handoff.ts'
@@ -148,7 +149,9 @@ export function HandoffDock({
   const readable = useSessionActionAccess(access, endpoints, 'session/events')
   const allowed = canRead && endpoints.every((id) => readable.allows(id))
   const draftTarget =
-    record?.sourceSessionId === sessionId && record.phase === 'draft' ? record.destinationSessionId : null
+    record?.sourceSessionId === sessionId && record.phase === 'draft' && !record.inline
+      ? record.destinationSessionId
+      : null
   const follow = useSessionActionAccess(access, draftTarget ? [draftTarget] : [], 'session/follow')
   const connection = useSyncExternalStore(client.subscribe, client.connectionVersion)
   const related = record?.sourceSessionId === sessionId ? record.destinationSessionId : record?.sourceSessionId
@@ -311,8 +314,7 @@ type EditorProps = HandoffProps & {
 
 export function HandoffComposer(props: EditorProps): ReactNode {
   const record = useRecord(props.client, props.sessionId)
-  if (!record || (record.destinationSessionId ?? (record.excerpt ? record.sourceSessionId : null)) !== props.sessionId)
-    return null
+  if (!record || draftOwner(record) !== props.sessionId) return null
   return h(Draft, { ...props, record, key: record.id })
 }
 
@@ -435,7 +437,7 @@ function Draft({
     }
   }
   const finish = async (kind: 'send' | 'return' | 'cancel', afterCancel?: () => void) => {
-    if (closed || submitting.current || conflict) return
+    if (closed || unconfirmed || submitting.current || conflict) return
     submitting.current = true
     setSending(kind !== 'cancel')
     setBusy(true)
@@ -506,6 +508,13 @@ function Draft({
       await client.refresh(sessionId)
       const saved = client.get(sessionId)
       if (!alive.current || !saved || saved.id !== record.id || saved.phase !== 'draft') return
+      setUnconfirmed(false)
+      // Status recovery must not discard a send that beat the autosave.
+      // A different revision remains a visible conflict until explicit reload.
+      if (unconfirmed && pending.current && savedHandoffRevision(saved, record.id, pending.current) === undefined) {
+        setError(saved.revision === revision.current ? undefined : 'handoffDraftChanged')
+        return
+      }
       pending.current = null
       revision.current = saved.revision
       setFields({ document: saved.document, instruction: saved.instruction, allowHistory: false })
@@ -560,7 +569,7 @@ function Draft({
               type: 'button',
               size: 'sm',
               variant: 'outline',
-              disabled: busy || !!issue,
+              disabled: busy || !showSend,
               onClick: () => void finish('cancel', options),
             },
             t('switchOptions'),
@@ -568,6 +577,7 @@ function Draft({
       ),
       h('textarea', {
         className: css.switchInput,
+        maxLength: 32768,
         autoFocus: true,
         rows: 2,
         placeholder,
@@ -590,7 +600,7 @@ function Draft({
       issue &&
         h(
           'div',
-          { role: 'alert', className: css.error, ref: conflictNotice },
+          { role: 'alert', className: css.error, ref: conflictNotice, tabIndex: -1 },
           t(issue),
           !closed && h(Button, { type: 'button', disabled: busy, onClick: () => void reload() }, t('handoffReload')),
         ),

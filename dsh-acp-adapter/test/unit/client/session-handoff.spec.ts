@@ -451,3 +451,38 @@ it('opens a delayed destination only in the pane confirming an excerpt, includin
   expect(open).toHaveBeenCalledExactlyOnceWith('target')
   expect(client.draftDestinations()).toEqual([])
 })
+
+it('keeps an inline draft at its source after lost delivery until a confirmed queue receipt', async () => {
+  const inline = {
+    ...draft,
+    inline: true as const,
+    excerpt: { included: 1, omitted: 0, clipped: false },
+    allowHistory: false,
+  }
+  const request = vi
+    .fn<HandoffRequest>()
+    .mockResolvedValueOnce(success({ ...inline, destinationSessionId: null }))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValueOnce(success({ ...inline, revision: 2 }))
+    .mockResolvedValueOnce(success({ ...inline, phase: 'queued', revision: 3 }))
+  const open = vi.fn()
+  const client = new SessionHandoffClient(request, open)
+  await client.refresh('source')
+  const send = {
+    kind: 'send' as const,
+    id: inline.id,
+    revision: 1,
+    document: inline.document,
+    instruction: 'unsaved',
+    allowHistory: false,
+  }
+  await expect(client.change('source', send)).rejects.toThrow('offline')
+  await expect(client.refresh('source')).rejects.toThrow('offline')
+  await client.refresh('source')
+  expect(open).not.toHaveBeenCalled()
+  expect(client.draftDestinations()).toEqual(['source'])
+  expect(request.mock.calls.filter(([, c]) => c.kind === 'send')).toHaveLength(1)
+  await client.change('source', { ...send, revision: 2 })
+  expect(open).toHaveBeenCalledExactlyOnceWith('source', 'target')
+})

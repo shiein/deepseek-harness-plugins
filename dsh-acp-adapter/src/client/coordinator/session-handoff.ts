@@ -39,6 +39,12 @@ export function savedHandoffRevision(
   return saved.revision
 }
 
+export function draftOwner(view: AcpHandoffView) {
+  return view.inline
+    ? view.sourceSessionId
+    : (view.destinationSessionId ?? (view.excerpt ? view.sourceSessionId : null))
+}
+
 type EditorRevision = { current: number }
 type PendingEdits = { readonly current: HandoffFields | null }
 
@@ -108,11 +114,7 @@ export class SessionHandoffClient {
 
   draftDestinations(): readonly string[] {
     return [...this.views]
-      .filter(
-        ([id, view]) =>
-          (view.destinationSessionId ?? (view.excerpt ? view.sourceSessionId : null)) === id &&
-          (view.phase === 'draft' || this.needsCopy(view)),
-      )
+      .filter(([id, view]) => draftOwner(view) === id && (view.phase === 'draft' || this.needsCopy(view)))
       .map(([id]) => id)
       .sort()
   }
@@ -153,7 +155,7 @@ export class SessionHandoffClient {
       if (
         (command.kind === 'send' || command.kind === 'return') &&
         this.get(session)?.excerpt &&
-        !this.get(session)?.destinationSessionId
+        (!this.get(session)?.destinationSessionId || this.get(session)?.inline)
       )
         this.openOnDraft.set(command.id, { signal: this.beginNavigation(), open: this.navigationFrom?.(session) })
       this.invalidateReads(session, command.id)
@@ -248,7 +250,8 @@ export class SessionHandoffClient {
     }
     for (const listener of this.listeners) listener()
     if (
-      (view.phase === 'draft' || (view.excerpt && (view.phase === 'queued' || view.phase === 'completed'))) &&
+      ((view.phase === 'draft' && !view.inline) ||
+        (view.excerpt && (view.phase === 'queued' || view.phase === 'completed'))) &&
       view.destinationSessionId !== null
     ) {
       const navigation = this.openOnDraft.get(view.id)
