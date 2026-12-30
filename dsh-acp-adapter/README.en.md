@@ -47,8 +47,8 @@ To test `@zaimokuza/dsh-acp-adapter@0.4.0-rc.2.1` locally on DSH `0.4.0-rc.2`, o
 
 ## Connect an Agent
 
-1. [Install the Agent CLI and sign in](docs/agent-compatibility.en.md#launch-and-sign-in) on the computer running DSH.
-2. Open **Plugins → ACP adapter → Settings → Add Agent**. In DSH 0.3, add the Agent directly in plugin details. Search by name or command, select the Agent, save and wait for the connection check.
+1. The local plugin manages the Codex and Claude bridges. Install other CLIs on the DSH host and [configure authentication](docs/agent-compatibility.en.md#launch-and-sign-in) as needed.
+2. Open **Plugins → ACP adapter → Settings → Add Agent**. The menu detects available commands automatically. Use **Scan DSH host** to show only detected entries you can add. Review the arguments and save to check the connection.
 3. Open the model menu at the bottom right of a new conversation. Choose an Agent by its icon and name. If the connected Agent lists no models, use **Agent current configuration**.
 
 ![Six Agents, connection status and the Add Agent button in plugin details](docs/images/agents-en.png)

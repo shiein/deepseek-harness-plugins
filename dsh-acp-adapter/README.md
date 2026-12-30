@@ -47,8 +47,8 @@
 
 ## 连接 Agent
 
-1. 在运行 DSH 的电脑上[安装并登录 Agent CLI](docs/agent-compatibility.md#启动与登录)。
-2. 打开 **插件 → ACP 适配器 → 设置 → 添加 Agent**。DSH 0.3 可直接在插件详情中添加。搜索名称或启动命令，选中后保存，等待连接检查完成。
+1. 本地 Codex 和 Claude 的 ACP 桥接程序由插件管理。其余 Agent 在运行 DSH 的电脑上安装对应 CLI。按需[配置认证](docs/agent-compatibility.md#启动与登录)。
+2. 打开 **插件 → ACP 适配器 → 设置 → 添加 Agent**。菜单自动检测可用命令。也可点击 **扫描 DSH 主机** 只看可添加的命令。选中后检查参数并保存，等待连接检查完成。
 3. 在新会话右下角打开模型菜单，按图标和名称选择 Agent。若连接成功但没有列出模型，选择 **Agent 当前配置**。
 
 ![ACP 适配器中的六个 Agent、连接状态和添加入口](docs/images/agents-zh.png)
