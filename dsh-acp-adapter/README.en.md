@@ -24,6 +24,10 @@ Install the [official Grok CLI](https://x.ai/cli), run `grok login` in a termina
 
 > [Back up your profile before starting DSH 0.4](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.md). Older versions cannot read migrated workspaces or new environment events.
 
+**This local build** requires DSH `0.4.0-rc.2`. Use Node.js `24.22.3` and pnpm `10.34.9` in the plugin directory. Run `pnpm install --frozen-lockfile` followed by `pnpm build`. In **Plugins → Add plugin**, select the local `dsh-acp-adapter` directory and enable it. Verify that **Add Agent** appears in the plugin’s **Settings** tab. Installing the npm package with the same name replaces the local build with upstream code.
+
+### Upstream releases
+
 **First install** Check your DSH version in About. Open **Plugins → Add plugin**, paste the matching package spec, select **Install** and enable the adapter.
 
 | DSH           | Paste into “Package name or address”         |

@@ -24,6 +24,10 @@
 
 > 首次启动 0.4 前请[备份配置和会话](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.4.0-rc.1/docs/upgrade-guide/v0.4.0-alpha.1/workspace-environment/guide.zh.md)，旧版无法读取升级后的工作区和新的会话环境事件。
 
+**本仓库修改版** 仅支持 DSH `0.4.0-rc.2`。在插件目录使用 Node.js `24.22.3`、pnpm `10.34.9`，依次运行 `pnpm install --frozen-lockfile` 和 `pnpm build`。在 **插件 → 添加插件** 中选择本地目录 `dsh-acp-adapter`，启用后进入插件详情的 **设置**，确认可见 **添加 Agent**。安装同名 npm 包会换回上游代码。
+
+### 上游发行版
+
 **首次安装**　在 DSH「关于」里确认版本，打开 **插件 → 添加插件**，粘贴匹配的完整包名，点击 **安装** 并启用。
 
 | DSH           | 复制到「包名或地址」                         |
