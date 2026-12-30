@@ -1,7 +1,6 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import {
@@ -84,22 +83,13 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
   })
 
   it.each(['opencode.db', 'opencode-preview.db'])(
-    'checks saved Console config sources in %s without reading credential values',
+    'refuses to infer account provenance from %s even when empty',
     async (name) => {
       const data = join(home, 'data', 'opencode')
       await mkdir(data, { recursive: true })
-      const db = new DatabaseSync(join(data, name))
-      try {
-        db.exec(
-          'CREATE TABLE account_state(active_org_id); CREATE TABLE control_account(active); CREATE TABLE kv(key,value)',
-        )
-        db.exec("CREATE TABLE credential(integration_id); INSERT INTO credential VALUES ('other')")
-        await verify()
-        db.exec("INSERT INTO credential VALUES ('opencode')")
-        await expect(verify()).rejects.toMatchObject(unavailable)
-      } finally {
-        db.close()
-      }
+      await verify()
+      await writeFile(join(data, name), '')
+      await expect(verify()).rejects.toMatchObject(unavailable)
     },
   )
 })
