@@ -47,6 +47,7 @@ declare module '@deepseek-ai/cordis' {
 function view(record: HandoffRecord): AcpHandoffView {
   const { provider, model, reasoningEffort } = record.target
   return {
+    ...(record.inline && { inline: true as const }),
     ...(record.excerpt && {
       excerpt: { included: record.excerpt.included, omitted: record.excerpt.omitted, clipped: record.excerpt.clipped },
     }),
@@ -248,6 +249,7 @@ export class AcpHandoffs extends Service {
         if (
           (command.kind === 'begin' || command.kind === 'excerpt') &&
           ((command.kind === 'excerpt') !== !!current.excerpt ||
+            (command.kind === 'excerpt' && !!command.inline !== !!current.inline) ||
             current.sourceSessionId !== sessionId ||
             current.target.provider !== command.target.provider ||
             current.target.model !== command.target.model ||
@@ -264,6 +266,14 @@ export class AcpHandoffs extends Service {
           if (
             command.kind === 'return' &&
             (command.allowHistory || current.sourceSessionId !== sessionId || !current.returnOf || !current.excerpt)
+          )
+            throw invalid()
+          if (
+            current.inline &&
+            (command.allowHistory ||
+              command.document !== current.document ||
+              (command.kind !== 'save' &&
+                (!command.instruction.trim() || (command.kind === 'return') !== !!current.returnOf)))
           )
             throw invalid()
           if (current.phase !== 'draft') return current
@@ -378,6 +388,8 @@ export class AcpHandoffs extends Service {
       inputBudget = handoffInputBudget(window)
     })
     const local = command.kind === 'excerpt'
+    const inline = local && command.inline === true
+    if (inline && (!sourceIdentity || !targetIdentity)) throw changedSession()
     const result = await agent.runMaintenance(async (signal) => {
       using observed = await observeHandoffSession(this.ctx, agent.id, signal)
       const events = await readObservedEvents(observed)
@@ -448,10 +460,12 @@ export class AcpHandoffs extends Service {
           command.locale,
           inputBudget,
           afterDelivery,
+          parent?.inline ? parent.instruction : undefined,
         )
         if (!excerpt) throw new RemoteError('gateway/bad-request', 'No completed text fits this handoff.', {})
       }
       const record = this.store.writeHandoff({
+        ...(inline && { inline: true as const }),
         ...(returnOf && { returnOf }),
         ...(excerpt && {
           excerpt: {
@@ -819,6 +833,7 @@ export class AcpHandoffs extends Service {
             part: 'delivery',
             operationId: record.id,
             automatic: true,
+            ...(record.inline && { switchInput: record.instruction }),
             launchIdentity: record.targetIdentity,
             launchScope,
             ...(principal && { principal }),

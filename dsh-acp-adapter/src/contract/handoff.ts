@@ -6,6 +6,7 @@ declare module '@deepseek-ai/dsh-llm/types' {
     'acp-handoff': {
       kind: 'acp-handoff'
       operationId: string
+      switchInput?: string
       part: 'summary' | 'delivery'
       /** The adapter generated this protocol message. Chat can omit the internal prompt. */
       automatic?: true
@@ -52,6 +53,7 @@ export type AcpHandoffCommand =
     }
   | {
       readonly kind: 'excerpt'
+      readonly inline?: true
       readonly id: string
       readonly target: AcpHandoffTarget
       readonly locale: 'zh' | 'en'
@@ -68,6 +70,7 @@ export type AcpHandoffCommand =
     }
 
 export interface AcpHandoffView {
+  readonly inline?: true
   readonly canReturn?: true
   readonly excerpt?: { readonly included: number; readonly omitted: number; readonly clipped: boolean }
   readonly revision: number

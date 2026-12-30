@@ -22,7 +22,7 @@ it.each(['summary', 'delivery'] as const)('claims only the automatic %s input in
     role: 'start',
     exclusive: true,
   })
-  expect(automaticHandoffInputDefinition.buildViewNode()).toBeNull()
+  expect(automaticHandoffInputDefinition.buildViewNode({ start: { event: current } } as never)).toBeNull()
   expect(classify(input(source))).toBeNull()
   expect(classify(input({ kind: 'user' }))).toBeNull()
 })

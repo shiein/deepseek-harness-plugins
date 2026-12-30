@@ -18,5 +18,28 @@ export const automaticHandoffInputDefinition = {
   },
   start: () => null,
   update: () => null,
-  buildViewNode: () => null,
+  buildViewNode: (context) => {
+    const event = context.start?.event
+    if (event?.type !== 'user/message') return null
+    const { source, id } = event.data
+    if (source.kind !== 'acp-handoff' || source.part !== 'delivery' || !source.switchInput) return null
+    return {
+      key: context.key,
+      kind: 'user',
+      id: context.id,
+      target: 'chat',
+      anchorSeq: event.seq,
+      location: context.start?.location ?? { kind: 'unresolved' },
+      visibility: 'visible',
+      groupTree: 'exchange',
+      data: {
+        kind: 'user',
+        messageId: id,
+        seq: event.seq,
+        time: event.time,
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: source.switchInput }],
+      },
+    }
+  },
 } satisfies ConversationNodeDefinitionInput<null>

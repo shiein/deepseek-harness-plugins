@@ -8,6 +8,7 @@ export const handoffRecordSchema = z.object({
   // Links to a completed quick handoff. Never accept a destination ID from the caller.
   returnOf: z.string().uuid().optional(),
   requestedDestinationId: z.string().min(1),
+  inline: z.literal(true).optional(),
   automatic: z.literal(true).optional(),
   creationAttempted: z.literal(true).optional(),
   target: z.object({ provider: z.string().min(1), model: z.string().min(1), reasoningEffort: z.string().optional() }),

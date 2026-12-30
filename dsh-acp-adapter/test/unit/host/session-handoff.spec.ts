@@ -242,6 +242,44 @@ it('prepares a recoverable local draft, never asks for a summary and requires a 
   expect(f.sessions.get(id)!.agent.followup).not.toHaveBeenCalled()
 })
 
+it('requires a genuine typed turn on a private inline transfer and only returns the typed input and reply', async () => {
+  const f = quickFixture()
+  const request = { ...f.command, inline: true as const }
+  await expect(f.service.action('original', request, f.allow)).rejects.toThrow()
+  f.profiles.set('native', 'original-generation')
+  const draft = (await f.service.action('original', request, f.allow))!
+  expect(draft.inline).toBe(true)
+  expect(f.create).not.toHaveBeenCalled()
+  const send = {
+    kind: 'send' as const,
+    id: draft.id,
+    revision: draft.revision,
+    document: draft.document,
+    instruction: 'Task B',
+    allowHistory: false,
+  }
+  for (const patch of [{ instruction: ' ' }, { allowHistory: true }, { document: 'forged' }]) {
+    await expect(f.service.action('original', { ...send, ...patch }, f.allow)).rejects.toThrow()
+  }
+  const sent = await f.service.action('original', send, f.allow)
+  const id = sent!.destinationSessionId!
+  const b = f.sessions.get(id)!
+  expect(b.agent.inbox.nextTurn[0]?.source).toMatchObject({ switchInput: 'Task B' })
+  b.finish('Answer B')
+  for (const event of b.events) if (event.type.endsWith('/message')) Object.assign(event, { surfaceOp: 'append' })
+  b.agent.session.requestHeader = () => ({ config: f.target })
+  f.listModels.mockResolvedValue([{ id: 'default' }])
+  const back = (await f.service.action(
+    id,
+    { ...request, id: randomUUID(), target: { provider: 'native', model: 'default' } },
+    f.allow,
+  ))!
+  expect(back.canReturn).toBe(true)
+  expect(back.document).toContain('Task B')
+  expect(back.document).toContain('Answer B')
+  expect(back.document).not.toMatch(/Local notes|document|Current user request/)
+})
+
 async function returnFixture() {
   const f = quickFixture()
   f.profiles.set('native', 'original-generation')

@@ -15,6 +15,7 @@ export function handoffExcerpt(
   locale: 'zh' | 'en',
   budget?: number,
   afterDelivery?: number,
+  deliveredInput?: string,
 ) {
   const { nodes, visible, projectedMessages } = handoffSurface(events, throughSeq, projections, true)
   const items = nodes.flatMap((seq) => {
@@ -29,6 +30,9 @@ export function handoffExcerpt(
       .trim()
     return text ? [{ role: msg.role, text }] : []
   })
+  // The original typed text belongs to the new turn. Never quote its protocol envelope.
+  if (afterDelivery !== undefined && deliveredInput?.trim())
+    items.unshift({ role: 'user', text: deliveredInput.trim() })
   const firstUser = items.findIndex((m) => m.role === 'user')
   // The first answer in B may be the only new message. Its input is A's
   // delivery envelope and must never be copied back to A.
