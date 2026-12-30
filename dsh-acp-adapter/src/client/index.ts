@@ -49,6 +49,7 @@ import { RemovedAgentBlocks, RemovedAgentDock } from './ui/RemovedAgentDock.ts'
 import { UnsentModelSwitchInput } from './ui/UnsentModelSwitchInput.ts'
 import { SessionHandoffClient } from './coordinator/session-handoff.ts'
 import { SessionTransferNotice } from './ui/SessionTransferNotice.ts'
+import { AgentSwitchNotice, selectSwitchNotice } from './ui/AgentSwitchNotice.ts'
 import { SwitchRecovery, HandoffComposer, HandoffDock } from './ui/SessionHandoff.ts'
 import { AcpToolFiles, acpToolFilesDefinition } from './ui/AcpToolFiles.ts'
 import { automaticHandoffInputDefinition } from './ui/handoff-input-definition.ts'
@@ -488,6 +489,21 @@ async function registerUi(ctx: ClientContext): Promise<void> {
       return id === undefined ? undefined : profiles?.[id]?.name
     },
   }
+  ctx.slots.inject('conversation.chat.user.before', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.chat.user.before',
+        priority: 0,
+        locale: 'acpActivity',
+        select: selectSwitchNotice,
+        inject: () => ({
+          ...transitionModelLabels,
+          hooks: { agentSettings: settingsScope },
+        }),
+      },
+      AgentSwitchNotice,
+    ),
+  )
 
   const openHandoffSession = (id: string) => openIndependentChild(ctx, id as SessionId)
   const handoffs = new SessionHandoffClient(

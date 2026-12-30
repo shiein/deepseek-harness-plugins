@@ -37,7 +37,7 @@ export const automaticHandoffInputDefinition = {
         messageId: id,
         seq: event.seq,
         time: event.time,
-        source: { kind: 'user' },
+        source: source.switchNotice ? source : { kind: 'user' },
         content: [{ type: 'text', text: source.switchInput }],
       },
     }

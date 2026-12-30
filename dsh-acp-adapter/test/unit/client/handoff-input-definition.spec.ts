@@ -26,3 +26,45 @@ it.each(['summary', 'delivery'] as const)('claims only the automatic %s input in
   expect(classify(input(source))).toBeNull()
   expect(classify(input({ kind: 'user' }))).toBeNull()
 })
+
+it('projects inline switchInput as a visible user node and preserves switchNotice on source', () => {
+  const switchNotice = {
+    fromProvider: 'acp-codex',
+    fromModel: 'gpt-5',
+    toProvider: 'acp-antigravity',
+    toModel: 'claude-sonnet',
+    truncated: true as const,
+  }
+  const withNotice = input({
+    kind: 'acp-handoff',
+    part: 'delivery',
+    operationId: 'op-1',
+    automatic: true,
+    switchInput: 'Continue with Antigravity',
+    switchNotice,
+    launchIdentity: null,
+  })
+  const nodeWithNotice = automaticHandoffInputDefinition.buildViewNode({
+    key: 'k1',
+    id: 'id1',
+    start: { event: withNotice },
+  } as never)
+  expect(nodeWithNotice?.kind).toBe('user')
+  expect(nodeWithNotice?.data.content).toEqual([{ type: 'text', text: 'Continue with Antigravity' }])
+  expect(nodeWithNotice?.data.source).toMatchObject({ kind: 'acp-handoff', switchNotice })
+
+  const legacyWithoutNotice = input({
+    kind: 'acp-handoff',
+    part: 'delivery',
+    operationId: 'op-2',
+    automatic: true,
+    switchInput: 'Legacy inline prompt',
+    launchIdentity: null,
+  })
+  const nodeWithoutNotice = automaticHandoffInputDefinition.buildViewNode({
+    key: 'k2',
+    id: 'id2',
+    start: { event: legacyWithoutNotice },
+  } as never)
+  expect(nodeWithoutNotice?.data.source).toEqual({ kind: 'user' })
+})
