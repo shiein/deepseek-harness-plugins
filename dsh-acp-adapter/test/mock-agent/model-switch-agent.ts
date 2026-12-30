@@ -43,7 +43,7 @@ input.on('line', async (line) => {
         : {}),
       agentInfo: {
         name: fault === 'other-agent' ? 'replacement' : (process.env.MOCK_SWITCH_AGENT_NAME ?? 'switch-fixture'),
-        version: '1',
+        version: process.env.MOCK_SWITCH_AGENT_VERSION ?? '1',
       },
       agentCapabilities: {
         loadSession: fault !== 'no-cold-restore',

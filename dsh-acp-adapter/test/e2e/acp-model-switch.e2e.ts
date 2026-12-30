@@ -3,10 +3,12 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { pathToFileURL } from 'node:url'
 import type { SessionRequestId } from '@deepseek-ai/dsh-api-session-controller'
 import { expect, it, vi } from 'vitest'
 import type { AcpRemoteService } from '../../src/remote/service.ts'
 import { ACP_AGENT_MANAGED_MODEL_ID } from '../../src/contract/model-selection.ts'
+import { pinnedAdapterVersion } from '../../src/runtime/process/adapter-version.ts'
 import { required, requiredProjection } from './required.ts'
 import { launchAdapterWorld, root } from './scaffold.ts'
 import { launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
@@ -36,12 +38,25 @@ async function openFixture(host: Host, preset: string, managed: boolean, env: Re
       .split('\n')
       .map((line) => JSON.parse(line))
   fault('none')
+  let entry = join(root, 'test/mock-agent/model-switch-agent.ts')
+  const peer = env.MOCK_SWITCH_AGENT_NAME
+  if (peer === '@agentclientprotocol/claude-agent-acp') {
+    // Use an isolated mock entrypoint so the normal launch and handshake guards run
+    // before we exercise a disconnect *after* delivery.
+    const dist = join(directory, 'claude-agent-acp', 'dist')
+    mkdirSync(dist, { recursive: true })
+    const version = pinnedAdapterVersion(peer)
+    if (!version) throw new Error('Missing pinned Claude bridge version')
+    writeFileSync(join(dist, 'index.js'), `import(${JSON.stringify(pathToFileURL(entry).href)})\n`)
+    entry = join(dist, 'index.js')
+    env = { ...env, ANTHROPIC_API_KEY: 'fixture', MOCK_SWITCH_AGENT_VERSION: version }
+  }
   await host.ctx.settings.replace('dsh-acp-adapter', {
     agents: {
       'switch-fixture': {
         name: 'Switch fixture',
         command: process.execPath,
-        args: [join(root, 'test/mock-agent/model-switch-agent.ts')],
+        args: [entry],
         env: {
           HOME: host.workspaceCwd,
           MOCK_SWITCH_DIRECTORY: directory,
