@@ -145,7 +145,7 @@ it.each([
     if (runtime === 'codex') await expect(read()).rejects.toThrow('reached spawn')
     else expect(accountUsageProvider(id, profile, 'win32')).toBeUndefined()
     expect(accountUsageProvider(id, profile, 'win32', undefined, 'files')).toBeUndefined()
-    expect(session.argv).toEqual([f.node, f.script])
+    expect(session.argv).toEqual([f.node, f.script, ...(runtime === 'claude' ? ['--hide-claude-auth'] : [])])
     expect(f.seam.spawn.mock.calls[0]?.[0].argv).toEqual(session.argv)
     if (runtime === 'codex')
       expect(f.seam.spawn.mock.calls[1]?.[0].argv.slice(0, 4)).toEqual([...session.argv, 'cli', 'app-server'])

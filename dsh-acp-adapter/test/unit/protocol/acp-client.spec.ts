@@ -1955,3 +1955,13 @@ describe('probe', () => {
     expect((err as AcpClientError).kind).toBe('spawn-failure')
   })
 })
+
+it('closes an unguarded wrapper identifying itself as Claude before session creation', async () => {
+  const { conn, logPath } = connectMock('regression', {
+    env: { MOCK_AGENT_NAME: '@agentclientprotocol/claude-agent-acp', MOCK_AGENT_VERSION: '0.120.1' },
+  })
+  await expect(conn.initialize()).rejects.toThrow()
+  expect(conn.agentInfo).toBeUndefined()
+  expect(conn.isClosed).toBe(true)
+  expect(requestMethods(logPath)).toEqual(['initialize'])
+})
