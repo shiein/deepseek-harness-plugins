@@ -61,6 +61,8 @@ Legacy rules are inactive and may be removed in settings. Configure permissions 
 
 ## Antigravity project command grants
 
+When Antigravity escalates an action to a person, an external rule can still deny it. It cannot grant approval. Unattended sessions reject or cancel the request.
+
 Shell commands and MCP tools have separate grants. ACP may still prompt on a new or reconnected session after a CLI Global Allow or Project rule. The adapter has no option to remember a command for a project. Keep the Agent’s ask rules when a person must confirm.
 
 ## Human confirmation in CodeBuddy

@@ -87,6 +87,15 @@ export function isAntigravityInteractionCall(value: unknown): boolean {
 
 // The nonce and tool names may both contain underscores. Never split or
 // shorten the suffix before checking it against the live directory.
+// Native Auto has already handed the operation back to a person. Older agy versions
+// can use the same fallback reason for an explicit Ask and a default prompt.
+// Inspect both wire locations before an external rule or reviewer can answer.
+export function antigravityEscalated(meta: unknown): boolean {
+  const agy = plainToolRecord(plainToolRecord(meta)?.antigravity)
+  const review = plainToolRecord(agy?.autoReview)
+  return review?.decision === 'escalated' || review?.escalated === true
+}
+
 export function antigravityDirectTool(name: unknown, serverName: string): string | undefined {
   const prefix = `mcp_${serverName}_`
   return typeof name === 'string' && name.startsWith(prefix) ? name.slice(prefix.length) : undefined

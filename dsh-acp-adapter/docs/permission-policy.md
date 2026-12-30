@@ -61,6 +61,8 @@ DSH 默认使用 `ask`。`never` 会直接拒绝需要原生审批的请求。`d
 
 ## Antigravity 的项目命令授权
 
+Antigravity 把操作交给人工确认时，外部规则仍可拒绝，但不能代为允许。无人值守的会话会拒绝或取消该请求。
+
 命令和 MCP 工具分别授权。即使 CLI 保存了 Global Allow 或 Project 规则，ACP 在新会话或重连时仍可能询问。插件不提供按项目记住命令的选项。若需人工确认，请保留 Agent 的询问规则。
 
 ## CodeBuddy 的人工规则
