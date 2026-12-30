@@ -123,7 +123,8 @@ async function prepare(host: AdapterWorld, page: Page, scenario: string, browser
     await source.getByRole('button', { name: /^Select model/ }).click()
     await page.getByRole('menuitem', { name: /^Model/ }).click()
     await page.getByRole('menuitemradio', { name: 'Mock Model B', exact: true }).click()
-    const input = source.locator('[data-acp-switch] textarea')
+    const switchBar = source.locator('[data-acp-switch]')
+    const nativeInput = source.locator('[data-composer-input]')
     if (direct) {
       if (scenario === 'direct-retry') {
         const recovery = source.locator('[data-acp-switch-recovery]')
@@ -132,9 +133,10 @@ async function prepare(host: AdapterWorld, page: Page, scenario: string, browser
         expect(targetPrompts()).toHaveLength(0)
         await recovery.getByRole('button', { name: 'Retry', exact: true }).click()
       }
-      await input.or(dialog).first().waitFor()
+      await switchBar.or(dialog).first().waitFor()
       expect(await dialog.count()).toBe(0)
-      await expect.poll(() => input.evaluate((el) => el === document.activeElement)).toBe(true)
+      expect(await switchBar.locator('textarea').count()).toBe(0)
+      await expect.poll(() => nativeInput.evaluate((el) => el === document.activeElement)).toBe(true)
     } else {
       await source.getByRole('button', { name: 'Other switch options' }).click()
       await blank.waitFor()
@@ -266,24 +268,35 @@ it('retries a failed excerpt in place and switches models within the same ACP wi
       return route.continue()
     })
     await choose(true)
-    const input = page.locator('[data-acp-switch] textarea')
-    await input.fill('First instruction to B')
+    const switchBar = page.locator('[data-acp-switch]')
+    const composer = page.locator('[data-composer-input]').first()
+    expect(await switchBar.locator('textarea').count()).toBe(0)
+    await writeComposerDraft(page, composer, 'First instruction to B')
     const first = host.whenTurnSettled()
-    await input.press('Enter')
+    await composer.press('Enter')
     const b = await first
     await page.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
+    await page
+      .locator('[data-acp-switch-notice]')
+      .getByText('Switched Agent: Handoff source → Handoff target', { exact: true })
+      .waitFor()
     await page.getByRole('button', { name: /^Select model/ }).click()
     await page.getByRole('menuitem', { name: /^Model/ }).click()
     await page.getByRole('menuitemradio', { name: 'Mock Model A', exact: true }).click()
-    await input.waitFor({ timeout: 5000 })
+    await switchBar.waitFor({ timeout: 5000 })
+    expect(await switchBar.locator('textarea').count()).toBe(0)
     expect(await page.getByRole('dialog').count()).toBe(0)
     expect(targetPrompts()).toHaveLength(1)
-    await input.fill('Next instruction to A')
+    await writeComposerDraft(page, composer, 'Next instruction to A')
     const second = host.whenTurnSettled()
-    await input.press('Enter')
+    await composer.press('Enter')
     const a = await second
     expect(a).not.toBe(b)
     await page.getByText('E2E_DONE mock-model-a', { exact: true }).waitFor()
+    await page
+      .locator('[data-acp-switch-notice]')
+      .getByText('Switched model: Mock Model B → Mock Model A', { exact: true })
+      .waitFor()
     expect(targetPrompts()).toHaveLength(2)
     expect(targetPrompts()[1]).toContain('First instruction to B')
     expect(targetPrompts()[1]).toContain('Next instruction to A')
@@ -296,7 +309,7 @@ it('retries a failed excerpt in place and switches models within the same ACP wi
 it('switches from native DSH to ACP and back on the next normal message without any dialog', async () => {
   await withHandoff(
     'native-direct',
-    async ({ page, host, sourceId, choose, sourceAdapter, targetPrompts, hasHistoryTool, backToSource }) => {
+    async ({ page, host, source, sourceId, choose, sourceAdapter, targetPrompts, hasHistoryTool }) => {
       await page.evaluate(() => {
         new MutationObserver((records) => {
           for (const record of records)
@@ -309,15 +322,32 @@ it('switches from native DSH to ACP and back on the next normal message without 
         }).observe(document.body, { childList: true, subtree: true })
       })
       await choose(true)
-      const input = page.locator('[data-acp-switch] textarea')
+      const switchBar = page.locator('[data-acp-switch]')
+      const composer = page.locator('[data-composer-input]').first()
+      expect(await switchBar.locator('textarea').count()).toBe(0)
+      expect(await composer.innerText()).toBe('My unsent source draft')
+      await source.getByRole('button', { name: /^Select model, current Mock Model B/ }).waitFor()
       expect(sourceAdapter.summaries).toBe(0)
       expect(targetPrompts()).toHaveLength(0)
-      await input.fill('Continue with Codex')
+      // Picking the original model back cancels the inline switch and keeps the unsent draft.
+      await source.getByRole('button', { name: /^Select model, current Mock Model B/ }).click()
+      await page.getByRole('menuitem', { name: /^Model/ }).click()
+      await page.getByRole('menuitemradio', { name: 'source-model', exact: true }).click()
+      await switchBar.waitFor({ state: 'hidden' })
+      await source.getByRole('button', { name: /^Select model, current source-model/ }).waitFor()
+      expect(await composer.innerText()).toBe('My unsent source draft')
+
+      await choose(true)
+      await writeComposerDraft(page, composer, 'Continue with Codex')
       const settled = host.whenTurnSettled()
-      await input.press('Enter')
+      await page.getByRole('button', { name: 'Send message', exact: true }).click()
       const target = await settled
       expect(target).not.toBe(sourceId)
       await page.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
+      await page
+        .locator('[data-acp-switch-notice]')
+        .getByText('Switched Agent: Handoff source → Handoff target', { exact: true })
+        .waitFor()
       expect(targetPrompts()).toHaveLength(1)
       expect(targetPrompts()[0]).toContain('SOURCE_ONLY')
       expect(targetPrompts()[0]).toContain('Continue with Codex')
@@ -326,14 +356,19 @@ it('switches from native DSH to ACP and back on the next normal message without 
       await page.getByRole('button', { name: /^Select model/ }).click()
       await page.getByRole('menuitem', { name: /^Model/ }).click()
       await page.getByRole('menuitemradio', { name: 'source-model', exact: true }).click()
-      await input.waitFor()
+      await switchBar.waitFor()
       expect(await page.getByRole('dialog').count()).toBe(0)
-      await input.fill('Return to native')
+      await writeComposerDraft(page, composer, 'Return to native')
       const returned = host.whenTurnSettled()
-      await input.press('Enter')
+      await composer.press('Enter')
       expect(await returned).toBe(sourceId)
+      await page
+        .locator('[data-acp-switch-notice][data-returned]')
+        .getByText('Switched Agent: Handoff target → Handoff source', { exact: true })
+        .waitFor()
       expect(await page.evaluate(() => performance.getEntriesByName('unexpected-dialog').length)).toBe(0)
-      await backToSource()
+      await source.getByRole('button', { name: /^Select model, current source-model/ }).waitFor()
+      expect((await source.locator('[data-composer-input]').innerText()).trim()).toBe('')
       expect(sourceAdapter.summaries).toBe(0)
       expect(targetPrompts()).toHaveLength(1)
     },
@@ -403,15 +438,14 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
     await active.getByText('E2E_DONE mock-model-a', { exact: true }).waitFor()
     await writeComposerDraft(page, input, 'DRAFT-A')
     const dialog = page.getByRole('dialog', { name: /^Switch to .*Mock Model B$/ })
-    const checkSource = async () => {
+    const checkSource = async (expectedDraft = 'DRAFT-A') => {
       await active.getByRole('button', { name: /^Select model, current Mock Model A/ }).waitFor()
       expect(await active.getAttribute('data-conversation-session')).toBe(source)
-      await expect.poll(() => input.innerText()).toBe('DRAFT-A')
+      await expect.poll(() => input.innerText().then((text) => text.trim())).toBe(expectedDraft)
       expect(await input.isEditable()).toBe(true)
       await expect.poll(() => host.ctx.agentDefaultModel.currentSelection()).toEqual(original)
     }
     const compact = page.locator('[data-acp-switch]')
-    const message = compact.getByRole('textbox')
     const options = compact.getByRole('button', { name: 'Other switch options' })
     if (inline)
       await page.evaluate(() => {
@@ -428,7 +462,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
           (event) => {
             if (
               event.target instanceof Element &&
-              event.target.matches('[data-acp-switch] textarea') &&
+              event.target.matches('[data-composer-input]') &&
               performance.getEntriesByName('agent-choice').length
             )
               performance.measure('switch-focus', 'agent-choice')
@@ -456,16 +490,18 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
     }
     await choose()
     if (inline) {
-      await message.waitFor({ timeout: 4000 })
+      await compact.waitFor({ timeout: 4000 })
       const readyMs = performance.now() - start
+      await expect.poll(() => input.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
       const focusMs = await focusTime()
       expect(focusMs).toBeDefined()
       expect(await dialog.count()).toBe(0)
-      expect(await message.inputValue()).toBe('')
-      expect(await message.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
+      expect(await compact.locator('textarea').count()).toBe(0)
+      expect(await input.innerText()).toBe('DRAFT-A')
+      await active.getByRole('button', { name: /^Select model, current Mock Model B/ }).waitFor()
       await page.locator('[data-sidebar-toggle]:visible').first().click({ timeout: 4000 })
       await page.setViewportSize({ width: 390, height: 844 })
-      await message.click({ trial: true, timeout: 4000 })
+      await input.click({ trial: true, timeout: 4000 })
       await capture('inline-mobile')
       await expect.poll(() => compact.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.setViewportSize({ width: 1680, height: 1000 })
@@ -484,42 +520,75 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
           return handoff.call(this, id, command)
         })
         try {
-          await message.fill('NEW_TASK_B')
-          await message.press('Enter')
+          await writeComposerDraft(page, input, 'NEW_TASK_B')
+          await input.press('Enter')
           await compact.getByText(/Check the handoff status after reconnecting/).waitFor({ timeout: 4000 })
-          expect(await message.isEditable()).toBe(false)
+          expect(await input.isEditable()).toBe(false)
         } finally {
           unavailable.mockRestore()
         }
         await compact.getByRole('button', { name: 'Check delivery status' }).click()
-        await expect.poll(() => message.isEditable()).toBe(true)
-        expect(await message.inputValue()).toBe('NEW_TASK_B')
+        await expect.poll(() => input.isEditable()).toBe(true)
+        expect(await input.innerText()).toBe('NEW_TASK_B')
         expect(prompts('codex')).toHaveLength(0)
-      } else await message.fill('NEW_TASK_B')
+      } else await writeComposerDraft(page, input, 'NEW_TASK_B')
       const done = host.whenTurnSettled()
       start = performance.now()
-      await message.press('Enter')
+      await input.press('Enter')
       await active.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor({ timeout: 8000 })
       const visibleMs = performance.now() - start
       const destination = await done
       await active.getByText('NEW_TASK_B', { exact: true }).waitFor({ timeout: 3000 })
+      await active
+        .locator('[data-acp-switch-notice]')
+        .getByText('Switched Agent: Devin → Codex', { exact: true })
+        .waitFor()
+      if (!third && !offline && evidence) {
+        await host.ctx.settings.replace('ui-theme', { preference: 'dark' })
+        await host.ctx.settings.replace('locale', { preference: 'zh' })
+        await active
+          .locator('[data-acp-switch-notice]')
+          .getByText('已切换 Agent：Devin → Codex', { exact: true })
+          .waitFor()
+        await capture('divider-zh-dark')
+        await host.ctx.settings.replace('locale', { preference: 'en' })
+        await host.ctx.settings.replace('ui-theme', { preference: 'light' })
+        await active
+          .locator('[data-acp-switch-notice]')
+          .getByText('Switched Agent: Devin → Codex', { exact: true })
+          .waitFor()
+      }
       expect(prompts('codex')).toHaveLength(1)
       expect(prompts('codex')[0]).toContain('SOURCE_ONLY')
       expect(prompts('codex')[0]).not.toMatch(/DRAFT-A|read_handoff_history/)
       expect(host.ctx.tools.get('read_handoff_history', required(host.ctx.agents.get(destination)))).toBeUndefined()
       if (third) {
+        // First pick Devin, then retarget directly to Grok without cancelling first.
+        await writeComposerDraft(page, input, 'NEW_TASK_C')
         await active.getByRole('button', { name: /^Select model/ }).click()
+        await page.getByRole('menuitem', { name: /^Model/ }).click()
+        await page
+          .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
+          .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
+          .click({ timeout: 5000 })
+        await compact.waitFor({ timeout: 4000 })
+        expect(await input.innerText()).toBe('NEW_TASK_C')
+        await active.getByRole('button', { name: /^Select model, current Mock Model A/ }).click()
         await page.getByRole('menuitem', { name: /^Model/ }).click()
         await page
           .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
           .filter({ has: page.locator('[data-provider-id="acp-grok"]') })
           .click({ timeout: 5000 })
-        await message.waitFor({ timeout: 4000 })
-        await message.fill('NEW_TASK_C')
+        await compact.getByText(/Grok/).waitFor({ timeout: 4000 })
+        expect(await input.innerText()).toBe('NEW_TASK_C')
         const settled = host.whenTurnSettled()
-        await message.press('Enter')
+        await input.press('Enter')
         await settled
         await active.getByText('NEW_TASK_C', { exact: true }).waitFor({ timeout: 4000 })
+        await active
+          .locator('[data-acp-switch-notice]')
+          .getByText('Switched Agent: Codex → Grok', { exact: true })
+          .waitFor()
         expect(prompts('grok')).toHaveLength(1)
         expect(prompts('grok')[0]).toContain('SOURCE_ONLY')
         expect(prompts('grok')[0]).toContain('NEW_TASK_B')
@@ -532,21 +601,26 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
         .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
         .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
         .click()
-      await message.waitFor({ timeout: 4000 })
+      await compact.waitFor({ timeout: 4000 })
       const backReadyMs = performance.now() - start
+      await expect.poll(() => input.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
       const backFocusMs = await focusTime()
       expect(backFocusMs).toBeDefined()
       expect(await page.getByRole('dialog').count()).toBe(0)
       expect(await compact.innerText()).toContain('Resume with')
-      await message.fill('NEW_TASK_A')
+      await writeComposerDraft(page, input, 'NEW_TASK_A')
       const back = host.whenTurnSettled()
       start = performance.now()
-      await message.press('Enter')
+      await input.press('Enter')
       expect(await back).toBe(source)
       await active.getByText('NEW_TASK_A', { exact: true }).waitFor({ timeout: 3000 })
       await active.getByText('E2E_DONE mock-model-a', { exact: true }).nth(1).waitFor({ timeout: 4000 })
+      await active
+        .locator('[data-acp-switch-notice][data-returned]')
+        .getByText(third ? 'Switched Agent: Grok → Devin' : 'Switched Agent: Codex → Devin', { exact: true })
+        .waitFor()
       const returnMs = performance.now() - start
-      await checkSource()
+      await checkSource('')
       const logs = prompts('devin')
       expect(logs).toHaveLength(2)
       expect(logs[1]).toContain('NEW_TASK_B')
@@ -561,11 +635,11 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
         return
       }
       await choose()
-      await message.waitFor({ timeout: 4000 })
+      await compact.waitFor({ timeout: 4000 })
       expect(await compact.innerText()).toContain('Resume with')
-      await message.fill('NEXT_B')
+      await writeComposerDraft(page, input, 'NEXT_B')
       const again = host.whenTurnSettled()
-      await message.press('Enter')
+      await input.press('Enter')
       expect(await again).toBe(destination)
       await active.getByText('NEXT_B', { exact: true }).waitFor({ timeout: 4000 })
       const second = prompts('codex')
@@ -885,6 +959,48 @@ it('discards a handoff preview without delivering content or granting access to 
       await backToSource()
     },
   )
+})
+
+it('renders a truncated switch divider in the chat stream when inline history exceeds budget', async () => {
+  await withHandoff('inline-truncated', async ({ host, page, sourceId, choose, active, evidence }) => {
+    const agent = required(host.ctx.agents.get(SessionId(sourceId)))
+    for (let turn = 2; turn <= 12; turn++) {
+      const settled = host.whenTurnSettled()
+      const text = 'Turn ' + turn + ' ' + '长历史内容 '.repeat(260)
+      agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text }] }))
+      expect(await settled).toBe(sourceId)
+    }
+    await choose(true)
+    const composer = active.locator('[data-composer-input]')
+    await writeComposerDraft(page, composer, 'Continue after truncation')
+    const settled = host.whenTurnSettled()
+    await composer.press('Enter')
+    const targetId = await settled
+    expect(targetId).not.toBe(sourceId)
+    await active.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
+    const divider = active.locator('[data-acp-switch-notice][data-truncated]')
+    await divider
+      .getByText('Switched Agent: Handoff source → Handoff target (earlier history truncated for length)', {
+        exact: true,
+      })
+      .waitFor()
+    await host.ctx.settings.replace('ui-theme', { preference: 'dark' })
+    await host.ctx.settings.replace('locale', { preference: 'zh' })
+    await divider
+      .getByText('已切换 Agent：Handoff source → Handoff target（较早历史因长度限制已截断）', { exact: true })
+      .waitFor()
+    if (evidence)
+      await page.screenshot({ path: join(evidence, 'switch-divider-truncated-zh-dark.png'), animations: 'disabled' })
+    const sidebar = page.getByRole('button', { name: '收起侧边栏', exact: true })
+    if (await sidebar.isVisible()) await sidebar.click()
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect.poll(() => divider.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true)
+    if (evidence)
+      await page.screenshot({
+        path: join(evidence, 'switch-divider-truncated-390-zh-dark.png'),
+        animations: 'disabled',
+      })
+  })
 })
 
 it('delivers a bounded 100-turn excerpt without a summary or an extra history grant', async () => {
