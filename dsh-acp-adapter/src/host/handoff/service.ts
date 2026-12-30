@@ -67,6 +67,17 @@ function view(record: HandoffRecord): AcpHandoffView {
   }
 }
 
+// Titles are the only asynchronous metadata allowed past a confirmed cut.
+// Never ignore selection, workspace, inbox, or conversation events.
+async function unchangedExcerpt(cut: Awaited<ReturnType<typeof observeHandoffSession>>, length: number) {
+  const end = observedLength(cut)
+  return (
+    end >= length &&
+    (end === length || (await readObservedEvents(cut, length)).every((e) => e.type === 'session/title')) &&
+    Number(cut.data.seq) === end
+  )
+}
+
 function pending(agent: Agent, id: string, part: 'summary' | 'delivery') {
   return [...agent.inbox.nextTurn, ...agent.inbox.nextStep].find((m) => ownsHandoffMessage(m, id, part))
 }
@@ -113,7 +124,7 @@ export class AcpHandoffs extends Service {
             await this.verifySwitch(record)
             await this.privateAudience(source, agent.id)
             using original = await observeHandoffSession(ctx, SessionId(source), signal)
-            if (Number(original.data.seq) !== record.excerpt.sourceLength) return { kind: 'reject' }
+            if (!(await unchangedExcerpt(original, record.excerpt.sourceLength))) return { kind: 'reject' }
           }
         }
         const messages = decision.messages.flatMap<(typeof decision.messages)[number]>((m) => {
@@ -326,7 +337,7 @@ export class AcpHandoffs extends Service {
   private async switchPath(
     source: string,
     previous: string,
-    target: AcpHandoffTarget,
+    target: AcpHandoffTarget | undefined,
     authorize?: (id: string) => void,
   ) {
     const legs: HandoffRecord[] = []
@@ -350,7 +361,7 @@ export class AcpHandoffs extends Service {
         throw changedSession()
       authorize?.(leg.sourceSessionId)
       legs.push(leg)
-      if (leg.sourceProvider === target.provider && leg.sourceModel === target.model) {
+      if (target && leg.sourceProvider === target.provider && leg.sourceModel === target.model) {
         checkpoint = leg
         break
       }
@@ -379,14 +390,28 @@ export class AcpHandoffs extends Service {
 
   private async verifySwitch(record: HandoffRecord, authorize?: (id: string) => void) {
     if (!record.previousSwitch) return
-    const path = await this.switchPath(record.sourceSessionId, record.previousSwitch, view(record).target, authorize)
+    const path = await this.switchPath(
+      record.sourceSessionId,
+      record.previousSwitch,
+      record.returnOf ? view(record).target : undefined,
+      authorize,
+    )
     if (path.checkpoint?.id !== record.returnOf) throw changedSession()
     return path.checkpoint
   }
 
   /** Repeated returns are allowed only between completed private switches.
    * A manual history grant always keeps exclusive ownership of its destination. */
-  private returnSource(parent: HandoffRecord, target: AcpHandoffTarget) {
+  private async eligibleReturn(parent: HandoffRecord, target: AcpHandoffTarget) {
+    const original = this.ctx.get('agents', false)?.get(SessionId(parent.sourceSessionId))
+    if (!original || !parent.excerpt) return
+    if (Number(original.session.seq) === parent.excerpt.sourceLength) return this.returnSource(parent, target)
+    using cut = await observeHandoffSession(this.ctx, original.id)
+    if (await unchangedExcerpt(cut, parent.excerpt.sourceLength))
+      return this.returnSource(parent, target, observedLength(cut))
+  }
+
+  private returnSource(parent: HandoffRecord, target: AcpHandoffTarget, verifiedLength = parent.excerpt?.sourceLength) {
     const latest = this.store.readHandoff(parent.sourceSessionId)
     const inbound = this.store.readHandoff(parent.sourceSessionId, undefined, true)
     if (
@@ -409,7 +434,7 @@ export class AcpHandoffs extends Service {
       original.status !== 'idle' ||
       !currentHandoffAgent(this.ctx, original) ||
       original.session.header.origin === 'subagent' ||
-      Number(original.session.seq) !== parent.excerpt.sourceLength ||
+      Number(original.session.seq) !== verifiedLength ||
       !handoffInboxReady(original) ||
       !hasLocalToolHost(this.ctx, original.session) ||
       selection?.provider !== target.provider ||
@@ -519,8 +544,7 @@ export class AcpHandoffs extends Service {
         } else if (inline && parent?.inline) {
           if (
             parent.target.provider !== source.provider ||
-            parent.target.model !== source.model ||
-            !sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd))
+            !sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.destinationWorktree))
           )
             throw changedSession()
           const operation = parent.id
@@ -528,13 +552,13 @@ export class AcpHandoffs extends Service {
             (e) => e.type === 'user/message' && ownsHandoffMessage(e.data, operation, 'delivery'),
           )
           if (!delivered || !handoffReceipt(events, parent.id, 'delivery').ok) throw changedSession()
-          const path = await this.switchPath(sessionId, parent.id, command.target, authorize)
+          let path = await this.switchPath(sessionId, parent.id, command.target, authorize)
+          // Only at preview time: a cold or diverged native session is not
+          // a valid delta target. Revalidate the whole chain for a new chat.
+          if (path.checkpoint && !(await this.eligibleReturn(path.checkpoint, command.target)))
+            path = await this.switchPath(sessionId, parent.id, undefined, authorize)
           signal.throwIfAborted()
-          if (
-            !currentHandoffAgent(this.ctx, agent, observed) ||
-            (path.checkpoint && !this.returnSource(path.checkpoint, command.target))
-          )
-            throw changedSession()
+          if (!currentHandoffAgent(this.ctx, agent, observed)) throw changedSession()
           previousSwitch = parent.id
           returnOf = path.checkpoint?.id
           preceding = path.preceding
@@ -545,7 +569,7 @@ export class AcpHandoffs extends Service {
           parent.target.provider === source.provider &&
           parent.target.model === source.model &&
           (inline || !this.store.readHandoff(parent.sourceSessionId, undefined, true)) &&
-          this.returnSource(parent, command.target) &&
+          (await this.eligibleReturn(parent, command.target)) &&
           sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd))
         ) {
           authorize(parent.sourceSessionId)
@@ -553,7 +577,7 @@ export class AcpHandoffs extends Service {
           authorize(sessionId)
           authorize(parent.sourceSessionId)
           signal.throwIfAborted()
-          if (!currentHandoffAgent(this.ctx, agent, observed) || !this.returnSource(parent, command.target))
+          if (!currentHandoffAgent(this.ctx, agent, observed) || !(await this.eligibleReturn(parent, command.target)))
             throw changedSession()
           const operation = parent.id
           const delivered = events.find(
@@ -603,7 +627,7 @@ export class AcpHandoffs extends Service {
         // Changing the environment's first directory never moves an existing
         // session. Only carry over an actual working-directory override.
         ...(location.sourceExecutionCwd &&
-          location.sourceExecutionCwd !== agent.session.header.cwd && {
+          (inline || location.sourceExecutionCwd !== agent.session.header.cwd) && {
             destinationWorktree: location.sourceExecutionCwd,
           }),
         destinationSessionId: null,
@@ -751,7 +775,7 @@ export class AcpHandoffs extends Service {
       await this.privateAudience(record.sourceSessionId, destination)
       authorize(record.sourceSessionId)
       using origin = await observeHandoffSession(this.ctx, SessionId(record.sourceSessionId))
-      if (Number(origin.data.seq) !== record.excerpt.sourceLength || !hasLocalToolHost(this.ctx, destination))
+      if (!(await unchangedExcerpt(origin, record.excerpt.sourceLength)) || !hasLocalToolHost(this.ctx, destination))
         throw changedSession()
       authorize(record.sourceSessionId)
     }
@@ -841,21 +865,20 @@ export class AcpHandoffs extends Service {
       )
         throw changedSession()
       authorize(parent.sourceSessionId)
-      if (!this.returnSource(parent, view(record).target)) throw changedSession()
+      if (!(await this.eligibleReturn(parent, view(record).target))) throw changedSession()
     }
     if (!returning && record.excerpt && !record.destinationSessionId) {
       // Never persist history consent in an intermediate creation receipt.
       const { allowHistory } = record
       using origin = await observeHandoffSession(this.ctx, SessionId(record.sourceSessionId))
       if (
-        Number(origin.data.seq) !== record.excerpt.sourceLength ||
-        observedLength(origin) !== record.excerpt.sourceLength ||
+        !(await unchangedExcerpt(origin, record.excerpt.sourceLength)) ||
         !hasLocalToolHost(this.ctx, record.sourceSessionId, origin.data)
       )
         throw changedSession()
       const location = await observedLocation(this.ctx, origin)
       authorize(record.sourceSessionId)
-      if (Number(origin.data.seq) !== record.excerpt.sourceLength) throw changedSession()
+      if (Number(origin.data.seq) !== observedLength(origin)) throw changedSession()
       const ready = await this.createDraft(
         { ...record, allowHistory: false },
         authorize,
@@ -903,8 +926,10 @@ export class AcpHandoffs extends Service {
       if (record.excerpt) {
         await this.verifySwitch(record, authorize)
         await this.privateAudience(record.sourceSessionId, id)
-        if (record.excerpt.sourceLength !== observedLength(origin)) throw changedSession()
+        if (!(await unchangedExcerpt(origin, record.excerpt.sourceLength))) throw changedSession()
       }
+      if (parent && (!parent.excerpt || !(await unchangedExcerpt(observed, parent.excerpt.sourceLength))))
+        throw changedSession()
       const current = agent.model.current()
       requireProfiles()
       signal.throwIfAborted()
@@ -929,7 +954,7 @@ export class AcpHandoffs extends Service {
       }
       if (
         parent &&
-        (this.returnSource(parent, target) !== agent ||
+        (this.returnSource(parent, target, observedLength(observed)) !== agent ||
           this.store.readHandoff(parent.sourceSessionId, parent.id)?.revision !== parent.revision ||
           this.store.readHandoff(record.sourceSessionId)?.id !== record.id ||
           !sameTransferLocation(

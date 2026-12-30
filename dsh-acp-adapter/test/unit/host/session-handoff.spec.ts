@@ -1538,6 +1538,18 @@ async function inlinePair(completed = true, title = false) {
   ))!
   const id = sent.destinationSessionId!
   const b = f.sessions.get(id)!
+  if (title) {
+    const agent = b.agent as unknown as Agent
+    const messages = [b.agent.inbox.nextTurn[0]!]
+    const admit = () =>
+      f.root.waterfall(
+        scopeTarget(agent, undefined),
+        'agent/pre-step',
+        { agent, messages, turn: 1, step: 1, signal: new AbortController().signal, modelSelection: f.target },
+        async () => ({ kind: 'enter' as const, messages }),
+      )
+    expect(await admit()).toMatchObject({ kind: 'enter' })
+  }
   b.finish('Answer B', completed)
   b.agent.session.requestHeader = () => ({ config: b.agent.model.current() })
   f.listModels.mockResolvedValue([{ id: 'default' }])
@@ -1571,4 +1583,59 @@ it('settles a queued receipt once when the dock polls during the next switch', a
   expect(next?.canReturn).toBe(true)
   expect(status?.phase).toBe('completed')
   expect(f.store.readHandoff('original', f.id)?.revision).toBe(status?.revision)
+})
+
+it('tolerates only title suffixes at send, pre-step and return', async () => {
+  const f = await inlinePair(true, true)
+  f.source.append('session/title', { title: 'renamed' })
+  expect((await f.back())?.canReturn).toBe(true)
+})
+it('uses a full bounded chain for a diverged checkpoint without appending to the old session', async () => {
+  const f = await inlinePair()
+  f.source.append('turn/start', { turn: 10 })
+  const next = (await f.back())!
+  expect(next.canReturn).toBeUndefined()
+  expect(next.document).toContain('Local notes')
+  expect(next.document).toContain('Task B')
+  expect(f.create).toHaveBeenCalledOnce()
+  const sent = await f.service.action(
+    f.b.agent.id,
+    {
+      kind: 'send',
+      id: next.id,
+      revision: next.revision,
+      document: next.document,
+      instruction: 'new session',
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  expect(sent?.destinationSessionId).not.toBe('original')
+  expect(f.source.agent.followup).not.toHaveBeenCalled()
+})
+it('allows a completed inbound hop after the same profile selected another model', async () => {
+  const f = await inlinePair()
+  f.b.agent.model.select({ ...f.target, model: 'another' })
+  expect((await f.back())?.canReturn).toBe(true)
+})
+
+it('keeps the execution directory for an inline switch when a workspace changes its main root', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'original-generation')
+  f.workspaces.push({ id: 'project', directories: ['/new-main', '/project'], sessionIds: ['original'] })
+  const draft = (await f.service.action('original', { ...f.command, inline: true }, f.allow))!
+  const sent = await f.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: draft.id,
+      revision: draft.revision,
+      document: draft.document,
+      instruction: 'stay here',
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  expect(sent?.phase).toBe('queued')
+  expect(f.directories.get(sent!.destinationSessionId!)).toBe('/project')
 })
