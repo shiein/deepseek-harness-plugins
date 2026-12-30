@@ -1,3 +1,4 @@
+import { guardedArgs } from '../../runtime/process/claude-auth.ts'
 import { effectiveRuntimeOf } from '../../contract/agent-config.ts'
 import { isDeepStrictEqual } from 'node:util'
 import type * as acp from '@agentclientprotocol/sdk'
@@ -112,7 +113,10 @@ export function createNativeProfileProbe(
       const prefix = await prepareAgentCommand(launcher, env, subprocess.ok ? subprocess.seam : undefined)
       const plan = buildAcpSpawnPlan({
         mode: 'danger-full-access',
-        argv: [...prefix, ...argv.slice(1)],
+        argv: [
+          ...prefix,
+          ...guardedArgs(probeConfig.command, argv.slice(1), effectiveRuntimeOf(profileId, probeConfig)),
+        ],
         env: agentCommandEnvironment(prefix, env),
       })
       return {

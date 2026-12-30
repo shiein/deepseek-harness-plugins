@@ -120,7 +120,7 @@ export function accountUsageProvider(
   if (
     (!runtime || runtime === 'claude') &&
     (custom || /^claude-agent-acp(?:\.(?:cmd|exe))?$/.test(file ?? '')) &&
-    config.args.length === 0
+    (config.args.length === 0 || (config.args.length === 1 && config.args[0] === '--hide-claude-auth'))
   ) {
     return purpose === 'query' ? undefined : 'claude'
   }
@@ -230,7 +230,10 @@ export function accountUsageLinks(
     ]
   }
   const claude = launchArgs(config, 'claude-agent-acp', /^@agentclientprotocol\/claude-agent-acp(?:@[\w.+-]+)?$/)
-  if ((!runtime || runtime === 'claude') && claude?.length === 0) {
+  if (
+    (!runtime || runtime === 'claude') &&
+    (claude?.length === 0 || (claude?.length === 1 && claude[0] === '--hide-claude-auth'))
+  ) {
     return [{ site: 'provider', url: 'https://code.claude.com/docs/en/costs' }]
   }
   const copilot = launchArgs(config, 'copilot', /^@github\/copilot(?:@[\w.+-]+)?$/)

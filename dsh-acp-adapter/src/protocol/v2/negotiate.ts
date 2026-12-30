@@ -1,3 +1,4 @@
+import { checkClaudePeer } from '../../runtime/process/claude-auth.ts'
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { isAbsolute } from 'node:path'
@@ -147,6 +148,7 @@ export async function negotiate(
       remaining()
       if (observed.selected() !== 2 || response.protocolVersion !== 2 || connection.signal.aborted)
         throw new AcpClientError('protocol-error', 'Invalid ACP v2 initialization response')
+      checkClaudePeer(args, response.info)
       retained = true
       return { version: 2, connection, routes, fallback: false, close }
     } catch (error) {

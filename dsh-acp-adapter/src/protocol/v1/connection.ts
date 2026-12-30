@@ -1,3 +1,4 @@
+import { checkClaudePeer } from '../../runtime/process/claude-auth.ts'
 import { adapterVersion } from '../../runtime/process/adapter-version.ts'
 import { ACP_EAGER_MODEL_LIMIT, hasModelSpecificConfiguration } from '../../agents/compatibility.ts'
 import { codexMessageForkMeta } from '../../agents/codex.ts'
@@ -495,6 +496,7 @@ export class AcpClientConnection {
   private readonly updateListeners = new Set<SessionUpdateListener>()
   private initializePromise: Promise<acp.InitializeResponse> | undefined
   private connectionClosePromise: Promise<void> | undefined
+  private readonly checkPeer: (peer: acp.InitializeResponse['agentInfo']) => void
   private negotiated: acp.InitializeResponse | undefined
   private quotaWindows: PromptQuotaWindows | undefined
   /**
@@ -507,6 +509,7 @@ export class AcpClientConnection {
 
   constructor(spec: AcpConnectionSpec, options: AcpConnectionOptions = {}) {
     const { command, args } = prepareProcess(spec)
+    this.checkPeer = (peer) => checkClaudePeer(args, peer)
     this.spec = spec
     this.command = command
     this.clientInfo = options.clientInfo ?? { name: '@zaimokuza/dsh-acp-adapter', version: adapterVersion }
@@ -1242,6 +1245,7 @@ export class AcpClientConnection {
           'protocol-error',
           `Unsupported ACP protocol version ${response.protocolVersion}. This client supports ${acp.PROTOCOL_VERSION}.`,
         )
+      this.checkPeer(response.agentInfo)
       this.negotiated = response
       if (response.agentInfo?.name === '@agentclientprotocol/codex-acp' && response.agentCapabilities?.quota != null)
         this.quotaWindows = new PromptQuotaWindows()

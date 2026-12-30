@@ -60,3 +60,24 @@ it('requires exactly one explicit cloud and rejects inherited billing, custom en
   vi.stubEnv('CLAUDE_CODE_USE_VERTEX', '1')
   await expect(launch({ ANTHROPIC_API_KEY: 'fixture' })).rejects.toThrow()
 })
+
+it('requires guarded Claude launches even for a Node entry or a renamed peer', async () => {
+  const { checkClaudePeer, guardedArgs } = await import('../../../src/runtime/process/claude-auth.ts')
+  const { pinnedAdapterVersion } = await import('../../../src/runtime/process/adapter-version.ts')
+  const name = '@agentclientprotocol/claude-agent-acp'
+  const peer = { name, version: pinnedAdapterVersion(name)! }
+  const args = ['/opt/' + name + '/dist/index.js']
+  await expect(acpLaunchEnvironment({ config: { ...base, command: 'node', args } })).rejects.toThrow(
+    'ANTHROPIC_API_KEY',
+  )
+  const flag = '--hide-claude-auth'
+  expect(guardedArgs(base.command, [])).toEqual([flag])
+  expect(guardedArgs(base.command, [flag])).toEqual([flag])
+  const argv = ['node', ...guardedArgs('node', args)]
+  expect(argv.at(-1)).toBe(flag)
+  const env = { ANTHROPIC_API_KEY: 'fixture' }
+  expect(() => checkClaudePeer({ argv: ['wrapper', flag], env }, peer)).toThrow(flag)
+  expect(() => checkClaudePeer({ argv, env: {} }, peer)).toThrow('ANTHROPIC_API_KEY')
+  expect(() => checkClaudePeer({ argv, env }, { ...peer, version: '0.0.1' })).toThrow(flag)
+  checkClaudePeer({ argv, env }, peer)
+})

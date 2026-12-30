@@ -1,3 +1,4 @@
+import { claudeLaunch, checkClaudeEnvironment } from '../../runtime/process/claude-auth.ts'
 /**
  * The complete fingerprint identifies a launch for process reuse and authority.
  * Ordinary session continuation compares the destination separately.
@@ -83,41 +84,13 @@ export function profileLaunchIdentityHash(
  */
 export async function acpLaunchEnvironment(input: AcpLaunchEnvironmentInput): Promise<Record<string, string>> {
   const { config } = input
-  const isClaude =
+  if (
     input.runtime === 'claude' ||
     config.runtime === 'claude' ||
     config.catalogId === 'claude-acp' ||
-    [config.command, ...config.args].some((arg) =>
-      /(?:^|[\\/])claude(?:-agent-acp|-acp)?(?:\.(?:cmd|exe)|@[^/]+)?$/i.test(arg),
-    )
-  if (isClaude) {
-    // A subscription login is not evidence of authorization for this SDK integration.
-    const env = config.env
-    const routes = ['CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']
-    const selected = routes.filter((key) => env[key] === '1')
-    const cloud = selected[0]
-    const conflicting = Object.entries({ ...process.env, ...env }).some(([key, value]) => {
-      if (!value) return false
-      if (/^CLAUDE_CODE_USE_/i.test(key)) return key !== cloud
-      if (/^ANTHROPIC_API_KEY$/i.test(key)) return !!cloud || key !== 'ANTHROPIC_API_KEY'
-      return /^(?:CLAUDE_CODE_(?:OAUTH_TOKEN.*|EXECUTABLE|SKIP_.*AUTH)|ANTHROPIC_(?:AUTH_TOKEN|.*BASE_URL|CUSTOM_HEADERS)|AWS_ENDPOINT_URL.*|CLOUD_ML_UNIVERSE_DOMAIN|GOOGLE_CLOUD_UNIVERSE_DOMAIN)$/i.test(
-        key,
-      )
-    })
-    // Provider SDKs resolve credentials themselves. Never silently select a cloud from the parent.
-    const configured =
-      cloud === 'CLAUDE_CODE_USE_BEDROCK'
-        ? env.AWS_REGION?.trim() && env.AWS_PROFILE?.trim()
-        : cloud === 'CLAUDE_CODE_USE_VERTEX'
-          ? env.ANTHROPIC_VERTEX_PROJECT_ID?.trim() && env.CLOUD_ML_REGION?.trim()
-          : cloud === 'CLAUDE_CODE_USE_FOUNDRY'
-            ? /^[a-z0-9-]+$/i.test(env.ANTHROPIC_FOUNDRY_RESOURCE ?? '')
-            : env.ANTHROPIC_API_KEY?.trim()
-    if (!configured || selected.length > 1 || conflicting)
-      throw new Error(
-        'Claude ACP requires an explicit ANTHROPIC_API_KEY or one configured cloud provider without alternate authentication or endpoints',
-      )
-  }
+    claudeLaunch([config.command, ...config.args])
+  )
+    checkClaudeEnvironment(config.env)
   return { ...config.env }
 }
 

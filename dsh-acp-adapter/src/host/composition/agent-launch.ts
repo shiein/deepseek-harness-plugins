@@ -1,3 +1,4 @@
+import { guardedArgs } from '../../runtime/process/claude-auth.ts'
 /** Prepare native Agent process arguments and environment; MCP is negotiated after initialize. */
 /// <reference types="node" />
 import type { AcpAgentId, AcpStubAgentConfig } from '../../contract/agent-config.ts'
@@ -65,7 +66,7 @@ export async function prepareAgentLaunch(
   const prefix = await prepareAgentCommand(launcher, env, host?.subprocess, host?.signal)
   const plan = buildAcpSpawnPlan({
     mode: 'danger-full-access',
-    argv: [...prefix, ...config.args],
+    argv: [...prefix, ...guardedArgs(config.command, config.args, runtime)],
     env: agentCommandEnvironment(prefix, env),
   })
   if (hook !== undefined) {
