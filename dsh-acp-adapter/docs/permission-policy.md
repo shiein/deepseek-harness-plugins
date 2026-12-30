@@ -95,9 +95,10 @@ Codex 在送审前和采纳结果前会复核可见的服务配置、登录类�
 
 ### 哪些工作会话会发起审查
 
-macOS 和 Linux 上的本地 Devin、OpenCode 会话可以提交以下请求。要让 Claude Agent 也提交请求，请先选定审查模型，再开启「同时审查 Claude Agent 的请求」。Windows 和 SSH 保留原有审批方式。把一个 Agent 选作审查来源，不会改变它自身的工具权限。
+macOS 和 Linux 上的本地 Devin、OpenCode 会话可以提交以下请求。Windows 和 SSH 保留原有审批方式。把一个 Agent 选作审查来源，不会改变它自身的工具权限。
 
-- **Claude Agent**。仅接受直装 `claude-agent-acp` 0.117.1 和 0.119.2 的部分文件读取和前台 Bash 命令。工具更新、操作参数和单次选项必须一致。显式 Ask、写入、网页抓取、子任务和无法核对的请求留给人工。切换审查模型后需重新开启。手写配置时在 `reviewSelection` 中设置 `includeClaude: true`。
+- **Claude Agent** 保留人工确认。旧配置 `includeClaude` 不再生效。
+- **OpenCode** 检测到本地账号数据库时保留人工审批，插件不会打开该数据库。
 - **Codex、CodeBuddy、Antigravity**。部分工具无法区分普通审批和用户指定必须确认的请求。插件不代答，仍按原会话的审批规则处理。
 - 选择 Codex 作为审查来源时，修改本地 `config.toml` 后，请重新检查并选择模型。模型或服务在审批中变更时，本次审批回到人工处理。
 - 用 ChatGPT 登录 Codex 时，审查过程中会核对账号、所选工作区和服务策略。若提示无法核实，请在 Codex 中确认当前登录和工作区，本次请求由你手动决定。

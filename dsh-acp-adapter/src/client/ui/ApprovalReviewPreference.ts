@@ -8,7 +8,6 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { AcpSectionWire, AcpTranslate } from './AcpSection.ts'
 import type { AcpPanelSnapshot } from '../data/stores/panel-store.ts'
-import { approvalActor } from '../../contract/approval-review.ts'
 import type { ApprovalReviewSelection } from '../../contract/approval-review.ts'
 
 import { nativeReviewProvider } from '../../contract/review-source.ts'
@@ -233,30 +232,6 @@ export function ApprovalReviewPreference({
     missing ? h('p', { className: css.notice }, t('reviewModelMissing')) : null,
     openModels &&
       h('button', { type: 'button', className: css.modelSettingsLink, onClick: openModels }, t('openModelSettings')),
-    settings.aiApproval &&
-      current &&
-      (saved?.includeClaude ||
-        Object.entries(settings.agents).some(([id, profile]) => approvalActor(id, profile) === 'claude'))
-      ? h(
-          'div',
-          { className: css.preferenceRow },
-          h(
-            'div',
-            null,
-            h('span', { className: css.fieldLabel }, t('reviewClaude')),
-            h('p', { className: css.hint }, t('reviewClaudeHelp')),
-          ),
-          h(Switch, {
-            label: t('reviewClaude'),
-            checked: saved?.includeClaude === true,
-            disabled,
-            onChange: (includeClaude: boolean) =>
-              void save(() =>
-                panel.selectReviewModel({ ...current.selection, ...(includeClaude && { includeClaude }) }, false),
-              ),
-          }),
-        )
-      : null,
     settings.aiApproval
       ? h(
           'div',

@@ -60,7 +60,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
       const card = english.locator('[data-dsh-acp-agent="local"]')
       await card.getByRole('button', { name: 'Re-check', exact: true }).click()
       await card.getByText('Connection check passed', { exact: true }).waitFor()
-      const notice = englishRegion.getByText(en.reviewNoModels, { exact: true })
+      const notice = englishRegion.getByText(en.reviewCatalogEmpty, { exact: true })
       expect(await toggle.isDisabled()).toBe(true)
       await notice.waitFor()
       expect(await englishRegion.getByRole('button', { name: en.reviewModel }).count()).toBe(0)
@@ -79,7 +79,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
       const chinese = await openAcpPluginDetail(page, 'zh')
       await chinese.getByText(zh.approvalSettings, { exact: true }).click()
       const chineseRegion = chinese.getByRole('region', { name: zh.aiApproval, exact: true })
-      const chineseNotice = chineseRegion.getByText(zh.reviewNoModels, { exact: true })
+      const chineseNotice = chineseRegion.getByText(zh.reviewCatalogEmpty, { exact: true })
       await chineseNotice.waitFor()
       const chineseShortcut = chineseRegion.getByRole('button', { name: zh.openModelSettings, exact: true })
       await chineseShortcut.focus()
@@ -89,15 +89,30 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
       expect(await chineseRegion.getByRole('switch', { name: zh.aiApproval, exact: true }).isDisabled()).toBe(true)
       expect(await chineseRegion.getByRole('switch', { name: zh.reviewAskHighRisk }).count()).toBe(0)
 
-      // Only the catalog and settings are exercised. No request is sent to this protocol fixture for review.
+      // OpenCode is not an eligible reviewer. Add a synthetic Codex bridge
+      // with one eligible model, without invoking a real account or CLI.
+      const codex = join(host.workspaceCwd, 'codex-acp')
+      writeFileSync(
+        codex,
+        [
+          '#!' + process.execPath,
+          "process.env.MOCK_AGENT_NAME='@agentclientprotocol/codex-acp'",
+          "process.env.MOCK_AGENT_VERSION='2.18.0'",
+          "process.env.MOCK_SCENARIO='regression'",
+          'process.env.MOCK_MODEL_OPTIONS=' +
+            JSON.stringify(JSON.stringify([{ value: 'local/review', name: 'Review' }])),
+          'import(' + JSON.stringify(fixture) + ')',
+        ].join('\n'),
+        { mode: 0o700 },
+      )
       await host.ctx.settings.mutate('dsh-acp-adapter', [
         {
           op: 'set',
-          path: ['agents', 'local', 'env', 'MOCK_MODEL_OPTIONS'],
-          value: JSON.stringify([{ value: 'local/review', name: 'Review' }]),
+          path: ['agents', 'codex'],
+          value: { name: 'Codex', command: codex, runtime: 'codex', args: [], env: { HOME: host.workspaceCwd } },
         },
       ])
-      const chineseCard = chinese.locator('[data-dsh-acp-agent="local"]')
+      const chineseCard = chinese.locator('[data-dsh-acp-agent="codex"]')
       await chineseCard.getByRole('button', { name: zh.refresh, exact: true }).click()
       const enabled = chineseRegion.getByRole('switch', { name: zh.aiApproval, exact: true })
       await enabled.click()
@@ -117,7 +132,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
         .toBe('true')
       await page.screenshot({ path: join(output, 'review-disposition-zh.png'), animations: 'disabled' })
 
-      // A new actor is opt-in per destination, including after upgrading an existing selection.
+      // Claude stays on manual approvals across reviewer changes.
       const claude = join(host.workspaceCwd, 'claude-agent-acp')
       copyFileSync(command, claude)
       await host.ctx.settings.mutate('dsh-acp-adapter', [
@@ -134,7 +149,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
               ANTHROPIC_API_KEY: 'synthetic-mock-only',
               MOCK_AGENT_NAME: '@agentclientprotocol/claude-agent-acp',
               MOCK_AGENT_TITLE: 'Claude Agent',
-              MOCK_AGENT_VERSION: '0.119.2',
+              MOCK_AGENT_VERSION: '0.120.1',
               MOCK_SCENARIO: 'regression',
               MOCK_MODEL_OPTIONS: JSON.stringify([{ value: 'sonnet', name: 'Sonnet' }]),
             },
@@ -144,10 +159,8 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
       ])
       const claudeCard = reopened.locator('[data-dsh-acp-agent="claude"]')
       await claudeCard.getByRole('button', { name: zh.refresh, exact: true }).click()
-      const alsoClaude = reopened.getByRole('switch', { name: zh.reviewClaude, exact: true })
-      await expect.poll(() => alsoClaude.getAttribute('aria-checked')).toBe('false')
-      await alsoClaude.click()
-      await expect.poll(() => alsoClaude.getAttribute('aria-checked')).toBe('true')
+      const retired = '同时审查 Claude Agent 的请求'
+      expect(await reopened.getByRole('switch', { name: retired, exact: true }).count()).toBe(0)
       await expect
         .poll(() =>
           reopened
@@ -155,8 +168,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
             .evaluate((el) => el.scrollWidth <= el.clientWidth),
         )
         .toBe(true)
-      await alsoClaude.evaluate((el) => el.scrollIntoView({ block: 'center' }))
-      await page.screenshot({ path: join(output, 'review-opt-in-zh.png'), animations: 'disabled' })
+      await page.screenshot({ path: join(output, 'review-manual-zh.png'), animations: 'disabled' })
 
       // A configured native provider shares the same selector without becoming an ACP profile.
       const native = new (class extends LlmAdapter {
@@ -205,9 +217,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
           },
         })
       await expect.poll(() => picker.textContent()).toContain(chosen)
-      await expect
-        .poll(() => withNative.getByRole('switch', { name: zh.reviewClaude, exact: true }).getAttribute('aria-checked'))
-        .toBe('false')
+      expect(await withNative.getByRole('switch', { name: retired, exact: true }).count()).toBe(0)
       await page.setViewportSize({ width: 1280, height: 862 })
       await picker.evaluate((el) => el.scrollIntoView({ block: 'center' }))
       await picker.click()

@@ -232,9 +232,6 @@ const zh = {
     '默认审查本地 Devin 和 OpenCode 的部分请求。所选模型会在独立会话中收到脱敏的任务和操作，可能消耗额度。如需逐次确认 OpenCode Ask，请关闭此项。',
   reviewAskOnDecline: '模型建议拒绝或无法判断时，由你确认。',
   reviewDenyOnDecline: '模型建议拒绝时，只拒绝本次操作。无法判断时由你确认。',
-  reviewClaude: '同时审查 Claude Agent 的请求',
-  reviewClaudeHelp:
-    '仅审查 0.117.1 和 0.119.2 的部分文件读取和前台 Bash 命令。明确要求确认的操作由你决定。更换审查模型后需重新开启。',
   reviewAskHighRisk: 'AI 判定应拒绝时由我确认',
   aiApprovalUnavailable: '当前环境不支持 AI 审批。请求将按 Agent 和会话的审批设置处理。',
   reviewBadgeReady: 'AI 审批可用',
@@ -1171,9 +1168,6 @@ const en: Record<AcpLocaleKey, string> = {
     'Reviews eligible local Devin and OpenCode requests by default. The selected model receives the redacted task and action in a separate session and may use quota. Keep this off to confirm each OpenCode Ask yourself.',
   reviewAskOnDecline: 'You decide when the model recommends declining or cannot decide.',
   reviewDenyOnDecline: 'A denial applies to one action. You decide when the review is inconclusive.',
-  reviewClaude: 'Also review Claude Agent requests',
-  reviewClaudeHelp:
-    'Only eligible file reads and foreground Bash commands in 0.117.1 and 0.119.2 qualify. Explicit Ask rules require your decision. Re-enable after switching review models.',
   reviewAskHighRisk: 'Ask me before AI declines an action',
   aiApprovalUnavailable:
     'AI approval is unavailable in this environment. Requests follow the approval settings for the Agent and the session.',

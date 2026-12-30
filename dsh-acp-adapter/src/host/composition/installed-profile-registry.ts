@@ -1225,7 +1225,7 @@ export async function installInstalledProfileRegistry(
       const reviewer = profile && supportedCliReviewer(profileId, profile)
       destination = {
         native: bindNativeReview(ctx, selection),
-        ...(selection.includeClaude && { includeClaude: true }),
+        // Legacy includeClaude settings never opt a live session into private review extensions.
         profileId,
         model,
         identity,
