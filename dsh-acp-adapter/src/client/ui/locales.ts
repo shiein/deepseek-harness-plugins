@@ -831,7 +831,7 @@ const zh = {
   switchDelta: '回到原会话，仅附带 {count} 条新增摘录',
   switchMessage: '给 {target} 发消息',
   switchOptions: '其他切换方式',
-  switchTextOnly: '切换后的首条消息仅支持纯文本。请移除附件后再发送，或取消切换。',
+  switchTextOnly: '切换后的首条消息仅支持纯文本。请移除附件和引用后再发送，或取消切换。',
   switchPlainTextOnly: '切换后的首条消息请发送普通文本，或先取消切换再使用命令。',
   switchDividerAgent: '已切换 Agent：{from} → {to}',
   switchDividerAgentTruncated: '已切换 Agent：{from} → {to}（较早历史因长度限制已截断）',
@@ -1807,7 +1807,7 @@ const en: Record<AcpLocaleKey, string> = {
   switchMessage: 'Message {target}',
   switchOptions: 'Other switch options',
   switchTextOnly:
-    'The first message after switching supports plain text only. Remove attachments to send, or cancel the switch.',
+    'The first message after switching supports plain text only. Remove attachments and references to send, or cancel the switch.',
   switchPlainTextOnly: 'Send a plain text message to finish switching, or cancel the switch before running a command.',
   switchDividerAgent: 'Switched Agent: {from} → {to}',
   switchDividerAgentTruncated: 'Switched Agent: {from} → {to} (earlier history truncated for length)',

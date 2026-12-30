@@ -102,7 +102,7 @@ describe('InlineSwitchController', () => {
     const clearDraft = vi.fn()
     await controller.submitFromNative(
       'source-1',
-      { draft: 'Continue with Antigravity', attachmentIds: [], phase: 'plain' },
+      { draft: 'Continue with Antigravity', attachmentIds: [], occurrences: [], phase: 'plain' },
       clearDraft,
     )
     expect(commands.at(-1)).toMatchObject({
@@ -129,7 +129,11 @@ describe('InlineSwitchController', () => {
       }))
       await arm()
       const clear = vi.fn()
-      await controller.submitFromNative('source-1', { draft: 'My message', attachmentIds: [], phase: 'plain' }, clear)
+      await controller.submitFromNative(
+        'source-1',
+        { draft: 'My message', attachmentIds: [], occurrences: [], phase: 'plain' },
+        clear,
+      )
       expect(clear).not.toHaveBeenCalled()
       expect(open).not.toHaveBeenCalled()
     },
@@ -148,7 +152,11 @@ describe('InlineSwitchController', () => {
     })
     await arm()
     const clear = vi.fn()
-    await controller.submitFromNative('source-1', { draft: 'My message', attachmentIds: [], phase: 'plain' }, clear)
+    await controller.submitFromNative(
+      'source-1',
+      { draft: 'My message', attachmentIds: [], occurrences: [], phase: 'plain' },
+      clear,
+    )
     await handoffs.refresh('source-1')
     expect(clear).toHaveBeenCalledOnce()
     expect(open).toHaveBeenCalledOnce()
@@ -160,7 +168,7 @@ describe('InlineSwitchController', () => {
     const clearDraft = vi.fn()
     await controller.submitFromNative(
       'source-1',
-      { draft: 'Back to Codex', attachmentIds: [], phase: 'plain' },
+      { draft: 'Back to Codex', attachmentIds: [], occurrences: [], phase: 'plain' },
       clearDraft,
     )
     expect(commands.at(-1)).toMatchObject({ kind: 'return', instruction: 'Back to Codex' })
@@ -176,18 +184,27 @@ describe('InlineSwitchController', () => {
 
     await controller.submitFromNative(
       'source-1',
-      { draft: 'Check image', attachmentIds: ['att-1' as never], phase: 'plain' },
+      { draft: 'Check image', attachmentIds: ['att-1' as never], occurrences: [], phase: 'plain' },
       clearDraft,
     )
     expect(controller.stateOf('source-1').notice).toBe('switchTextOnly')
     expect(clearDraft).not.toHaveBeenCalled()
 
-    await controller.submitFromNative('source-1', { draft: '/help', attachmentIds: [], phase: 'plain' }, clearDraft)
+    await controller.submitFromNative(
+      'source-1',
+      { draft: '/help', attachmentIds: [], occurrences: [], phase: 'plain' },
+      clearDraft,
+    )
     expect(controller.stateOf('source-1').notice).toBe('switchPlainTextOnly')
 
     await controller.submitFromNative(
       'source-1',
-      { draft: 'x'.repeat(MAX_INLINE_SWITCH_INSTRUCTION_LENGTH + 1), attachmentIds: [], phase: 'plain' },
+      {
+        draft: 'x'.repeat(MAX_INLINE_SWITCH_INSTRUCTION_LENGTH + 1),
+        attachmentIds: [],
+        occurrences: [],
+        phase: 'plain',
+      },
       clearDraft,
     )
     expect(controller.stateOf('source-1').error).toBe('handoffTooLong')
@@ -217,7 +234,7 @@ describe('InlineSwitchController', () => {
     offline = true
     await controller.submitFromNative(
       'source-1',
-      { draft: 'Hold on disconnect', attachmentIds: [], phase: 'plain' },
+      { draft: 'Hold on disconnect', attachmentIds: [], occurrences: [], phase: 'plain' },
       clearDraft,
     )
     expect(controller.stateOf('source-1').unconfirmed).toBe(true)
@@ -234,7 +251,7 @@ describe('InlineSwitchController', () => {
     offline = true
     await controller.submitFromNative(
       'source-1',
-      { draft: 'Committed before drop', attachmentIds: [], phase: 'plain' },
+      { draft: 'Committed before drop', attachmentIds: [], occurrences: [], phase: 'plain' },
       clearDraft,
     )
     expect(controller.stateOf('source-1').unconfirmed).toBe(true)
@@ -270,7 +287,13 @@ describe('InlineSwitchController', () => {
 describe('createSwitchKeyboardProxy', () => {
   class FakeShell {
     readonly editor = { id: 'lexical-editor' }
-    private state = { draft: 'Hello target', attachmentIds: [], phase: 'plain' as const }
+    private state = {
+      draft: 'Hello target',
+      draftRev: 0,
+      attachmentIds: [],
+      occurrences: [] as unknown[],
+      phase: 'plain' as const,
+    }
     readonly submitted: Array<[string, string | undefined]> = []
     readonly pasted: string[] = []
     arbitrateResult: 'pass' | 'consumed' = 'pass'
@@ -279,7 +302,7 @@ describe('createSwitchKeyboardProxy', () => {
       return this.state
     }
     setDraft(draft: string) {
-      this.state = { ...this.state, draft }
+      this.state = { ...this.state, draft, draftRev: this.state.draftRev + 1 }
     }
     submit(mode: string, source?: string) {
       this.submitted.push([mode, source])
@@ -292,26 +315,60 @@ describe('createSwitchKeyboardProxy', () => {
     }
   }
 
-  it('preserves edits made after submit while waiting for the receipt', async () => {
-    const { controller, arm, handoffs } = setup()
+  it('does not route an inline turn to the original Agent on revocation', async () => {
+    const { controller, arm, commands } = setup()
     await arm()
     const shell = new FakeShell()
-    const clearDraft = vi.fn(() => shell.setDraft(''))
+    const clearDraft = vi.fn()
     const proxy = createSwitchKeyboardProxy(shell as never, controller, {
-      current: { sessionId: 'source-1', canHandoff: true, clearDraft },
+      current: { sessionId: 'source-1', recordId: OP_ID, canHandoff: false, clearDraft },
     })
+    proxy.submit('queue', 'click')
     proxy.submit('queue', 'enter')
-    shell.setDraft('Newer draft')
-    await vi.waitFor(() => expect(handoffs.get('source-1')?.phase).toBe('queued'))
-    expect(shell.snapshot.draft).toBe('Newer draft')
+    expect(shell.submitted).toEqual([])
+    expect(commands).toHaveLength(1)
     expect(clearDraft).not.toHaveBeenCalled()
   })
+
+  it('never flattens a native reference into clipboard text for another provider', async () => {
+    const { controller, arm, commands } = setup()
+    await arm()
+    const shell = new FakeShell()
+    shell.snapshot.occurrences.push({ source: 'reference', clipboardText: '@private-path' })
+    const proxy = createSwitchKeyboardProxy(shell as never, controller, {
+      current: { sessionId: 'source-1', recordId: OP_ID, canHandoff: true, clearDraft: vi.fn() },
+    })
+    proxy.submit('queue', 'enter')
+    expect(shell.submitted).toEqual([])
+    expect(commands).toHaveLength(1)
+    expect(controller.stateOf('source-1').notice).toBe('switchTextOnly')
+  })
+
+  it.each(['Newer draft', 'Hello target'])(
+    'preserves a new revision (%s) while waiting for the receipt',
+    async (text) => {
+      const { controller, arm, handoffs } = setup()
+      await arm()
+      const shell = new FakeShell()
+      const clearDraft = vi.fn(() => shell.setDraft(''))
+      const proxy = createSwitchKeyboardProxy(shell as never, controller, {
+        current: { sessionId: 'source-1', recordId: OP_ID, canHandoff: true, clearDraft },
+      })
+      proxy.submit('queue', 'enter')
+      shell.setDraft(text)
+      await vi.waitFor(() => expect(handoffs.get('source-1')?.phase).toBe('queued'))
+      expect(shell.snapshot.draft).toBe(text)
+      expect(clearDraft).not.toHaveBeenCalled()
+    },
+  )
 
   it('preserves ES6 class prototype getters/methods and routes submit & escape cleanly', async () => {
     const { handoffs, controller, commands, arm } = setup()
     const shell = new FakeShell()
     const clearDraft = vi.fn(() => shell.setDraft(''))
-    const liveRef = { current: { sessionId: 'source-1', canHandoff: true, clearDraft } }
+    const liveRef = {
+      current: { sessionId: 'source-1', recordId: undefined as string | undefined, canHandoff: true, clearDraft },
+    }
     const proxy = createSwitchKeyboardProxy(shell as never, controller, liveRef)
 
     // Prototype getter & method receiver work identically on proxy.
@@ -327,12 +384,18 @@ describe('createSwitchKeyboardProxy', () => {
     // Active inline draft: intercepts submit instead of calling native shell.
     await arm()
     proxy.submit('queue', 'click')
+    expect(commands.at(-1)?.kind).toBe('excerpt')
+    liveRef.current.recordId = OP_ID
+    proxy.submit('queue', 'click')
     await vi.waitFor(() => expect(clearDraft).toHaveBeenCalledOnce())
     expect(shell.submitted).toHaveLength(1)
     expect(commands.at(-1)).toMatchObject({ kind: 'send', instruction: 'Hello target' })
 
+    proxy.submit('queue', 'enter')
+    expect(shell.submitted).toHaveLength(1)
     // Escape during IME composition or popup handling never cancels inline switch.
     await arm(makeDraft({ id: '00000000-0000-4000-8000-000000000011' }))
+    liveRef.current.recordId = controller.activeDraft('source-1')!.id
     shell.setDraft('')
     shell.arbitrateResult = 'consumed'
     expect(proxy.arbitrate('escape', false)).toBe('consumed')

@@ -164,7 +164,7 @@ export class InlineSwitchController {
 
   async submitFromNative(
     sessionId: string,
-    snapshot: Pick<InputState, 'draft' | 'attachmentIds' | 'phase'>,
+    snapshot: Pick<InputState, 'draft' | 'attachmentIds' | 'phase' | 'occurrences'>,
     clearNativeDraft: () => void,
   ): Promise<void> {
     if (this.disposed) return
@@ -173,7 +173,9 @@ export class InlineSwitchController {
     const entry = this.ensureEntry(sessionId, record)
     if (entry.submitting || entry.busy || entry.unconfirmed || entry.conflict) return
 
-    if (snapshot.attachmentIds.length > 0) {
+    if (snapshot.phase !== 'plain' && snapshot.phase !== 'claimed') return
+    // DSH exposes clipboard text here, not the reference owner's model serialization.
+    if (snapshot.attachmentIds.length > 0 || snapshot.occurrences.length > 0) {
       entry.notice = 'switchTextOnly'
       this.publishEntry(entry)
       return

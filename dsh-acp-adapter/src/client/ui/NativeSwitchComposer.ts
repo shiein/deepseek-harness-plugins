@@ -25,6 +25,7 @@ type NativeKeyboard = NonNullable<ComposerBarProps['keyboard']>
 
 interface LiveSwitchContext {
   sessionId: string | undefined
+  recordId: string | undefined
   canHandoff: boolean
   clearDraft: () => void
 }
@@ -39,14 +40,24 @@ export function createSwitchKeyboardProxy(
   nativeKeyboard: NativeKeyboard,
   inlineSwitch: InlineSwitchController,
   liveRef: { readonly current: LiveSwitchContext },
+  boundSession = liveRef.current.sessionId,
 ): NativeKeyboard {
   const submit: NativeKeyboard['submit'] = (mode, source) => {
-    const { sessionId, canHandoff, clearDraft } = liveRef.current
-    if (sessionId && canHandoff && inlineSwitch.activeDraft(sessionId)) {
+    const { sessionId, recordId, canHandoff, clearDraft } = liveRef.current
+    // A session change, revoked grant or new receipt may precede React's next commit.
+    // A submission aimed at the displayed target must never fall through to the source.
+    if (sessionId !== boundSession || (sessionId && inlineSwitch.activeDraft(sessionId)?.id !== recordId)) return
+    if (sessionId && recordId) {
+      if (!canHandoff) return
       const snapshot = nativeKeyboard.snapshot
       void inlineSwitch.submitFromNative(sessionId, snapshot, () => {
         const current = nativeKeyboard.snapshot
-        if (current.draft === snapshot.draft && current.attachmentIds.length === 0) clearDraft()
+        if (
+          current.draftRev === snapshot.draftRev &&
+          current.draft === snapshot.draft &&
+          current.attachmentIds.length === 0
+        )
+          clearDraft()
       })
       return
     }
@@ -55,8 +66,15 @@ export function createSwitchKeyboardProxy(
   const arbitrate: NativeKeyboard['arbitrate'] = (key, composing) => {
     const outcome = nativeKeyboard.arbitrate(key, composing)
     if (outcome !== 'pass' || key !== 'escape' || composing) return outcome
-    const { sessionId, canHandoff } = liveRef.current
-    if (sessionId && canHandoff && inlineSwitch.handleEscape(sessionId, nativeKeyboard.snapshot)) {
+    const { sessionId, recordId, canHandoff } = liveRef.current
+    if (
+      sessionId &&
+      sessionId === boundSession &&
+      recordId &&
+      inlineSwitch.activeDraft(sessionId)?.id === recordId &&
+      canHandoff &&
+      inlineSwitch.handleEscape(sessionId, nativeKeyboard.snapshot)
+    ) {
       return 'consumed'
     }
     return outcome
@@ -110,49 +128,52 @@ export function createNativeSwitchComposer(deps: NativeSwitchComposerDeps) {
     const catalog = useSyncExternalStore(deps.modelCatalog.subscribe, deps.modelCatalog.getSnapshot) ?? null
     useSyncExternalStore(deps.settings.subscribe, deps.settings.getSnapshot)
 
-    const canHandoff = useAccess?.('dshAcp/handoff') !== false
-    const attachmentCount = useInput ? useInput((s) => s?.attachmentIds.length ?? 0) : 0
+    const canHandoff = useAccess?.('dshAcp/handoff') === true
+    const hasNonText = useInput ? useInput((s) => !!(s?.attachmentIds.length || s?.occurrences.length)) : false
     const isCommandDraft = useInput
       ? useInput((s) => s?.phase === 'claimed' || (s?.draft.trimStart().startsWith('/') ?? false))
       : false
 
     useEffect(() => {
       if (!sessionId) return
-      if (switchState.notice === 'switchTextOnly' && attachmentCount === 0) {
+      if (switchState.notice === 'switchTextOnly' && !hasNonText) {
         deps.inlineSwitch.clearNotice(sessionId)
       } else if (switchState.notice === 'switchPlainTextOnly' && !isCommandDraft) {
         deps.inlineSwitch.clearNotice(sessionId)
       }
-    }, [sessionId, attachmentCount, isCommandDraft, switchState.notice])
+    }, [sessionId, hasNonText, isCommandDraft, switchState.notice])
 
-    const liveRef = useRef<LiveSwitchContext>({
+    const context: LiveSwitchContext = {
       sessionId,
-      canHandoff,
-      clearDraft: () => inputActions?.setDraft(''),
-    })
-    liveRef.current = {
-      sessionId,
+      recordId: record?.id,
       canHandoff,
       clearDraft: () => inputActions?.setDraft(''),
     }
+    const liveRef = useRef(context)
+    useLayoutEffect(() => {
+      liveRef.current = context
+    })
 
     const proxiedKeyboard = useMemo(
-      () => (nativeKeyboard ? createSwitchKeyboardProxy(nativeKeyboard, deps.inlineSwitch, liveRef) : undefined),
-      [nativeKeyboard],
+      () =>
+        nativeKeyboard ? createSwitchKeyboardProxy(nativeKeyboard, deps.inlineSwitch, liveRef, sessionId) : undefined,
+      [nativeKeyboard, sessionId],
     )
 
-    const active = Boolean(sessionId && nativeKeyboard && canHandoff && record)
+    const active = Boolean(sessionId && nativeKeyboard && record)
     const existingBlocked = nativeProps.blocked as { readonly reason: string } | undefined
     const blocked =
       active && record
         ? (existingBlocked ??
-          (switchState.sending
-            ? { reason: deps.t('handoffSending') }
-            : switchState.unconfirmed
-              ? { reason: deps.t('handoffCheckStatus') }
-              : switchState.conflict
-                ? { reason: deps.t('handoffDraftChanged') }
-                : undefined))
+          (!canHandoff
+            ? { reason: deps.t('handoffForbidden') }
+            : switchState.sending
+              ? { reason: deps.t('handoffSending') }
+              : switchState.unconfirmed
+                ? { reason: deps.t('handoffCheckStatus') }
+                : switchState.conflict
+                  ? { reason: deps.t('handoffDraftChanged') }
+                  : undefined))
         : existingBlocked
     const readyToType = active && blocked === undefined
 
@@ -175,7 +196,7 @@ export function createNativeSwitchComposer(deps: NativeSwitchComposerDeps) {
       deps.t,
     )
     const existingPlaceholder = nativeProps.placeholder as string | undefined
-    const placeholder = existingPlaceholder ?? deps.t('switchMessage', { target: targetName })
+    const placeholder = blocked?.reason ?? existingPlaceholder ?? deps.t('switchMessage', { target: targetName })
 
     return h(Native, {
       ...nativeProps,
