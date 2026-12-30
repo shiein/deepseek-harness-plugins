@@ -11,7 +11,14 @@ export const handoffRecordSchema = z.object({
   inline: z.literal(true).optional(),
   // Host-issued links only. Offsets separate this leg from previously quoted legs.
   previousSwitch: z.string().uuid().optional(),
-  localPart: z.object({ start: z.number().int().nonnegative(), included: z.number().int().positive() }).optional(),
+  localPart: z
+    .object({
+      start: z.number().int().nonnegative(),
+      omitted: z.number().int().nonnegative().optional(),
+      clipped: z.boolean().optional(),
+      included: z.number().int().positive(),
+    })
+    .optional(),
   automatic: z.literal(true).optional(),
   creationAttempted: z.literal(true).optional(),
   target: z.object({ provider: z.string().min(1), model: z.string().min(1), reasoningEffort: z.string().optional() }),

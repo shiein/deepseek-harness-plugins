@@ -1639,3 +1639,28 @@ it('keeps the execution directory for an inline switch when a workspace changes 
   expect(sent?.phase).toBe('queued')
   expect(f.directories.get(sent!.destinationSessionId!)).toBe('/project')
 })
+
+it('leaves space for the typed instruction on a small-window inline target', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'original-generation')
+  f.prepareCall.mockResolvedValue({ context: { contextWindow: 2048 } })
+  f.source.events[1]!.data = createUserMessage({
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'x'.repeat(3000) }],
+  })
+  const draft = (await f.service.action('original', { ...f.command, inline: true }, f.allow))!
+  expect(draft.excerpt?.clipped).toBe(true)
+  const sent = await f.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: draft.id,
+      revision: draft.revision,
+      document: draft.document,
+      instruction: '继续'.repeat(40),
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  expect(sent?.phase).toBe('queued')
+})

@@ -588,19 +588,27 @@ export class AcpHandoffs extends Service {
             afterDelivery = delivered.seq
           }
         }
+        // The inline excerpt is read-only. Leave space for the actual user turn.
+        const excerptBudget =
+          inline && inputBudget !== undefined ? inputBudget - Math.min(2048, Math.floor(inputBudget / 4)) : inputBudget
         excerpt = handoffExcerpt(
           events,
           through,
           this.ctx.get('sessions', false)?.messageProjections ?? [],
           command.locale,
-          inputBudget,
+          excerptBudget,
           afterDelivery,
           parent?.inline && parent.phase === 'completed' ? parent.instruction : undefined,
         )
         if (!excerpt) throw new RemoteError('gateway/bad-request', 'No completed text fits this handoff.', {})
         if (preceding.length) {
-          const combined = prependDeltas(excerpt, preceding, command.locale, inputBudget)
-          localPart = { start: combined.document.length - excerpt.document.length, included: excerpt.included }
+          const combined = prependDeltas(excerpt, preceding, command.locale, excerptBudget)
+          localPart = {
+            start: combined.document.length - excerpt.document.length,
+            included: excerpt.included,
+            omitted: excerpt.omitted,
+            clipped: excerpt.clipped,
+          }
           excerpt = combined
         }
       }

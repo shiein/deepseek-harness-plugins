@@ -23,7 +23,7 @@ import { AttachmentId } from '@deepseek-ai/dsh-attachment'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
 import { transferPlacement } from '../../../src/host/handoff/destination.ts'
 import { AcpSessionFacts } from '../../../src/host/composition/session-facts.ts'
-import { handoffExcerpt } from '../../../src/host/handoff/excerpt.ts'
+import { handoffExcerpt, prependDeltas } from '../../../src/host/handoff/excerpt.ts'
 import { deliveryPrompt } from '../../../src/contract/handoff.ts'
 import { handoffHistoryPage } from '../../../src/host/tools/handoff-history-page.ts'
 import { installHandoffHistory } from '../../../src/host/tools/handoff-history.ts'
@@ -805,4 +805,16 @@ describe('history handed to an independent session', () => {
     f.archived.push(f.source)
     await expect(f.tool.execute({ cursor: first.nextCursor }, f.exec)).rejects.toThrow('unavailable')
   })
+})
+
+it('stops at the first missing hop and counts local omissions only once', () => {
+  const local = { document: 'last', included: 1, omitted: 1, clipped: false }
+  const leg = (document: string) =>
+    ({
+      document,
+      excerpt: { ...local, omitted: 9 },
+      localPart: { start: 0, included: 1, omitted: 2, clipped: false },
+    }) as unknown as Parameters<typeof prependDeltas>[1][number]
+  const result = prependDeltas(local, [leg('near'), leg('big'.repeat(600)), leg('old')], 'en', 512)
+  expect(result).toEqual({ ...local, document: 'near\n\nlast', included: 2, omitted: 9 })
 })

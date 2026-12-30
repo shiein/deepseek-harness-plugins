@@ -109,20 +109,24 @@ export function prependDeltas(
 ) {
   const limit = Math.min(MAX_BYTES, budget ?? DEFAULT_BYTES)
   const result = { ...local }
+  let gap = false
   for (const previous of preceding) {
+    result.omitted += previous.localPart?.omitted ?? (previous.localPart ? 0 : previous.excerpt!.omitted)
     const count = previous.localPart?.included ?? previous.excerpt!.included
     const text = previous.document.slice(previous.localPart?.start ?? 0)
     const document = text + '\n\n' + result.document
     if (
+      gap ||
       result.included + count > MAX_MESSAGES ||
       Buffer.byteLength(deliveryPrompt({ locale, document, instruction: '', allowHistory: false })) > limit
     ) {
+      gap = true
       result.omitted += count
       continue
     }
     result.included += count
     result.document = document
-    result.clipped ||= previous.excerpt!.clipped
+    result.clipped ||= previous.localPart?.clipped ?? previous.excerpt!.clipped
   }
   return result
 }
