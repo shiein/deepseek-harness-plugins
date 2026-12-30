@@ -439,7 +439,7 @@ export class AcpSessionRuntime {
       this.refreshBeforeRestore ||
       !this.connection?.isTransportAvailable ||
       this.connectionAbort?.signal.aborted ||
-      this.connectionNeedsRefresh()
+      this.connectionRefreshReason()
     )
       return undefined
     return this.commandDirectory
@@ -640,7 +640,7 @@ export class AcpSessionRuntime {
         !candidate.mayStartReplacement ||
         !candidate.connection ||
         candidate.connection !== this.connection ||
-        this.connectionNeedsRefresh()
+        this.connectionRefreshReason()
       )
         throw new Error('ACP launch restore has not been committed')
     } else {
@@ -661,10 +661,10 @@ export class AcpSessionRuntime {
     // An Agent that exited while idle leaves a connection object whose
     // transport is gone. Replace it here, before any prompt is claimed, so the
     // next input restores the saved session instead of failing as a crash.
-    if (this.connectionNeedsRefresh()) {
+    const reason = this.connectionRefreshReason()
+    if (reason) {
       if (
-        this.options.subprocess.localExecution &&
-        this.mcpLease?.needsRefresh?.() &&
+        reason === 'tools' &&
         this.connection?.isTransportAvailable &&
         this.sessionId &&
         !this.launchRestore &&
@@ -672,7 +672,7 @@ export class AcpSessionRuntime {
         !this.refreshBeforeRestore &&
         !this.restoringSessionId
       ) {
-        await this.closeForReplacement('idle-tool-refresh')
+        await this.closeForReplacement(this.options.subprocess.localExecution ? 'idle-tool-refresh' : undefined)
       } else await this.close()
     }
     if (this.unconfirmedExits.size) await this.confirmPriorExits([...this.unconfirmedExits])
@@ -685,16 +685,18 @@ export class AcpSessionRuntime {
     }
   }
 
-  private connectionNeedsRefresh(): boolean {
-    return (
-      this.connection !== undefined &&
-      (this.connection.isClosed ||
-        this.connection.isTransportAvailable === false ||
-        this.mcpLease?.signal.aborted === true ||
-        this.mcpLease?.needsRefresh?.() === true ||
-        this.preToolPolicyAtLaunch !== (this.options.hasAgyPreToolPolicy?.() === true) ||
-        this.mcpKey !== this.options.mcpKey?.())
+  private connectionRefreshReason(): 'connection' | 'tools' | undefined {
+    if (!this.connection) return
+    if (
+      this.connection.isClosed ||
+      this.connection.isTransportAvailable === false ||
+      this.mcpLease?.signal.aborted ||
+      this.preToolPolicyAtLaunch !== (this.options.hasAgyPreToolPolicy?.() === true)
     )
+      return 'connection'
+    // Adding a tool or editing its schema leaves every previous definition live.
+    // Such changes still require the same settlement barrier as a revoked tool.
+    if (this.mcpLease?.needsRefresh?.() || this.mcpKey !== this.options.mcpKey?.()) return 'tools'
   }
 
   private beginStartup(operation: (owner: RuntimeStartup) => Promise<void>): RuntimeStartup {
@@ -739,7 +741,7 @@ export class AcpSessionRuntime {
       candidate.connection !== this.connection ||
       this.closing !== undefined ||
       this.connectionAbort?.signal.aborted ||
-      this.connectionNeedsRefresh() ||
+      this.connectionRefreshReason() ||
       this.sessionId === undefined ||
       (candidate.mayStartReplacement
         ? this.sessionId === candidate.originalId
@@ -1081,7 +1083,7 @@ export class AcpSessionRuntime {
       // The Host may already have restored a binding and written its WAL.
       // Let it retire this transport and retry that exact binding instead of
       // initialize() aborting our setup and disguising non-dispatch as a crash.
-      if (this.connectionNeedsRefresh()) throw new AcpPromptNotDispatchedError()
+      if (this.connectionRefreshReason()) throw new AcpPromptNotDispatchedError()
       await this.start(setupSignal)
       const connection = this.connection
       const sessionId = this.sessionId

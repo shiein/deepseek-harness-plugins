@@ -62,7 +62,7 @@ function delayedExitObservation(base: SubprocessSeam): {
 
 function createRuntime(
   subprocess: SubprocessSeam,
-  options: { readonly cancelGraceMs: number; readonly mcpLease?: AcpMcpLease },
+  options: { readonly cancelGraceMs: number; readonly mcpLease?: AcpMcpLease; readonly mcpKey?: () => unknown },
 ): AcpSessionRuntime {
   const argv = [process.execPath, '-e', AGENT_SOURCE]
   const env: Record<string, string> = {}
@@ -79,6 +79,7 @@ function createRuntime(
     cancelGraceMs: options.cancelGraceMs,
     prepareLaunch,
     createMcpLease: async () => options.mcpLease,
+    ...(options.mcpKey && { mcpKey: options.mcpKey }),
   })
 }
 
@@ -208,55 +209,59 @@ it('requires the old managed range to exit and can recheck its original handle o
   }
 })
 
-it('blocks idle tool replacement until accepted calls settle and the old managed range exits', async () => {
-  const base = (await sharedTestSubprocess()).seam
-  let pending = false
-  let stale = false
-  let confirmed = false
-  let starts = 0
-  const runtime = createRuntime(
-    {
-      ...base,
-      localExecution: true,
-      spawn(spec) {
-        starts++
-        const handle = base.spawn(spec)
-        return new Proxy(handle, {
-          get(target, property, receiver) {
-            if (property === 'waitForExit')
-              return (signal?: AbortSignal) => (confirmed ? handle.waitForExit(signal) : Promise.resolve(false))
-            return Reflect.get(target, property, receiver) as unknown
-          },
-        })
+it.each(['revoked', 'expanded'])(
+  'blocks %s tool replacement until accepted calls settle and the old managed range exits',
+  async (reason) => {
+    const base = (await sharedTestSubprocess()).seam
+    let pending = false
+    let stale = false
+    let confirmed = false
+    let starts = 0
+    const runtime = createRuntime(
+      {
+        ...base,
+        localExecution: true,
+        spawn(spec) {
+          starts++
+          const handle = base.spawn(spec)
+          return new Proxy(handle, {
+            get(target, property, receiver) {
+              if (property === 'waitForExit')
+                return (signal?: AbortSignal) => (confirmed ? handle.waitForExit(signal) : Promise.resolve(false))
+              return Reflect.get(target, property, receiver) as unknown
+            },
+          })
+        },
       },
-    },
-    {
-      cancelGraceMs: 50,
-      mcpLease: {
-        servers: [],
-        signal: new AbortController().signal,
-        beginPrompt() {},
-        endPrompt() {},
-        async close() {},
-        hasPendingCalls: () => pending,
-        needsRefresh: () => stale,
+      {
+        cancelGraceMs: 50,
+        mcpKey: () => reason === 'expanded' && stale,
+        mcpLease: {
+          servers: [],
+          signal: new AbortController().signal,
+          beginPrompt() {},
+          endPrompt() {},
+          async close() {},
+          hasPendingCalls: () => pending,
+          needsRefresh: () => reason === 'revoked' && stale,
+        },
       },
-    },
-  )
-  try {
-    await runtime.start()
-    pending = stale = true
-    await expect(runtime.initialize()).rejects.toThrow('ACP_HOST_GENERATION_STILL_ACTIVE')
-    expect(runtime.acpSessionId).toBe('saved-session')
-    pending = false
-    await expect(runtime.initialize()).rejects.toThrow('exit was not confirmed')
-    await expect(runtime.initialize()).rejects.toThrow('exit was not confirmed')
-    expect(starts).toBe(1)
-    confirmed = true
-    await runtime.initialize()
-    expect(starts).toBe(2)
-  } finally {
-    confirmed = true
-    await runtime.close()
-  }
-})
+    )
+    try {
+      await runtime.start()
+      pending = stale = true
+      await expect(runtime.initialize()).rejects.toThrow('ACP_HOST_GENERATION_STILL_ACTIVE')
+      expect(runtime.acpSessionId).toBe('saved-session')
+      pending = false
+      await expect(runtime.initialize()).rejects.toThrow('exit was not confirmed')
+      await expect(runtime.initialize()).rejects.toThrow('exit was not confirmed')
+      expect(starts).toBe(1)
+      confirmed = true
+      await runtime.initialize()
+      expect(starts).toBe(2)
+    } finally {
+      confirmed = true
+      await runtime.close()
+    }
+  },
+)
