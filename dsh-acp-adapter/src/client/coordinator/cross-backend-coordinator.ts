@@ -128,6 +128,7 @@ export class CrossBackendCoordinator {
     { directory: HostObservable<ModelDirectoryState>; refs: number; stop: () => void }
   >()
   private readonly switchBlocks = new Map<string, () => void>()
+  private readonly preparing = new Map<string, { done: Promise<boolean>; latest?: symbol }>()
   private readonly ticketOpen = new Map<string, OpenDestination>()
   private readonly inlineRecoveries = new Map<string, CrossBackendPending>()
   private pending: CrossBackendPending | null = null
@@ -459,6 +460,26 @@ export class CrossBackendCoordinator {
       : manual
   }
 
+  /** The native picker stays live while the input is blocked. Let only the
+   * latest re-pick proceed after the Host has accounted for the first draft. */
+  readonly waitForPreparation = (id: SessionId): Promise<boolean> | undefined => {
+    const preparation = this.preparing.get(id)
+    if (!preparation) return
+    const observed = this.observed.get(id)
+    const connection = this.handoffs?.connectionVersion()
+    const pick = Symbol()
+    preparation.latest = pick
+    return preparation.done.then(
+      (current) =>
+        current &&
+        !this.disposed &&
+        observed !== undefined &&
+        this.observed.get(id) === observed &&
+        this.handoffs?.connectionVersion() === connection &&
+        preparation.latest === pick,
+    )
+  }
+
   async beginHandoff(
     key: string,
     locale: 'zh' | 'en',
@@ -468,6 +489,10 @@ export class CrossBackendCoordinator {
     const pending = this.findPending(key)
     if (!pending?.canHandoff || !pending.confirmable || pending.busy || !this.handoffs) return
     const id = inline ? randomUUID() : key
+    const source = pending.ticket.sourceSessionId
+    const settled = inline ? Promise.withResolvers<boolean>() : undefined
+    let current = false
+    if (settled) this.preparing.set(source, { done: settled.promise })
     this.updatePending(key, { ...pending, busy: true })
     this.emit()
     try {
@@ -496,11 +521,13 @@ export class CrossBackendCoordinator {
         draft,
       )
       if (this.findPending(key) === undefined) return
+      current = true
       this.forget(key)
       this.updatePending(key, null)
     } catch (error) {
       if (inline) this.handoffs.options.delete(id)
       if (this.disposed || this.findPending(key) === undefined) return
+      current = true
       const code = error instanceof Error && 'code' in error ? error.code : undefined
       const handoffError =
         kind === 'excerpt' && code !== 'session/model-unavailable'
@@ -513,6 +540,12 @@ export class CrossBackendCoordinator {
                 ? 'handoffForbidden'
                 : 'handoffStartFailed'
       this.updatePending(key, { ...pending, busy: false, handoffError })
+    } finally {
+      if (settled) {
+        const ownsSlot = this.preparing.get(source)?.done === settled.promise
+        if (ownsSlot) this.preparing.delete(source)
+        settled.resolve(current && ownsSlot)
+      }
     }
     this.emit()
   }

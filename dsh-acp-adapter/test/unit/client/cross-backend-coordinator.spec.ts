@@ -1165,6 +1165,45 @@ it('holds input after picker success until projection and replaces a stale resto
   stop()
 })
 
+it.each(['current', 'reconnected', 'withdrawn'])(
+  'only replays the latest local pick after preparation (%s)',
+  async (mode) => {
+    const f = fixture()
+    const source = { provider: 'native', model: 'model-a' }
+    const target = { provider: 'acp-codex', model: 'b' }
+    const id = SessionId('session-1')
+    const gate = Promise.withResolvers<void>()
+    let connection = 1
+    const handoffs = { options: new Map(), begin: vi.fn(() => gate.promise), connectionVersion: () => connection }
+    const coordinator = new CrossBackendCoordinator(
+      f.ctx,
+      f.routes,
+      handoffs as never,
+      { from: () => vi.fn() } as never,
+    )
+    const stop = coordinator.start()
+    const directory = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+    const unwatch = coordinator.watchPicker(id, directory as never)
+    directory.set({ status: 'selecting', pending: target })
+    f.projection.set({ lastUsed: source, next: target })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.inline).toBe(true))
+    const start = coordinator.beginHandoff(coordinator.getSnapshot().pending!.ticket.key, 'en', 'excerpt', true)
+    await vi.waitFor(() => expect(handoffs.begin).toHaveBeenCalledOnce())
+    const earlier = coordinator.waitForPreparation(id)
+    const latest = coordinator.waitForPreparation(id)
+    expect(coordinator.waitForPreparation(SessionId('other'))).toBeUndefined()
+    if (mode === 'reconnected') connection++
+    if (mode === 'withdrawn') f.routes.set({ providers: [], historicalProviders: [] })
+    gate.resolve()
+    await start
+    expect(await earlier).toBe(false)
+    expect(await latest).toBe(mode === 'current')
+    expect(coordinator.waitForPreparation(id)).toBeUndefined()
+    unwatch()
+    stop()
+  },
+)
+
 it('parks a failed inline switch per session so another session switches freely and a fresh pick replaces the failure', async () => {
   const source = { provider: 'native', model: 'a' }
   const b = { provider: 'acp-codex', model: 'b' }

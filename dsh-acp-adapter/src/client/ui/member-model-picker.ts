@@ -26,6 +26,7 @@ type LabelSources = {
   settings: SettingsScopeLike
   handoffs?: SessionHandoffClient
   inlineSwitch?: InlineSwitchController
+  waitForPreparation?: (id: SessionId) => Promise<boolean> | undefined
 }
 
 type NativePickerProps = { Native: ComponentType<EntryProps>; nativeProps: EntryProps }
@@ -180,6 +181,8 @@ export function installMemberModelPickerGuard(
       const address = sessions.subagentAddress(sessionId)
       if (address === undefined && (offerAlternative || sources.inlineSwitch)) {
         const select: ModelSelectInjected['select'] = async (target) => {
+          const preparing = sources.waitForPreparation?.(sessionId)
+          if (preparing && !(await preparing)) return undefined
           if (offerAlternative?.(sessionId, target)) return { ok: true, value: undefined }
           if (sources.inlineSwitch) {
             if (sources.inlineSwitch.isBusy(sessionId)) return undefined
@@ -188,7 +191,7 @@ export function installMemberModelPickerGuard(
               if (sameTarget(active.target, target)) return { ok: true, value: undefined }
               const sourceCurrent = native.directory.getSnapshot().current
               if (sameTarget(sourceCurrent, target)) {
-                await sources.inlineSwitch.cancel(sessionId)
+                if (!(await sources.inlineSwitch.cancel(sessionId))) return undefined
                 return { ok: true, value: undefined }
               }
               const cancelled = await sources.inlineSwitch.cancel(sessionId)

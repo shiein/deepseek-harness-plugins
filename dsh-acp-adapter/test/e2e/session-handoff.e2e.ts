@@ -306,6 +306,52 @@ it('retries a failed excerpt in place and switches models within the same ACP wi
   })
 })
 
+it('honors a second model pick while the first excerpt response is delayed', async () => {
+  await withHandoff('direct-retarget', async ({ page, host, source, targetPrompts, sourceAdapter }) => {
+    const started = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    let hold = true
+    await page.route('**/api/dshAcp/handoff', async (route) => {
+      if (hold && route.request().postDataJSON()?.payload?.args?.command?.kind === 'excerpt') {
+        hold = false
+        started.resolve()
+        await resume.promise
+      }
+      return route.continue()
+    })
+    const pick = async (model: string) => {
+      await source.getByRole('button', { name: /^Select model/ }).click({ timeout: 4000 })
+      await page.getByRole('menuitem', { name: /^Model/ }).click({ timeout: 4000 })
+      await page.getByRole('menuitemradio', { name: model, exact: true }).click({ timeout: 4000 })
+    }
+    const composer = source.locator('[data-composer-input]')
+    try {
+      await pick('Mock Model B')
+      await started.promise
+      expect(await composer.isEditable()).toBe(false)
+      await pick('Mock Model A')
+    } finally {
+      resume.resolve()
+    }
+    await source
+      .locator('[data-acp-switch]')
+      .getByText(/Mock Model A/)
+      .waitFor({ timeout: 5000 })
+    await expect.poll(() => composer.isEditable()).toBe(true)
+    expect(await page.getByRole('dialog').count()).toBe(0)
+    expect(await composer.innerText()).toBe('My unsent source draft')
+    expect(targetPrompts()).toHaveLength(0)
+    await writeComposerDraft(page, composer, 'Only A should receive this')
+    const done = host.whenTurnSettled()
+    await composer.press('Enter')
+    await page.getByText('E2E_DONE mock-model-a', { exact: true }).waitFor({ timeout: 8000 })
+    await done
+    expect(targetPrompts()).toHaveLength(1)
+    expect(targetPrompts()[0]).toContain('Only A should receive this')
+    expect(sourceAdapter.summaries).toBe(0)
+  })
+})
+
 it('switches from native DSH to ACP and back on the next normal message without any dialog', async () => {
   await withHandoff(
     'native-direct',

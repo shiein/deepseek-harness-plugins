@@ -515,7 +515,13 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     acpRemote,
     () => feedback.report('member-model-unavailable'),
     () => feedback.report('member-model-check-failed'),
-    { routes: managedRoutes.store, settings: settingsScope, handoffs, inlineSwitch },
+    {
+      routes: managedRoutes.store,
+      settings: settingsScope,
+      handoffs,
+      inlineSwitch,
+      waitForPreparation: (id) => coordinator.waitForPreparation(id),
+    },
     (id, target) => {
       const provider = removedAgents.source(id)
       if (provider === undefined) return false
