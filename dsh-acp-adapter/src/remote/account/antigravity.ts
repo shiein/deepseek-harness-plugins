@@ -2,7 +2,7 @@ import type { AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
 import { queryExecutableVersion } from '../../runtime/process/executable-version.ts'
 import { readAccountCli } from './cli.ts'
-import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
+import { discoverAgentCommand } from '../../domain/session/discovery.ts'
 import type { AccountFields } from './fields.ts'
 
 export async function readAntigravityAccount(
@@ -12,7 +12,7 @@ export async function readAntigravityAccount(
   platform: string = process.platform,
 ): Promise<AccountFields> {
   const launcher = { command: profile.command, pin: true }
-  const [command] = await windowsAgentCommand(launcher, profile.env, seam, signal, platform)
+  const [command] = await discoverAgentCommand(launcher, profile.env, seam, signal, platform)
   const resolved = { ...profile, command }
   const version = await queryExecutableVersion(seam, command, profile.env, signal)
   signal.throwIfAborted()

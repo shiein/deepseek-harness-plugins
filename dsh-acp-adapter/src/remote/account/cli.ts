@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import type { Readable, Writable } from 'node:stream'
 import type { AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
-import { agentCommand, agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
+import { discoverAgentCommand } from '../../domain/session/discovery.ts'
+import { agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
 import { stopSubprocess } from '../../runtime/process/cleanup.ts'
 import { agyUsageFields, agyUsageFailure, codexFields, devinPlan, record, type AccountFields } from './fields.ts'
 
@@ -108,7 +109,13 @@ export async function readAccountCli(
   const pin =
     provider !== 'antigravity' &&
     (provider === 'devin' || platform === 'win32' || !isStandardCodexLauncher(profile.command))
-  const prefix = await agentCommand({ command: profile.command, pin, provider }, profile.env, seam, signal, platform)
+  const prefix = await discoverAgentCommand(
+    { command: profile.command, pin, provider },
+    profile.env,
+    seam,
+    signal,
+    platform,
+  )
   signal.throwIfAborted()
   const handle = seam.spawn({
     argv: [...prefix, ...args],

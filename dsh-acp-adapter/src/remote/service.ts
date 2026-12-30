@@ -18,7 +18,12 @@ export type {
 } from './dependencies.ts'
 export type { AcpProbeSnapshotLike } from './provider-health.ts'
 import type { CatalogMatch } from '../contract/catalog-command.ts'
-import { agentCommand, managedBridge } from '../runtime/process/agent-command.ts'
+import {
+  discoverAgentCommand,
+  canDiscover,
+  executableMissing,
+  UnsupportedAgentLauncher,
+} from '../domain/session/discovery.ts'
 import { catalogCommands } from '../domain/session/registry-versions.ts'
 import { AgentHealth } from './health.ts'
 import { renameAgent } from './rename-agent.ts'
@@ -246,14 +251,13 @@ export class AcpRemoteService extends TypertRemoteService {
         if (signal.aborted) throw unavailable()
         authorize()
         try {
-          if (managedBridge(command, {}, subprocess.seam)) {
-            await agentCommand({ command, pin: false }, {}, subprocess.seam, signal)
+          if (canDiscover(command, {}, subprocess.seam)) {
+            await discoverAgentCommand({ command, pin: false }, {}, subprocess.seam, signal)
           } else await subprocess.seam.resolveExecutable(command, {}, signal)
           return { id, command }
         } catch (error) {
           // A disconnected executor cannot tell us that a program is missing.
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'SUBPROCESS_EXECUTABLE_NOT_FOUND')
-            continue
+          if (executableMissing(error) || error instanceof UnsupportedAgentLauncher) continue
           controller.abort()
           throw unavailable()
         }

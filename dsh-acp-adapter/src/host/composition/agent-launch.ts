@@ -6,7 +6,8 @@ import { acpLaunchEnvironment, profileLauncher } from '../../domain/session/laun
 import { buildAcpSpawnPlan } from '../../domain/policy/sandbox.ts'
 import type { AcpRuntimeLaunch } from '../../runtime/session/session-runtime.ts'
 import { prepareAgyPreToolUseLaunch } from '../../runtime/process/agy-pre-tool-use.ts'
-import { agentCommand, agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
+import { prepareAgentCommand } from '../../domain/session/discovery.ts'
+import { agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
 
 /** Python falls back to OS proxy settings only when no environment proxy wins. */
@@ -61,7 +62,7 @@ export async function prepareAgentLaunch(
   if (runtime === 'antigravity' && hasExplicitProxyEnvironment(env))
     env = loopbackEnvironment(env, ['localhost', '127.0.0.1'])
   const launcher = profileLauncher(runtime ?? '', config)
-  const prefix = await agentCommand(launcher, env, host?.subprocess, host?.signal)
+  const prefix = await prepareAgentCommand(launcher, env, host?.subprocess, host?.signal)
   const plan = buildAcpSpawnPlan({
     mode: 'danger-full-access',
     argv: [...prefix, ...config.args],

@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { join, dirname, delimiter } from 'node:path'
 import { agentCommand } from '../../../src/runtime/process/agent-command.ts'
 import type { SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
 import { pinnedAdapterVersion } from '../../../src/runtime/process/adapter-version.ts'
+import { discoverAgentCommand, prepareAgentCommand } from '../../../src/domain/session/discovery.ts'
+import { homedir } from 'node:os'
 
 const local: SubprocessSeam = { localExecution: true, spawn: vi.fn(), resolveExecutable: vi.fn() }
 
@@ -30,5 +32,50 @@ describe('local managed ACP bridges', () => {
       '/custom/codex-acp',
     ])
     await expect(agentCommand(bare, {}, local, AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' })
+  })
+})
+
+describe('desktop Agent detection', () => {
+  const missing = Object.assign(new Error('not found'), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
+  it.each(['agy', 'opencode', 'devin', 'grok', 'codebuddy', 'cursor-agent', 'gemini'])(
+    'finds %s on a Host with a minimal PATH, without spawning it',
+    async (command) => {
+      const dir = join(homedir(), '.local/bin')
+      const path = join(dir, command)
+      const resolveExecutable = vi.fn(async (name: string, env?: Readonly<Record<string, string>>) => {
+        expect(name).toBe(command)
+        if (!env?.PATH) throw missing
+        const dirs = env.PATH.split(delimiter)
+        expect(dirs).toContain(dir)
+        expect(dirs).not.toContain('.')
+        expect(dirs.join(' ')).not.toMatch(/\.lody|node_modules|other-profile/)
+        return path
+      })
+      const prefix = await discoverAgentCommand(
+        { command, pin: false },
+        { HOME: '/other-profile' },
+        { ...local, resolveExecutable },
+      )
+      expect(prefix).toEqual([path])
+      expect(resolveExecutable).toHaveBeenCalledTimes(2)
+      expect(local.spawn).not.toHaveBeenCalled()
+    },
+  )
+  it('keeps a confirmed miss distinct from a protocol error', async () => {
+    const resolveExecutable = vi.fn().mockRejectedValue(missing)
+    await expect(
+      prepareAgentCommand({ command: 'grok', pin: false }, {}, { ...local, resolveExecutable }),
+    ).rejects.toMatchObject({ kind: 'spawn-failure' })
+    expect(resolveExecutable).toHaveBeenCalledTimes(2)
+  })
+  it('does not retry failed providers or search local directories for remote/custom commands', async () => {
+    const resolveExecutable = vi.fn().mockRejectedValue(new Error('transport failed'))
+    const launcher = { command: 'grok', pin: false }
+    const host = { ...local, resolveExecutable }
+    await expect(discoverAgentCommand(launcher, {}, host)).rejects.toThrow('transport failed')
+    expect(await discoverAgentCommand(launcher, {}, { spawn: local.spawn, resolveExecutable })).toEqual(['grok'])
+    expect(await discoverAgentCommand(launcher, { PATH: '/custom' }, host)).toEqual(['grok'])
+    expect(await discoverAgentCommand({ ...launcher, command: 'my-wrapper' }, {}, host)).toEqual(['my-wrapper'])
+    expect(resolveExecutable).toHaveBeenCalledOnce()
   })
 })

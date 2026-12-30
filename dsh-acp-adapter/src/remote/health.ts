@@ -9,7 +9,8 @@ import { supportedCliReviewer, matchesReviewer, reviewModelValidators } from '..
 import { acpModelSelection } from '../contract/model-selection.ts'
 import { reviewIdentity } from '../domain/session/review-identity.ts'
 import { profileLaunchIdentityHash, profileLauncher } from '../domain/session/launch-fingerprint.ts'
-import { agentCommand, agentCommandEnvironment, managedBridge } from '../runtime/process/agent-command.ts'
+import { discoverAgentCommand, canDiscover } from '../domain/session/discovery.ts'
+import { agentCommandEnvironment } from '../runtime/process/agent-command.ts'
 import { acpProbeConfigKey, catalogIdOf } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
@@ -164,8 +165,8 @@ export class AgentHealth {
         const command =
           subprocess.ok &&
           subprocess.seam.localExecution &&
-          (launcher.pin || managedBridge(launcher.command, searchEnv, subprocess.seam))
-            ? await agentCommand(launcher, searchEnv, subprocess.seam, signal).catch(() => null)
+          (launcher.pin || canDiscover(launcher.command, searchEnv, subprocess.seam))
+            ? await discoverAgentCommand(launcher, searchEnv, subprocess.seam, signal).catch(() => null)
             : config.command
         const executable = !!command && (Array.isArray(command) || (await checkExecutable(command, searchEnv, signal)))
         signal.throwIfAborted()

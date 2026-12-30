@@ -2,6 +2,7 @@ import { user } from '../../support/profile-adapter.ts'
 import { createLiveSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { withSessionFacts } from '../../support/session-facts.ts'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { sharedTestSubprocess } from '../../fixtures/subprocess-seam-testing.ts'
 import { BlockAssembler, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
@@ -463,7 +464,9 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     { cached: 'absent', measured: false, selected: true, module: false, remote: false },
     { cached: 'absent', measured: true, selected: false, module: false, remote: false },
   ])('project launch $cached, measured=$measured, selected=$selected, remote=$remote', async (test) => {
-    const probe = vi.fn(async () => process.execPath)
+    const binary = join(tmpdir(), process.platform === 'win32' ? 'opencode.exe' : 'opencode')
+    const lookup = vi.fn(async () => binary)
+    const spawn = vi.fn()
     const directory = tmpdir()
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
@@ -490,7 +493,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         seam: {
           ...local,
           localExecution: true,
-          resolveExecutable: probe,
+          resolveExecutable: lookup,
+          spawn,
         },
       },
       () => input,
@@ -511,7 +515,7 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
         start: async () => {
           const launch = await options.prepareLaunch(options.config, options.cwd)
           try {
-            expect(launch.spawnPlan?.argv).toEqual(['opencode', 'acp'])
+            expect(launch.spawnPlan?.argv).toEqual([binary, 'acp'])
             expect(launch.spawnPlan?.env.OPENCODE_CONFIG_CONTENT).toBe(originalConfig)
           } finally {
             await launch.close?.()
@@ -537,7 +541,8 @@ describe('AcpProfileAdapter generation and dispatch boundaries', () => {
     for await (const _chunk of adapter.stream(request('project-launch', [message]))) {
       /* drain */
     }
-    expect(probe).not.toHaveBeenCalled()
+    expect(lookup).toHaveBeenCalledExactlyOnceWith('opencode', {}, expect.any(AbortSignal))
+    expect(spawn).not.toHaveBeenCalled()
     expect(prompts).toBe(1)
   })
 
