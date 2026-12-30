@@ -9,7 +9,7 @@ import { supportedCliReviewer, matchesReviewer, reviewModelValidators } from '..
 import { acpModelSelection } from '../contract/model-selection.ts'
 import { reviewIdentity } from '../domain/session/review-identity.ts'
 import { profileLaunchIdentityHash, profileLauncher } from '../domain/session/launch-fingerprint.ts'
-import { windowsAgentCommand } from '../runtime/process/windows-npm-launch.ts'
+import { agentCommand, agentCommandEnvironment, managedBridge } from '../runtime/process/agent-command.ts'
 import { acpProbeConfigKey, catalogIdOf } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
@@ -162,8 +162,10 @@ export class AgentHealth {
         const { subprocess, checkExecutable } = this.resolved
         const launcher = profileLauncher(id, config)
         const command =
-          launcher.pin && subprocess.ok && subprocess.seam.localExecution
-            ? await windowsAgentCommand(launcher, searchEnv, subprocess.seam, signal).catch(() => null)
+          subprocess.ok &&
+          subprocess.seam.localExecution &&
+          (launcher.pin || managedBridge(launcher.command, searchEnv, subprocess.seam))
+            ? await agentCommand(launcher, searchEnv, subprocess.seam, signal).catch(() => null)
             : config.command
         const executable = !!command && (Array.isArray(command) || (await checkExecutable(command, searchEnv, signal)))
         signal.throwIfAborted()
@@ -179,7 +181,9 @@ export class AgentHealth {
         const cachedAgentVersion = result?.kind === 'ok' ? result.agentInfo?.version?.trim() || null : null
         const version =
           cachedAgentVersion ??
-          (recheck && executable && current(id) ? await this.readVersion(command, searchEnv, signal) : null)
+          (recheck && executable && current(id)
+            ? await this.readVersion(command, agentCommandEnvironment(command, searchEnv), signal)
+            : null)
         // Readiness is the last completed outcome for this exact configuration.
         // Runtime consumers independently re-probe after their bounded TTL.
         // 版本参考共用同一绑定事实：runtime 绑定 → catalogIdOf → 快照

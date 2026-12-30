@@ -1,3 +1,4 @@
+import { defaultBridge, pinnedAdapterVersion } from '../../runtime/process/adapter-version.ts'
 import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
@@ -9,7 +10,12 @@ import { acpCanonicalHash16 } from '../../persistence/sidecar.ts'
 /** Only review consent depends on CLI routing files. Do not open a credential file
  * during discovery or invalidate ordinary session bindings on a settings edit. */
 export function reviewIdentity(id: string, profile: AcpAgentConfig): string | undefined {
-  const launch = profileLaunchIdentityHash(id, profile)
+  const base = profileLaunchIdentityHash(id, profile)
+  // A PATH wrapper's approval consent must not transfer to a new managed runtime.
+  const bridge = defaultBridge(profile.command, profile.env)
+  const launch = bridge
+    ? acpCanonicalHash16([base, bridge, pinnedAdapterVersion('@agentclientprotocol/' + bridge)])
+    : base
   const source = cliReviewer(id, profile)
   if (source !== 'claude' && source !== 'codex') return launch
   const env = profile.env

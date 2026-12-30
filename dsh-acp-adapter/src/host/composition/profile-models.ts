@@ -7,7 +7,7 @@ import type { AcpStubAgentConfig } from '../../domain/session/agent-config.ts'
 import type { AcpLogFields } from '../../domain/observability/logging.ts'
 import type { SubprocessSeamResolution } from '../../runtime/process/subprocess.ts'
 import { acpLaunchEnvironment, profileLauncher } from '../../domain/session/launch-fingerprint.ts'
-import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
+import { agentCommand, agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
 import { buildAcpSpawnPlan } from '../../domain/policy/sandbox.ts'
 import {
   acpModelConfigOption,
@@ -108,11 +108,11 @@ export function createNativeProfileProbe(
         runtime: effectiveRuntimeOf(profileId, probeConfig),
       })
       const launcher = profileLauncher(profileId, probeConfig)
-      const prefix = await windowsAgentCommand(launcher, env, subprocess.ok ? subprocess.seam : undefined)
+      const prefix = await agentCommand(launcher, env, subprocess.ok ? subprocess.seam : undefined)
       const plan = buildAcpSpawnPlan({
         mode: 'danger-full-access',
         argv: [...prefix, ...argv.slice(1)],
-        env,
+        env: agentCommandEnvironment(prefix, env),
       })
       return {
         plan,

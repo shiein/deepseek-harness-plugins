@@ -103,6 +103,8 @@
     "typecheck:e2e": "node scripts/typecheck-e2e.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/claude-agent-acp": "0.120.1",
+    "@agentclientprotocol/codex-acp": "2.18.0",
     "@agentclientprotocol/sdk": "2.13.2",
     "@hono/node-server": "2.2.0",
     "@modelcontextprotocol/client": "2.5.0",

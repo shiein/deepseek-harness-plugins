@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import type { Readable, Writable } from 'node:stream'
 import type { AcpAgentConfig } from '../../contract/agent-config.ts'
 import type { SubprocessSeam } from '../../runtime/process/subprocess.ts'
-import { windowsAgentCommand } from '../../runtime/process/windows-npm-launch.ts'
+import { agentCommand, agentCommandEnvironment } from '../../runtime/process/agent-command.ts'
 import { stopSubprocess } from '../../runtime/process/cleanup.ts'
 import { agyUsageFields, agyUsageFailure, codexFields, devinPlan, record, type AccountFields } from './fields.ts'
 
@@ -108,15 +108,15 @@ export async function readAccountCli(
   const pin =
     provider !== 'antigravity' &&
     (provider === 'devin' || platform === 'win32' || !isStandardCodexLauncher(profile.command))
-  const prefix = await windowsAgentCommand(
-    { command: profile.command, pin, provider },
-    profile.env,
-    seam,
-    signal,
-    platform,
-  )
+  const prefix = await agentCommand({ command: profile.command, pin, provider }, profile.env, seam, signal, platform)
   signal.throwIfAborted()
-  const handle = seam.spawn({ argv: [...prefix, ...args], env: profile.env, cwd: tmpdir(), graceMs: 300, signal })
+  const handle = seam.spawn({
+    argv: [...prefix, ...args],
+    env: agentCommandEnvironment(prefix, profile.env),
+    cwd: tmpdir(),
+    graceMs: 300,
+    signal,
+  })
   const done = handle.done.catch(() => null)
   const { stdin, stdout, stderr } = handle
   const stopped = Promise.withResolvers<null>()

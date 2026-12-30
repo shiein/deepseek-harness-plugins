@@ -276,7 +276,16 @@ describe.runIf(['linux', 'darwin'].includes(process.platform))('isolated Codex r
     expect(launches).toHaveLength(2)
     expect(new Set(launches.map((x) => x.cwd)).size).toBe(2)
     for (const launch of launches) {
-      expect(launch.argv.slice(1, 4)).toEqual(['cli', 'app-server', '--stdio'])
+      expect(launch.argv[1]).toMatch(/\/codex-acp\/dist\/index\.js$/)
+      expect(launch.argv.slice(2)).toEqual([
+        'cli',
+        'app-server',
+        '--stdio',
+        '--disable',
+        'plugins',
+        '--disable',
+        'apps',
+      ])
       expect(launch.env?.OPENAI_API_KEY).toBeUndefined()
       expect(existsSync(launch.cwd)).toBe(false)
     }

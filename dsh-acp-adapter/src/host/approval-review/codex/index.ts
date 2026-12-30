@@ -3,6 +3,7 @@ import { homedir, tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { ApprovalReviewError } from '../../../contract/approval-review.ts'
 import { isCodexReviewModel, isLocalCodexReviewProfile } from '../../../contract/codex-review.ts'
+import { agentCommand, agentCommandEnvironment, managedBridge } from '../../../runtime/process/agent-command.ts'
 import { stopSubprocess } from '../../../runtime/process/cleanup.ts'
 import type { ApprovalReviewRequest } from '../backend.ts'
 import { IsolatedCliReviewer, type IsolatedReviewRequest } from '../isolated-cli.ts'
@@ -41,16 +42,18 @@ export class CodexReviewer extends IsolatedCliReviewer {
 
   protected async run({ profile, model, beforeInference, inference, signal }: IsolatedReviewRequest, prompt: string) {
     const env = codexEnvironment(profile)
-    const command = await this.subprocess.resolveExecutable(profile.command, env, signal)
+    const [command, ...prefix] = managedBridge(profile.command, env, this.subprocess)
+      ? await agentCommand({ command: profile.command, pin: true }, env, this.subprocess, signal)
+      : ([await this.subprocess.resolveExecutable(profile.command, env, signal)] as const)
     if (!isAbsolute(command)) throw unavailable()
     const binary = await realpath(command)
     const cwd = await mkdtemp(join(await realpath(tmpdir()), 'dsh-acp-codex-review-'))
     try {
       signal.throwIfAborted()
       const handle = privateReviewSubprocess(this.subprocess).spawn({
-        argv: [binary, 'cli', 'app-server', '--stdio', '--disable', 'plugins', '--disable', 'apps'],
+        argv: [binary, ...prefix, 'cli', 'app-server', '--stdio', '--disable', 'plugins', '--disable', 'apps'],
         cwd,
-        env,
+        env: agentCommandEnvironment([command, ...prefix], env),
         signal,
         graceMs: 500,
       })
