@@ -318,9 +318,11 @@ export class AcpHandoffs extends Service {
     }
   }
 
-  /** Only the immediately preceding private A → B transfer can offer a return.
-   * A must still own its original log and may not already have an inbound grant. */
+  /** Repeated returns are allowed only between completed private switches.
+   * A manual history grant always keeps exclusive ownership of its destination. */
   private returnSource(parent: HandoffRecord, target: AcpHandoffTarget) {
+    const latest = this.store.readHandoff(parent.sourceSessionId)
+    const inbound = this.store.readHandoff(parent.sourceSessionId, undefined, true)
     if (
       !parent.excerpt ||
       parent.phase !== 'completed' ||
@@ -330,8 +332,8 @@ export class AcpHandoffs extends Service {
       !this.sameProfiles(parent) ||
       parent.sourceProvider !== target.provider ||
       parent.sourceModel !== target.model ||
-      this.store.readHandoff(parent.sourceSessionId)?.id !== parent.id ||
-      this.store.readHandoff(parent.sourceSessionId, undefined, true)
+      (latest?.id !== parent.id && latest?.id !== inbound?.id) ||
+      (inbound && (!parent.inline || !inbound.inline || inbound.phase !== 'completed' || inbound.allowHistory))
     )
       return
     const original = this.ctx.get('agents', false)?.get(SessionId(parent.sourceSessionId))
@@ -434,6 +436,7 @@ export class AcpHandoffs extends Service {
           parent.destinationSessionId === sessionId &&
           parent.target.provider === source.provider &&
           parent.target.model === source.model &&
+          (inline || !this.store.readHandoff(parent.sourceSessionId, undefined, true)) &&
           this.returnSource(parent, command.target) &&
           sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd))
         ) {
@@ -825,7 +828,12 @@ export class AcpHandoffs extends Service {
       const delivery = this.checkedDelivery(record, inputBudget)
       // This decision is committed before the real first input. A crash between the two leaves a
       // visible interrupted operation; an unknown delivery must never be billed a second time.
-      const queued = this.store.writeHandoff({ ...record, destinationSessionId: id, phase: 'queued' })
+      const queued = this.store.writeHandoff({
+        ...record,
+        ...(record.inline && parent && { requestedDestinationId: id }),
+        destinationSessionId: id,
+        phase: 'queued',
+      })
       agent.followup(
         createUserMessage({
           source: {

@@ -278,6 +278,31 @@ it('requires a genuine typed turn on a private inline transfer and only returns 
   expect(back.document).toContain('Task B')
   expect(back.document).toContain('Answer B')
   expect(back.document).not.toMatch(/Local notes|document|Current user request/)
+  const backSent = await f.service.action(
+    id,
+    { ...send, kind: 'return', id: back.id, revision: back.revision, document: back.document, instruction: 'Task A2' },
+    f.allow,
+  )
+  expect(backSent?.destinationSessionId).toBe('original')
+  f.source.finish('A2 response')
+  for (const event of f.source.events)
+    if (event.type.endsWith('/message')) Object.assign(event, { surfaceOp: 'append' })
+  f.listModels.mockResolvedValue([{ id: f.target.model }])
+  const again = (await f.service.action('original', { ...request, id: randomUUID() }, f.allow))!
+  expect(again.canReturn).toBe(true)
+  expect(again.document).toContain('Task A2')
+  expect(again.document).toContain('A2 response')
+  expect(again.document).not.toMatch(/Task B|Answer B|Local notes/)
+  const last = await f.service.action(
+    'original',
+    { ...send, kind: 'return', id: again.id, revision: again.revision, document: again.document, instruction: 'New B' },
+    f.allow,
+  )
+  expect(last?.destinationSessionId).toBe(id)
+  expect(f.store.readHandoff(id, undefined, true)?.id).toBe(again.id)
+  expect(f.store.readHandoff(id, draft.id)?.id).toBe(draft.id)
+  expect(f.create).toHaveBeenCalledOnce()
+  expect(await f.service.historyFor(id)).toBeUndefined()
 })
 
 async function returnFixture() {

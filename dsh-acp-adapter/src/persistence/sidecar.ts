@@ -1964,20 +1964,26 @@ class SidecarStore implements AcpSidecar {
     const db = this.openIfExists()
     if (!db) return undefined
     const row = destinationOnly
-      ? db.prepare('SELECT payload FROM session_handoffs WHERE destination = ?').get(sessionId)
+      ? db
+          .prepare(
+            `SELECT payload FROM session_handoffs WHERE json_extract(payload, '$.destinationSessionId') = ? ORDER BY rowid DESC LIMIT 1`,
+          )
+          .get(sessionId)
       : id === undefined
         ? db
             .prepare(
               `SELECT payload FROM session_handoffs
             WHERE rowid = (SELECT MAX(rowid) FROM session_handoffs WHERE source = ?)
-               OR destination = ?
+               OR rowid = (SELECT MAX(rowid) FROM session_handoffs WHERE json_extract(payload, '$.destinationSessionId') = ?)
             ORDER BY CASE WHEN json_extract(payload, '$.phase') IN ('summarizing','draft','queued') THEN 0
                           WHEN source = ? AND json_extract(payload, '$.phase') = 'interrupted' THEN 1
-                          WHEN destination = ? THEN 2 ELSE 3 END, rowid DESC LIMIT 1`,
+                          WHEN json_extract(payload, '$.destinationSessionId') = ? THEN 2 ELSE 3 END, rowid DESC LIMIT 1`,
             )
             .get(sessionId, sessionId, sessionId, sessionId)
         : db
-            .prepare('SELECT payload FROM session_handoffs WHERE id = ? AND (source = ? OR destination = ?)')
+            .prepare(
+              `SELECT payload FROM session_handoffs WHERE id = ? AND (source = ? OR json_extract(payload, '$.destinationSessionId') = ?)`,
+            )
             .get(id, sessionId, sessionId)
     return row ? handoffRecordSchema.parse(JSON.parse(String(row.payload))) : undefined
   }
@@ -1985,11 +1991,17 @@ class SidecarStore implements AcpSidecar {
   writeHandoff(record: HandoffRecord): HandoffRecord {
     const next = handoffRecordSchema.parse({ ...record, revision: record.revision + 1 })
     const db = this.ensureDb()
+    // The unique destination column reserves a potential history grant. Returning
+    // user turns never grant history, but remain addressable by the receipt index.
+    const returning = next.inline && next.returnOf && next.destinationSessionId
+    if (returning && (next.allowHistory || next.requestedDestinationId !== returning))
+      throw new Error('Invalid inline return receipt')
+    const destination = returning ? null : next.destinationSessionId
     if (record.revision === 0) {
       db.prepare('INSERT INTO session_handoffs(id, source, destination, revision, payload) VALUES (?, ?, ?, ?, ?)').run(
         next.id,
         next.sourceSessionId,
-        next.destinationSessionId,
+        destination,
         next.revision,
         JSON.stringify(next),
       )
@@ -1998,14 +2010,7 @@ class SidecarStore implements AcpSidecar {
         .prepare(
           'UPDATE session_handoffs SET destination = ?, revision = ?, payload = ? WHERE id = ? AND source = ? AND revision = ?',
         )
-        .run(
-          next.destinationSessionId,
-          next.revision,
-          JSON.stringify(next),
-          next.id,
-          next.sourceSessionId,
-          record.revision,
-        )
+        .run(destination, next.revision, JSON.stringify(next), next.id, next.sourceSessionId, record.revision)
       if (!changes) throw new Error('The handoff changed. Reload its current state.')
     }
     return next

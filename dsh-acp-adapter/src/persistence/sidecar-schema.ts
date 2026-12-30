@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS session_handoffs (
   revision INTEGER NOT NULL, payload TEXT NOT NULL
 ) STRICT;
 CREATE INDEX IF NOT EXISTS session_handoffs_source ON session_handoffs(source);
+CREATE INDEX IF NOT EXISTS session_handoffs_received ON session_handoffs(json_extract(payload, '$.destinationSessionId'));
 CREATE TABLE IF NOT EXISTS dispatch_ledger (
   dsh_session_id TEXT NOT NULL,
   dispatch_key TEXT NOT NULL,
