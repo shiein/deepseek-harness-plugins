@@ -166,6 +166,30 @@ function fixture(
   }
 }
 
+it('holds native submission across the local picker and restoration and releases all holds on withdrawal', async () => {
+  const source = { provider: 'acp-devin', model: 'a' }
+  const target = { provider: 'acp-codex', model: 'b' }
+  const f = fixture({ projection: { lastUsed: source, next: source } })
+  const release = vi.fn()
+  const hold = vi.fn(() => release)
+  const coordinator = new CrossBackendCoordinator(f.ctx, f.routes, undefined, { from: () => vi.fn() } as never, hold)
+  const stop = coordinator.start()
+  const directory = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const unwatch = coordinator.watchPicker('session-1', directory as never)
+  directory.set({ status: 'selecting', pending: target })
+  expect(hold).toHaveBeenCalledOnce()
+  f.projection.set({ lastUsed: source, next: target })
+  directory.set({ status: 'ready', pending: null })
+  await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.inline).toBe(true))
+  expect(hold).toHaveBeenCalledTimes(2)
+  expect(release).toHaveBeenCalledOnce()
+  f.routes.set({ providers: ['acp-devin'], historicalProviders: [] })
+  expect(release).toHaveBeenCalledTimes(2)
+  unwatch()
+  stop()
+  expect(release).toHaveBeenCalledTimes(2)
+})
+
 it('requires an explicit handoff choice after this window selects a different backend', async () => {
   const source = { provider: 'native', model: 'model-a' }
   const target = { provider: 'acp-devin', model: 'new' }

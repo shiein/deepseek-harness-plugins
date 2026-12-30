@@ -521,7 +521,12 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   )
   ctx.on('connection/reset', () => handoffs.reconnect())
   ctx.effect(() => () => handoffs.dispose(), 'dsh-acp: session handoffs')
-  const coordinator = new CrossBackendCoordinator(ctx, managedRoutes.store, handoffs, navigation)
+  // Block the native Enter path during the picker RPC, restoration and draft
+  // preparation. The guard owns only its own block, never an approval's.
+  const switches = new RemovedAgentBlocks((id) => sessions.scope(id)?.get('conversation')?.blocks)
+  const holdInput = (id: SessionId) =>
+    switches.hold(id, ctx.locale.resolveText({ en: 'Switching Agent…', zh: '正在切换 Agent…' }))
+  const coordinator = new CrossBackendCoordinator(ctx, managedRoutes.store, handoffs, navigation, holdInput)
   ctx.slots.inject('conversation.input.dock', () =>
     ctx.slots.register(
       {
@@ -576,7 +581,11 @@ async function registerUi(ctx: ClientContext): Promise<void> {
             ),
           ),
         )
-        mounted.set(id, unmount)
+        const release = handoffs.get(id)?.inline ? holdInput(id as SessionId) : undefined
+        mounted.set(id, () => {
+          unmount()
+          release?.()
+        })
       }
     }
     const unsubscribe = handoffs.subscribe(sync)

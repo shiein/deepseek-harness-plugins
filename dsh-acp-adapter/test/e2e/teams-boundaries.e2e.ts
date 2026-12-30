@@ -505,6 +505,7 @@ it('keeps one ACP Agent across multiple models, isolates approvals and prevents 
       .getByLabel('Fixture codex · ACP', { exact: true })
       .getByRole('menuitemradio', { name: 'Mock Model B', exact: true })
       .click()
+    await leadChat.getByRole('button', { name: 'Other switch options', exact: true }).click({ timeout: 6000 })
     await dialog.getByRole('button', { name: 'Start blank', exact: true }).click()
     await send('E2E_MESSAGE')
     diagnostics.stage('cross-agent-new-session-done')

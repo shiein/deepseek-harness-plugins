@@ -126,6 +126,7 @@ export class CrossBackendCoordinator {
     string,
     { directory: HostObservable<ModelDirectoryState>; refs: number; stop: () => void }
   >()
+  private readonly switchBlocks = new Map<string, () => void>()
   private readonly ticketOpen = new Map<string, OpenDestination>()
   private pending: CrossBackendPending | null = null
   private created: readonly CreatedSession[] = []
@@ -154,6 +155,7 @@ export class CrossBackendCoordinator {
     },
     private readonly handoffs?: SessionHandoffClient,
     private readonly navigation?: ConversationNavigation,
+    private readonly holdInput?: (id: SessionId) => () => void,
   ) {}
 
   start(): () => void {
@@ -211,15 +213,36 @@ export class CrossBackendCoordinator {
       shared?.stop()
       this.pickerChoices.delete(sessionId)
       let previous = directory.getSnapshot().pending
-      const stop = directory.subscribe(() => {
+      let release: (() => void) | undefined
+      const unsubscribe = directory.subscribe(() => {
         const state = directory.getSnapshot()
+        if (!sameSelection(previous, state.pending)) {
+          release?.()
+          release = undefined
+          const last = this.observed.get(sessionId as SessionId)?.lastProjection?.lastUsed
+          if (
+            last &&
+            state.pending &&
+            last.provider !== state.pending.provider &&
+            this.ownsRoute(last.provider) &&
+            this.ownsRoute(state.pending.provider)
+          )
+            release = this.holdInput?.(sessionId as SessionId)
+        }
         if (state.pending && !sameSelection(previous, state.pending))
           this.pickerChoices.set(sessionId, { selection: state.pending, open: this.navigation?.from(sessionId) })
         else if (!state.pending && (state.status === 'error' || state.status === 'idle'))
           this.pickerChoices.delete(sessionId)
         previous = state.pending
       })
-      shared = { directory, refs: 0, stop }
+      shared = {
+        directory,
+        refs: 0,
+        stop: () => {
+          unsubscribe()
+          release?.()
+        },
+      }
       this.pickerWatches.set(sessionId, shared)
     }
     shared.refs++
@@ -242,7 +265,14 @@ export class CrossBackendCoordinator {
     return this.snapshot
   }
 
+  private releaseSwitch(key: string) {
+    const release = this.switchBlocks.get(key)
+    this.switchBlocks.delete(key)
+    release?.()
+  }
+
   private forget(key: string): void {
+    this.releaseSwitch(key)
     this.ticketOpen.delete(key)
     this.uncertainCreations.delete(key)
     this.ticketChecks.delete(key)
@@ -310,6 +340,7 @@ export class CrossBackendCoordinator {
   }
 
   private withdraw(key: string): void {
+    this.releaseSwitch(key)
     this.ticketOpen.delete(key)
     const pending = this.pending
     const child = this.tx.confirmedDestination(key)
@@ -605,6 +636,8 @@ export class CrossBackendCoordinator {
       location: location ?? {},
     }
     if (open) this.ticketOpen.set(ticket.key, open)
+    if (this.holdInput && open && source === 'active' && targetOwned && sourceProvider !== next.provider)
+      this.switchBlocks.set(ticket.key, this.holdInput(sessionId))
     // Track both the execution source and any previously pending selection
     // the stock picker would restore. A same-named replacement cannot inherit intent.
     const restoreOwned = this.ownsRoute(sourceSelection?.provider)
