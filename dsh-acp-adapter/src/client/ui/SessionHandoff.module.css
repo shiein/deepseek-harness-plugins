@@ -182,3 +182,31 @@
     font-size: 16px;
   }
 }
+
+.switchInput {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 3em;
+  max-height: 28dvh;
+  field-sizing: content;
+  resize: vertical;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  font: inherit;
+  line-height: 1.5;
+}
+.context {
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
+.context summary {
+  cursor: pointer;
+}
+.context pre {
+  max-height: 24dvh;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+}

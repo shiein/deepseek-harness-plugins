@@ -66,6 +66,8 @@ export class SessionHandoffClient {
   private connection = 0
   private stopped = false
 
+  // Only the initiating window may reopen the stock choices for this pick.
+  readonly options = new Map<string, () => void>()
   readonly connectionVersion = () => this.connection
 
   constructor(
@@ -228,6 +230,8 @@ export class SessionHandoffClient {
   private install(addressed: string, view: AcpHandoffView): void {
     if (this.stopped) return
     const previous = this.get(addressed)
+    if (previous && previous.id !== view.id) this.options.delete(previous.id)
+    if (view.phase !== 'draft') this.options.delete(view.id)
     if (previous?.id === view.id && previous.revision > view.revision) return
     if (
       previous?.id === view.id &&
@@ -272,11 +276,13 @@ export class SessionHandoffClient {
       if (id && this.get(id)?.id === record.id) this.views.delete(id)
     }
     for (const [revision, editor] of this.editors) if (editor.id === record.id) this.editors.delete(revision)
+    this.options.delete(record.id)
     this.openOnDraft.delete(record.id)
     for (const listener of this.listeners) listener()
   }
 
   reconnect(): void {
+    this.options.clear()
     this.connection++
     this.reads.clear()
     this.openOnDraft.clear()
@@ -284,6 +290,7 @@ export class SessionHandoffClient {
   }
 
   dispose(): void {
+    this.options.clear()
     this.stopped = true
     this.listeners.clear()
     this.views.clear()

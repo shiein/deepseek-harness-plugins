@@ -245,7 +245,8 @@ it('switches Devin to Codex with one local excerpt and no source summary request
 
 it('returns only the new Codex answer to the original Devin conversation', () => switchToCodex(true, true))
 
-async function switchToCodex(local: boolean, roundTrip = false) {
+it('switches inline without a modal and sends only the new turn on return', () => switchToCodex(true, true, true))
+async function switchToCodex(local: boolean, roundTrip = false, inline = false) {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
   try {
@@ -303,13 +304,20 @@ async function switchToCodex(local: boolean, roundTrip = false) {
       expect(await input.isEditable()).toBe(true)
       await expect.poll(() => host.ctx.agentDefaultModel.currentSelection()).toEqual(original)
     }
+    const compact = page.locator('[data-acp-switch]')
+    const message = compact.getByRole('textbox')
+    const options = compact.getByRole('button', { name: 'Other switch options' })
+    let start = 0
     const choose = async () => {
       await active.getByRole('button', { name: /^Select model/ }).click()
       await page.getByRole('menuitem', { name: /^Model/ }).click()
+      start = performance.now()
       await page
         .getByRole('menuitemradio', { name: 'Mock Model B', exact: true })
         .filter({ has: page.locator('[data-provider-id="acp-codex"]') })
         .click()
+      if (inline) return
+      await options.click({ timeout: 4000 })
       await dialog.waitFor()
     }
     const restore = async () => {
@@ -317,6 +325,61 @@ async function switchToCodex(local: boolean, roundTrip = false) {
       await checkSource()
     }
     await choose()
+    if (inline) {
+      await message.waitFor({ timeout: 4000 })
+      const readyMs = performance.now() - start
+      expect(await dialog.count()).toBe(0)
+      expect(await message.inputValue()).toBe('')
+      expect(await message.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
+      await page.setViewportSize({ width: 390, height: 844 })
+      expect(await compact.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+      await page.setViewportSize({ width: 1680, height: 1000 })
+      expect(prompts('codex')).toHaveLength(0)
+      expect(prompts('devin')).toHaveLength(1)
+      await capture('inline')
+      await message.fill('NEW_TASK_B')
+      const done = host.whenTurnSettled()
+      start = performance.now()
+      await message.press('Enter')
+      await active.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor({ timeout: 8000 })
+      const visibleMs = performance.now() - start
+      const destination = await done
+      await active.getByText('NEW_TASK_B', { exact: true }).waitFor({ timeout: 3000 })
+      expect(prompts('codex')).toHaveLength(1)
+      expect(prompts('codex')[0]).toContain('SOURCE_ONLY')
+      expect(prompts('codex')[0]).not.toMatch(/DRAFT-A|read_handoff_history/)
+      expect(host.ctx.tools.get('read_handoff_history', required(host.ctx.agents.get(destination)))).toBeUndefined()
+      await active.getByRole('button', { name: /^Select model/ }).click()
+      await page.getByRole('menuitem', { name: /^Model/ }).click()
+      start = performance.now()
+      await page
+        .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
+        .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
+        .click()
+      await message.waitFor({ timeout: 4000 })
+      const backReadyMs = performance.now() - start
+      expect(await page.getByRole('dialog').count()).toBe(0)
+      expect(await compact.innerText()).toContain('Resume with')
+      await message.fill('NEW_TASK_A')
+      const back = host.whenTurnSettled()
+      start = performance.now()
+      await message.press('Enter')
+      expect(await back).toBe(source)
+      await active.getByText('NEW_TASK_A', { exact: true }).waitFor({ timeout: 3000 })
+      const returnMs = performance.now() - start
+      await checkSource()
+      const logs = prompts('devin')
+      expect(logs).toHaveLength(2)
+      expect(logs[1]).toContain('NEW_TASK_B')
+      expect(logs[1]).toContain('E2E_DONE mock-model-b')
+      expect(logs[1]).not.toMatch(/DRAFT-A|SOURCE_ONLY|read_handoff_history/)
+      const ids = logs.map((line) => / session=(\S+)/.exec(line)?.[1])
+      expect(ids[0]).toBeTruthy()
+      expect(ids[0]).toBe(ids[1])
+      if (evidence)
+        writeFileSync(join(evidence, 'inline.json'), JSON.stringify({ readyMs, visibleMs, backReadyMs, returnMs }))
+      return
+    }
     await page.keyboard.press('Escape')
     await dialog.waitFor({ state: 'hidden' })
     await checkSource()
@@ -369,6 +432,7 @@ async function switchToCodex(local: boolean, roundTrip = false) {
         .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
         .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
         .click()
+      await options.click()
       await page.getByRole('button', { name: 'Quick handoff', exact: true }).click()
       await document.waitFor({ timeout: 8000 })
       expect(await document.inputValue()).toContain('E2E_DONE mock-model-b')

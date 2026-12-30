@@ -9,6 +9,7 @@ import {
   useSyncExternalStore,
   type ChangeEvent,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
   type RefObject,
 } from 'react'
@@ -433,7 +434,7 @@ function Draft({
       return false
     }
   }
-  const finish = async (kind: 'send' | 'return' | 'cancel') => {
+  const finish = async (kind: 'send' | 'return' | 'cancel', afterCancel?: () => void) => {
     if (closed || submitting.current || conflict) return
     submitting.current = true
     setSending(kind !== 'cancel')
@@ -452,7 +453,10 @@ function Draft({
           },
           revision,
         )
-      else await client.change(sessionId, { kind, id: record.id, revision: revision.current }, revision)
+      else {
+        await client.change(sessionId, { kind, id: record.id, revision: revision.current }, revision)
+        if (client.get(sessionId)?.phase === 'cancelled') afterCancel?.()
+      }
     } catch (err) {
       if (kind !== 'cancel' && alive.current) setFields((current) => ({ ...current, allowHistory: false }))
       // An interrupted reply can follow an accepted prompt. Read its durable state before offering Send again.
@@ -527,6 +531,112 @@ function Draft({
     closed || manual || conflict || unconfirmed || issue === 'handoffSaveFailed' || issue === 'handoffTargetUnavailable'
   const showSend = !closed && !conflict && !unconfirmed
   const canSend = showSend && !busy && Boolean(fields.document.trim())
+  if (record.inline && record.excerpt) {
+    const options = client.options.get(record.id)
+    const submit = () => {
+      if (canSend && fields.instruction.trim()) void finish(record.canReturn ? 'return' : 'send')
+    }
+    const placeholder = t('switchMessage', { target: targetName })
+    const empty = !fields.instruction
+    return h(
+      'form',
+      {
+        className: css.editor,
+        'data-acp-switch': '',
+        onSubmit: (e: FormEvent) => {
+          e.preventDefault()
+          submit()
+        },
+      },
+      h(
+        'div',
+        { className: css.header },
+        h('strong', null, id && profileIcon(id, profile, 18), targetName),
+        options &&
+          empty &&
+          h(
+            Button,
+            {
+              type: 'button',
+              size: 'sm',
+              variant: 'outline',
+              disabled: busy || !!issue,
+              onClick: () => void finish('cancel', options),
+            },
+            t('switchOptions'),
+          ),
+      ),
+      h('textarea', {
+        className: css.switchInput,
+        autoFocus: true,
+        rows: 2,
+        placeholder,
+        'aria-label': placeholder,
+        value: fields.instruction,
+        readOnly: !showSend || busy,
+        onChange: (event: ChangeEvent<HTMLTextAreaElement>) => edit({ instruction: event.target.value }),
+        onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement>) => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return
+          if (event.key === 'Escape' && empty) {
+            event.preventDefault()
+            void finish('cancel')
+          }
+          if (event.key === 'Enter' && !event.shiftKey) {
+            event.preventDefault()
+            if (!event.repeat) submit()
+          }
+        },
+      }),
+      issue &&
+        h(
+          'div',
+          { role: 'alert', className: css.error, ref: conflictNotice },
+          t(issue),
+          !closed && h(Button, { type: 'button', disabled: busy, onClick: () => void reload() }, t('handoffReload')),
+        ),
+      h(
+        'div',
+        { className: css.header },
+        h(
+          'details',
+          { className: css.context },
+          h('summary', null, t(record.canReturn ? 'switchDelta' : 'switchContext', { count: record.excerpt.included })),
+          h('pre', null, fields.document),
+        ),
+        h(
+          'div',
+          { className: css.actions },
+          closed
+            ? h(Button, { type: 'button', onClick: () => client.closeEditor(revision) }, t('handoffCloseCopy'))
+            : empty
+              ? h(
+                  Button,
+                  {
+                    type: 'button',
+                    variant: 'outline',
+                    disabled: busy || conflict || unconfirmed,
+                    onClick: () => void finish('cancel'),
+                  },
+                  t('cancel'),
+                )
+              : h(DiscardDraft, {
+                  t,
+                  editing: true,
+                  conflictNotice,
+                  revision: record.revision,
+                  disabled: busy || conflict || unconfirmed,
+                  onDiscard: () => void finish('cancel'),
+                }),
+          !closed &&
+            h(
+              Button,
+              { variant: 'primary', type: 'submit', disabled: !canSend || !fields.instruction.trim() },
+              t(sending ? 'handoffSending' : 'handoffSend'),
+            ),
+        ),
+      ),
+    )
+  }
   return h(
     'form',
     {

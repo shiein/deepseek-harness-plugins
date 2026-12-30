@@ -830,6 +830,10 @@ const zh = {
   unroutedHistoryOpen: '打开已创建的会话',
   unroutedHistoryHint: '要继续这段对话，请在下方选择非 ACP 模型。默认 ACP 智能体需要独立会话。',
   crossBackendKeepModel: '保留当前模型',
+  switchContext: '发送时附带 {count} 条历史摘录',
+  switchDelta: '回到原会话，仅附带 {count} 条新增摘录',
+  switchMessage: '给 {target} 发消息',
+  switchOptions: '其他切换方式',
   handoffExcerpt: '快速交接',
   handoffExcerptHint: '本地摘录已完成的问答，不请求原模型。检查原文并编辑后再发送。',
   handoffExcerptFailed: '无法准备本地摘录。请确认会话未共享、已结束回复且在本机执行，并检查是否有可交接的文字。',
@@ -1798,6 +1802,10 @@ const en: Record<AcpLocaleKey, string> = {
   unroutedHistoryHint:
     'To continue this conversation, choose a non-ACP model below. The default ACP Agent needs a separate session.',
   crossBackendKeepModel: 'Keep the current model',
+  switchContext: 'Send with {count} excerpts',
+  switchDelta: 'Resume with {count} new excerpts only',
+  switchMessage: 'Message {target}',
+  switchOptions: 'Other switch options',
   handoffExcerpt: 'Quick handoff',
   handoffExcerptHint: 'Review and edit excerpts from completed turns. No request to the original model.',
   handoffExcerptFailed:

@@ -51,6 +51,7 @@ interface CrossBackendPending {
   readonly confirmable: boolean
   readonly busy: boolean
   readonly useDefault?: true
+  readonly inline?: true
   readonly canHandoff?: true
   readonly handoffError?: AcpLocaleKey
 }
@@ -330,21 +331,39 @@ export class CrossBackendCoordinator {
     }
   }
 
-  async beginHandoff(key: string, locale: 'zh' | 'en', kind: 'begin' | 'excerpt' = 'begin'): Promise<void> {
+  async beginHandoff(
+    key: string,
+    locale: 'zh' | 'en',
+    kind: 'begin' | 'excerpt' = 'begin',
+    inline = false,
+  ): Promise<void> {
     const pending = this.pending
     if (!pending?.canHandoff || !pending.confirmable || pending.busy || key !== pending.ticket.key || !this.handoffs)
       return
+    const id = inline ? randomUUID() : key
     this.pending = { ...pending, busy: true }
     this.emit()
     try {
       if (!(await this.verifyTicket(key))) throw new Error('Selection unavailable')
       if (this.disposed || this.pending?.ticket.key !== key) return
       const draft = this.ticketOpen.get(key)
+      const check = this.ticketChecks.get(key)
+      if (inline && check)
+        this.handoffs.options.set(id, () => {
+          if (this.disposed) return
+          this.ticketChecks.set(key, check)
+          if (draft) this.ticketOpen.set(key, draft)
+          const { inline: _, ...manual } = pending
+          if (this.pending) this.queued.push(manual)
+          else this.pending = manual
+          this.emit()
+        })
       await this.handoffs.begin(
         pending.ticket.sourceSessionId,
         {
           kind,
-          id: key,
+          id,
+          ...(inline && { inline: true as const }),
           locale,
           target: pending.ticket.targetSelection,
         },
@@ -354,6 +373,7 @@ export class CrossBackendCoordinator {
       this.forget(key)
       this.pending = this.queued.shift() ?? null
     } catch (error) {
+      if (inline) this.handoffs.options.delete(id)
       if (this.disposed || this.pending?.ticket.key !== key) return
       const code = error instanceof Error && 'code' in error ? error.code : undefined
       const handoffError =
@@ -700,7 +720,12 @@ export class CrossBackendCoordinator {
       source !== undefined &&
       source.provider !== ticket.targetSelection.provider &&
       row?.blank === false
-        ? { canHandoff: true as const }
+        ? {
+            canHandoff: true as const,
+            ...(this.ticketOpen.has(ticket.key) &&
+              this.ownsRoute(source.provider) &&
+              this.ownsRoute(ticket.targetSelection.provider) && { inline: true as const }),
+          }
         : {}),
       busy: false,
     }

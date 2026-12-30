@@ -87,7 +87,17 @@ export function CrossBackendModal({
     source && pending?.canHandoff ? [source] : [],
     'dshAcp/handoff',
   )
-  if (pending === null) return null
+  const inline =
+    pending?.inline &&
+    !pending.handoffError &&
+    pending.canHandoff &&
+    pending.failure === null &&
+    access.allows(pending.ticket.sourceSessionId)
+  useEffect(() => {
+    if (inline && pending && !pending.busy && access.allows(pending.ticket.sourceSessionId))
+      void coordinator.beginHandoff(pending.ticket.key, language(), 'excerpt', true)
+  }, [inline, pending, coordinator, language, access])
+  if (pending === null || inline) return null
   const target = pending.ticket.targetSelection
   const modelSwitch = pending.reason === 'model-switch'
   const canHandoff =
