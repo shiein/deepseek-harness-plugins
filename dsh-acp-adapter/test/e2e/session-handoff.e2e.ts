@@ -391,7 +391,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
         } finally {
           unavailable.mockRestore()
         }
-        await compact.getByRole('button', { name: 'Load saved draft' }).click()
+        await compact.getByRole('button', { name: 'Check delivery status' }).click()
         await expect.poll(() => message.isEditable()).toBe(true)
         expect(await message.inputValue()).toBe('NEW_TASK_B')
         expect(prompts('codex')).toHaveLength(0)

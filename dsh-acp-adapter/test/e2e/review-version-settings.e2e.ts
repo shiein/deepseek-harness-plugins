@@ -159,6 +159,7 @@ it.skipIf(!supportsLocalApprovalReview(process.platform))(
       ])
       const claudeCard = reopened.locator('[data-dsh-acp-agent="claude"]')
       await claudeCard.getByRole('button', { name: zh.refresh, exact: true }).click()
+      await claudeCard.getByText(zh.stateReady, { exact: true }).waitFor({ timeout: 8000 })
       const retired = '同时审查 Claude Agent 的请求'
       expect(await reopened.getByRole('switch', { name: retired, exact: true }).count()).toBe(0)
       await expect

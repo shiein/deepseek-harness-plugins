@@ -602,7 +602,12 @@ function Draft({
           'div',
           { role: 'alert', className: css.error, ref: conflictNotice, tabIndex: -1 },
           t(issue),
-          !closed && h(Button, { type: 'button', disabled: busy, onClick: () => void reload() }, t('handoffReload')),
+          !closed &&
+            h(
+              Button,
+              { type: 'button', disabled: busy, onClick: () => void reload() },
+              t(unconfirmed ? 'handoffVerifyStatus' : 'handoffReload'),
+            ),
         ),
       h(
         'div',
