@@ -1,7 +1,8 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
+import type { AcpRemoteService } from '../../src/remote/service.ts'
 import { createUserMessage, LlmAdapter, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { connectFreshWorkspace, writeComposerDraft } from '#host-support'
 import { lanBrowserOptions, launchBrowser, newEnglishPage, type TestBrowser } from './browser.ts'
@@ -247,7 +248,9 @@ it('returns only the new Codex answer to the original Devin conversation', () =>
 
 it('switches inline without a modal and sends only the new turn on return', () => switchToCodex(true, true, true))
 it('uses the Devin checkpoint after an inline Codex and Grok turn', () => switchToCodex(true, true, true, true))
-async function switchToCodex(local: boolean, roundTrip = false, inline = false, third = false) {
+it('recovers an unconfirmed inline send with unsaved text and no automatic retry', () =>
+  switchToCodex(true, true, true, false, true))
+async function switchToCodex(local: boolean, roundTrip = false, inline = false, third = false, offline = false) {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
   try {
@@ -369,7 +372,30 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
       expect(prompts('codex')).toHaveLength(0)
       expect(prompts('devin')).toHaveLength(1)
       await capture('inline')
-      await message.fill('NEW_TASK_B')
+      if (offline) {
+        const prototype: AcpRemoteService = Object.getPrototypeOf(host.ctx.get('dshAcp'))
+        const handoff = prototype.handoff
+        const unavailable = vi.spyOn(prototype, 'handoff').mockImplementation(async function (
+          this: AcpRemoteService,
+          id,
+          command,
+        ) {
+          if (command.kind === 'send' || command.kind === 'status') throw new Error('simulated transport outage')
+          return handoff.call(this, id, command)
+        })
+        try {
+          await message.fill('NEW_TASK_B')
+          await message.press('Enter')
+          await compact.getByText(/Check the handoff status after reconnecting/).waitFor({ timeout: 4000 })
+          expect(await message.isEditable()).toBe(false)
+        } finally {
+          unavailable.mockRestore()
+        }
+        await compact.getByRole('button', { name: 'Load saved draft' }).click()
+        await expect.poll(() => message.isEditable()).toBe(true)
+        expect(await message.inputValue()).toBe('NEW_TASK_B')
+        expect(prompts('codex')).toHaveLength(0)
+      } else await message.fill('NEW_TASK_B')
       const done = host.whenTurnSettled()
       start = performance.now()
       await message.press('Enter')
