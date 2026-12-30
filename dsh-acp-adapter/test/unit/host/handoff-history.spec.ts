@@ -818,3 +818,19 @@ it('stops at the first missing hop and counts local omissions only once', () => 
   const result = prependDeltas(local, [leg('near'), leg('big'.repeat(600)), leg('old')], 'en', 512)
   expect(result).toEqual({ ...local, document: 'near\n\nlast', included: 2, omitted: 9 })
 })
+
+it('quotes the visible switch input in manual excerpts and authorized history without quoting the delivery envelope', async () => {
+  const { session, cut } = transcript()
+  const events = (await session.readEvents()).map((e) =>
+    e.type === 'user/message' && e.data.source.kind === 'acp-handoff'
+      ? { ...e, data: { ...e.data, source: { ...e.data.source, automatic: true as const, switchInput: 'typed turn' } } }
+      : e,
+  )
+  for (const text of [
+    handoffExcerpt(events, cut, [], 'en')!.document,
+    JSON.stringify(handoffHistoryPage(events, cut)),
+  ]) {
+    expect(text.match(/typed turn/g)).toHaveLength(1)
+    expect(text).not.toMatch(/private injected data|partial/)
+  }
+})

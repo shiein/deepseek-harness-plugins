@@ -89,6 +89,16 @@ function historySurface(prefix: readonly SessionEvent[], projections: readonly S
   }
 }
 
+/** Only the typed part of a switch is chat history. Never fall through
+ * to the embedded protocol document, even for malformed source data. */
+export function switchText(event: SessionEvent) {
+  if (event.type !== 'user/message' || event.data.source.kind !== 'acp-handoff') return
+  const source = event.data.source
+  return source.automatic === true && source.part === 'delivery' && typeof source.switchInput === 'string'
+    ? source.switchInput
+    : ''
+}
+
 export function handoffSurface(
   events: readonly SessionEvent[],
   throughSeq: number,
@@ -110,7 +120,8 @@ export function handoffSurface(
       event.data.source.part === 'summary'
     )
       pending.summary = true
-    if (event.type === 'user/message' && event.data.source.kind === 'user') pending.messages.push(event.seq)
+    if (event.type === 'user/message' && (event.data.source.kind === 'user' || switchText(event)))
+      pending.messages.push(event.seq)
     if (event.type === 'assistant/message' && !event.data.interrupted && event.data.turn === pending.turn)
       pending.messages.push(event.seq)
     if (event.type === 'turn/end') {
@@ -154,10 +165,12 @@ export function handoffHistoryPage(
     if (start.role && role !== start.role) continue
     const message = deriveEventMessage(event, projectedMessages)
     if (message?.role !== role) continue
-    const body = message.content
-      .filter((block) => block.type === 'text')
-      .map((block) => block.text)
-      .join('\n')
+    const body =
+      switchText(event) ??
+      message.content
+        .filter((block) => block.type === 'text')
+        .map((block) => block.text)
+        .join('\n')
     const text = pattern ? excerpt(body, pattern) : body
     const offset = i === start.index ? start.offset : 0
     if (text === undefined || text.length === 0) continue

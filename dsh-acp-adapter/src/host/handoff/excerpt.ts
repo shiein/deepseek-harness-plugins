@@ -2,7 +2,7 @@ import { deriveEventMessage, type SessionEvent, type SessionMessageProjection } 
 import type { HandoffRecord } from '../../persistence/handoff.ts'
 import { deliveryPrompt } from '../../contract/handoff.ts'
 import { redactSecretText } from '../../contract/redaction.ts'
-import { handoffSurface } from '../tools/handoff-history-page.ts'
+import { handoffSurface, switchText } from '../tools/handoff-history-page.ts'
 
 const DEFAULT_BYTES = 8192
 const MAX_BYTES = 32768
@@ -25,10 +25,9 @@ export function handoffExcerpt(
     if (!visible.has(seq) || (event.type !== 'user/message' && event.type !== 'assistant/message')) return []
     const msg = deriveEventMessage(event, projectedMessages)
     if (!msg || msg.role !== (event.type === 'user/message' ? 'user' : 'assistant')) return []
-    const text = msg.content
-      .flatMap((b) => (b.type === 'text' ? [b.text] : []))
-      .join('\n')
-      .trim()
+    const text = (
+      switchText(event) ?? msg.content.flatMap((b) => (b.type === 'text' ? [b.text] : [])).join('\n')
+    ).trim()
     return text ? [{ role: msg.role, text }] : []
   })
   // The original typed text belongs to the new turn. Never quote its protocol envelope.
