@@ -243,7 +243,9 @@ it('preserves a Devin draft through cancel and blank before delivering only the 
   switchToCodex(false))
 it('switches Devin to Codex with one local excerpt and no source summary request', () => switchToCodex(true))
 
-async function switchToCodex(local: boolean) {
+it('returns only the new Codex answer to the original Devin conversation', () => switchToCodex(true, true))
+
+async function switchToCodex(local: boolean, roundTrip = false) {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
   try {
@@ -260,7 +262,13 @@ async function switchToCodex(local: boolean) {
       name: id === 'devin' ? 'Devin' : 'Codex',
       command: process.execPath,
       args: [join(root, 'test/mock-agent/mock-agent.ts')],
-      env: { HOME: host.workspaceCwd, MOCK_PROFILE: id, MOCK_SCENARIO: 'regression', MOCK_LOG: log(id) },
+      env: {
+        HOME: host.workspaceCwd,
+        MOCK_PROFILE: id,
+        MOCK_SCENARIO: 'regression',
+        MOCK_UNIQUE_SESSION_IDS: '1',
+        MOCK_LOG: log(id),
+      },
     })
     await host.ctx.settings.replace('dsh-acp-adapter', { agents: { devin: fixture('devin'), codex: fixture('codex') } })
     await expect
@@ -354,6 +362,45 @@ async function switchToCodex(local: boolean) {
     await expect.poll(() => input.isEditable()).toBe(true)
     const doneMs = performance.now() - toDone
     expect(host.ctx.tools.get('read_handoff_history', required(host.ctx.agents.get(destination)))).toBeUndefined()
+    if (roundTrip) {
+      await active.getByRole('button', { name: /^Select model/ }).click()
+      await page.getByRole('menuitem', { name: /^Model/ }).click()
+      await page
+        .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
+        .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
+        .click()
+      await page.getByRole('button', { name: 'Quick handoff', exact: true }).click()
+      await document.waitFor({ timeout: 8000 })
+      expect(await document.inputValue()).toContain('E2E_DONE mock-model-b')
+      expect(await document.inputValue()).not.toMatch(/SUMMARY-B|SOURCE_ONLY|DRAFT-A/)
+      const back = editor.getByRole('button', { name: 'Send to original chat', exact: true })
+      await editor.getByRole('checkbox').check()
+      expect(await back.isDisabled()).toBe(true)
+      await editor.getByRole('checkbox').uncheck()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await back.scrollIntoViewIfNeeded()
+      expect(await editor.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+      await capture('back')
+      await page.setViewportSize({ width: 1680, height: 1000 })
+      const returned = host.whenTurnSettled()
+      const startReturn = performance.now()
+      await back.click()
+      await expect.poll(() => prompts('devin').length, { timeout: 8000 }).toBe(2)
+      expect(await returned).toBe(source)
+      await checkSource()
+      const sessionIds = prompts('devin').map((line) => / session=(\S+)/.exec(line)?.[1])
+      expect(sessionIds[0]).toBeTruthy()
+      expect(sessionIds[1]).toBe(sessionIds[0])
+      if (evidence)
+        writeFileSync(
+          join(evidence, 'round-trip.json'),
+          JSON.stringify({ returnMs: performance.now() - startReturn, sameAcpSession: true }),
+        )
+      expect(prompts('devin')[1]).toContain('E2E_DONE mock-model-b')
+      expect(prompts('devin')[1]).not.toMatch(/SUMMARY-B|SOURCE_ONLY|DRAFT-A|read_handoff_history/)
+      expect(prompts('codex')).toHaveLength(1)
+      return
+    }
     await restore()
     await capture('returned')
     expect(prompts('devin')).toHaveLength(local ? 1 : 2)

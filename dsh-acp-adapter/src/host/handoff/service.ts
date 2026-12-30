@@ -8,7 +8,7 @@ import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { RemoteError, type Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { AcpHandoffCommand, AcpHandoffView } from '../../contract/handoff.ts'
+import type { AcpHandoffCommand, AcpHandoffTarget, AcpHandoffView } from '../../contract/handoff.ts'
 import { deliveryPrompt, sameTransferLocation } from '../../contract/handoff.ts'
 import type { AcpSidecar } from '../../persistence/sidecar.ts'
 import type { HandoffRecord } from '../../persistence/handoff.ts'
@@ -50,6 +50,10 @@ function view(record: HandoffRecord): AcpHandoffView {
     ...(record.excerpt && {
       excerpt: { included: record.excerpt.included, omitted: record.excerpt.omitted, clipped: record.excerpt.clipped },
     }),
+    ...(record.returnOf &&
+      record.phase === 'draft' &&
+      !record.destinationSessionId &&
+      !record.creationAttempted && { canReturn: true as const }),
     id: record.id,
     revision: record.revision,
     sourceSessionId: record.sourceSessionId,
@@ -210,7 +214,7 @@ export class AcpHandoffs extends Service {
     if (command.kind === 'begin' && command.automatic) throw invalid()
     if (command.id !== undefined && !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(command.id)) throw invalid()
     if (
-      (command.kind === 'save' || command.kind === 'send') &&
+      (command.kind === 'save' || command.kind === 'send' || command.kind === 'return') &&
       (command.document.length > 65536 || command.instruction.length > 32768)
     )
       throw invalid()
@@ -256,7 +260,12 @@ export class AcpHandoffs extends Service {
           if (current.phase === 'draft' && command.revision !== current.revision) throw staleDraft()
           return this.cancel(current, allowed)
         }
-        if (command.kind === 'save' || command.kind === 'send') {
+        if (command.kind === 'save' || command.kind === 'send' || command.kind === 'return') {
+          if (
+            command.kind === 'return' &&
+            (command.allowHistory || current.sourceSessionId !== sessionId || !current.returnOf || !current.excerpt)
+          )
+            throw invalid()
           if (current.phase !== 'draft') return current
           // Consent belongs to this delivery, never to a draft restored in another window.
           const allowHistory = command.kind === 'send' && this.historyEnabled() && command.allowHistory
@@ -276,7 +285,9 @@ export class AcpHandoffs extends Service {
             instruction: command.instruction,
             allowHistory,
           }
-          return command.kind === 'save' ? this.store.writeHandoff(edited) : this.send(edited, allowed, principal)
+          return command.kind === 'save'
+            ? this.store.writeHandoff(edited)
+            : this.send(edited, allowed, principal, command.kind === 'return')
         }
         return this.refresh(current, allowed)
       })
@@ -297,6 +308,44 @@ export class AcpHandoffs extends Service {
     }
   }
 
+  /** Only the immediately preceding private A → B transfer can offer a return.
+   * A must still own its original log and may not already have an inbound grant. */
+  private returnSource(parent: HandoffRecord, target: AcpHandoffTarget) {
+    if (
+      !parent.excerpt ||
+      parent.phase !== 'completed' ||
+      parent.automatic ||
+      !parent.sourceIdentity ||
+      !parent.targetIdentity ||
+      !this.sameProfiles(parent) ||
+      parent.sourceProvider !== target.provider ||
+      parent.sourceModel !== target.model ||
+      this.store.readHandoff(parent.sourceSessionId)?.id !== parent.id ||
+      this.store.readHandoff(parent.sourceSessionId, undefined, true)
+    )
+      return
+    const original = this.ctx.get('agents', false)?.get(SessionId(parent.sourceSessionId))
+    const selection = original?.model.current()
+    if (
+      !original ||
+      original.status !== 'idle' ||
+      !currentHandoffAgent(this.ctx, original) ||
+      original.session.header.origin === 'subagent' ||
+      Number(original.session.seq) !== parent.excerpt.sourceLength ||
+      !handoffInboxReady(original) ||
+      !hasLocalToolHost(this.ctx, original.session) ||
+      selection?.provider !== target.provider ||
+      selection.model !== target.model ||
+      selection.reasoningEffort !== target.reasoningEffort ||
+      !sameTransferLocation(
+        transferLocation(this.ctx, original.session, 'execution'),
+        executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd),
+      )
+    )
+      return
+    return original
+  }
+
   private async begin(
     sessionId: string,
     command: Extract<AcpHandoffCommand, { kind: 'begin' | 'excerpt' }>,
@@ -313,6 +362,11 @@ export class AcpHandoffs extends Service {
     }
     if (previous?.sourceSessionId === sessionId && ['summarizing', 'draft'].includes(previous.phase))
       throw changedSession()
+    let parent = command.kind === 'excerpt' ? this.store.readHandoff(sessionId, undefined, true) : undefined
+    if (parent?.phase === 'queued' && parent.excerpt && parent.sourceProvider === command.target.provider) {
+      authorize(parent.sourceSessionId)
+      parent = await this.refresh(parent, authorize)
+    }
     const targetIdentity = this.profileIdentity(command.target.provider)
     const agent = await mainAgent(this.ctx, sessionId)
     const initialProvider = agent.session.requestHeader()?.config.provider
@@ -354,6 +408,8 @@ export class AcpHandoffs extends Service {
       )
       const launchScope = transferLocation(this.ctx, agent.session, 'execution')
       if (!location || !sameTransferLocation(launchScope, initialScope)) throw changedSession()
+      let returnOf: string | undefined
+      let afterDelivery: number | undefined
       let excerpt: ReturnType<typeof handoffExcerpt>
       if (local) {
         await this.privateAudience(sessionId)
@@ -361,16 +417,42 @@ export class AcpHandoffs extends Service {
         signal.throwIfAborted()
         if (!currentHandoffAgent(this.ctx, agent, observed) || !hasLocalToolHost(this.ctx, agent.session))
           throw changedSession()
+        if (
+          parent &&
+          parent.destinationSessionId === sessionId &&
+          parent.target.provider === source.provider &&
+          parent.target.model === source.model &&
+          this.returnSource(parent, command.target) &&
+          sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd))
+        ) {
+          authorize(parent.sourceSessionId)
+          await this.privateAudience(sessionId, parent.sourceSessionId)
+          authorize(sessionId)
+          authorize(parent.sourceSessionId)
+          signal.throwIfAborted()
+          if (!currentHandoffAgent(this.ctx, agent, observed) || !this.returnSource(parent, command.target))
+            throw changedSession()
+          const operation = parent.id
+          const delivered = events.find(
+            (e) => e.type === 'user/message' && ownsHandoffMessage(e.data, operation, 'delivery'),
+          )
+          if (delivered && handoffReceipt(events, operation, 'delivery').ok) {
+            returnOf = operation
+            afterDelivery = delivered.seq
+          }
+        }
         excerpt = handoffExcerpt(
           events,
           through,
           this.ctx.get('sessions', false)?.messageProjections ?? [],
           command.locale,
           inputBudget,
+          afterDelivery,
         )
         if (!excerpt) throw new RemoteError('gateway/bad-request', 'No completed text fits this handoff.', {})
       }
       const record = this.store.writeHandoff({
+        ...(returnOf && { returnOf }),
         ...(excerpt && {
           excerpt: {
             included: excerpt.included,
@@ -600,9 +682,25 @@ export class AcpHandoffs extends Service {
     return delivery
   }
 
-  private async send(record: HandoffRecord, authorize: (id: string) => void, principal?: Principal) {
+  private async send(record: HandoffRecord, authorize: (id: string) => void, principal?: Principal, returning = false) {
     if (!record.document.trim()) throw invalid()
-    if (record.excerpt && !record.destinationSessionId) {
+    const parent =
+      returning && record.returnOf ? this.store.readHandoff(record.sourceSessionId, record.returnOf) : undefined
+    if (returning) {
+      if (
+        !parent ||
+        parent.destinationSessionId !== record.sourceSessionId ||
+        record.destinationSessionId ||
+        record.creationAttempted ||
+        record.allowHistory ||
+        parent.target.provider !== record.sourceProvider ||
+        parent.target.model !== record.sourceModel
+      )
+        throw changedSession()
+      authorize(parent.sourceSessionId)
+      if (!this.returnSource(parent, view(record).target)) throw changedSession()
+    }
+    if (!returning && record.excerpt && !record.destinationSessionId) {
       // Never persist history consent in an intermediate creation receipt.
       const { allowHistory } = record
       using origin = await observeHandoffSession(this.ctx, SessionId(record.sourceSessionId))
@@ -629,7 +727,7 @@ export class AcpHandoffs extends Service {
       if (ready.phase !== 'draft') return ready
       record = { ...ready, allowHistory }
     }
-    const id = record.destinationSessionId
+    const id = parent?.sourceSessionId ?? record.destinationSessionId
     if (!id) throw invalid()
     const requireProfiles = () => {
       if (!this.sameProfiles(record))
@@ -652,11 +750,13 @@ export class AcpHandoffs extends Service {
       // directory on ensure; never deliver the document to that replacement directory.
       const directories = this.ctx.get('workingDirectory', false)
       if (record.destinationWorktree && !directories) throw changedSession()
-      const verifiedWorktree = record.destinationWorktree && (await directories!.ensure(agent, signal))
+      const verifiedWorktree = parent
+        ? record.destinationWorktree
+        : record.destinationWorktree && (await directories!.ensure(agent, signal))
       using origin = await observeHandoffSession(this.ctx, SessionId(record.sourceSessionId), signal)
       const sourceLocation = await observedLocation(this.ctx, origin)
       using observed = await observeHandoffSession(this.ctx, agent.id, signal)
-      const events = await readObservedEvents(observed)
+      const events = parent ? [] : await readObservedEvents(observed)
       if (record.excerpt) {
         await this.privateAudience(record.sourceSessionId, id)
         if (record.excerpt.sourceLength !== observedLength(origin)) throw changedSession()
@@ -683,6 +783,17 @@ export class AcpHandoffs extends Service {
           reason: 'HANDOFF_EXECUTION_HOST',
         })
       }
+      if (
+        parent &&
+        (this.returnSource(parent, target) !== agent ||
+          this.store.readHandoff(parent.sourceSessionId, parent.id)?.revision !== parent.revision ||
+          this.store.readHandoff(record.sourceSessionId)?.id !== record.id ||
+          !sameTransferLocation(
+            transferLocation(this.ctx, agent.session, 'execution'),
+            executionLocation(handoffPlacement(record), record.sourceExecutionCwd),
+          ))
+      )
+        throw changedSession()
       if (verifiedWorktree !== record.destinationWorktree)
         return this.store.writeHandoff({ ...record, phase: 'interrupted', allowHistory: false })
       const launchScope = executionLocation(handoffPlacement(record), record.destinationWorktree)
@@ -700,7 +811,7 @@ export class AcpHandoffs extends Service {
       const delivery = this.checkedDelivery(record, inputBudget)
       // This decision is committed before the real first input. A crash between the two leaves a
       // visible interrupted operation; an unknown delivery must never be billed a second time.
-      const queued = this.store.writeHandoff({ ...record, phase: 'queued' })
+      const queued = this.store.writeHandoff({ ...record, destinationSessionId: id, phase: 'queued' })
       agent.followup(
         createUserMessage({
           source: {

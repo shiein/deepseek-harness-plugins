@@ -148,7 +148,11 @@ export class SessionHandoffClient {
       assertCurrent()
       // Another editor may have ended the draft while this write waited behind a save.
       if (bound && editorRevision && this.get(session)?.phase !== 'draft') return
-      if (command.kind === 'send' && this.get(session)?.excerpt && !this.get(session)?.destinationSessionId)
+      if (
+        (command.kind === 'send' || command.kind === 'return') &&
+        this.get(session)?.excerpt &&
+        !this.get(session)?.destinationSessionId
+      )
         this.openOnDraft.set(command.id, { signal: this.beginNavigation(), open: this.navigationFrom?.(session) })
       this.invalidateReads(session, command.id)
       // Autosaves and Send from the same editor may already be queued. Advance

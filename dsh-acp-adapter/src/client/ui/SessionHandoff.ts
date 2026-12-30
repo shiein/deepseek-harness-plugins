@@ -433,14 +433,14 @@ function Draft({
       return false
     }
   }
-  const finish = async (kind: 'send' | 'cancel') => {
+  const finish = async (kind: 'send' | 'return' | 'cancel') => {
     if (closed || submitting.current || conflict) return
     submitting.current = true
-    setSending(kind === 'send')
+    setSending(kind !== 'cancel')
     setBusy(true)
     clearTimeout(timer.current)
     try {
-      if (kind === 'send')
+      if (kind !== 'cancel')
         await client.change(
           sessionId,
           {
@@ -448,13 +448,13 @@ function Draft({
             id: record.id,
             revision: revision.current,
             ...fields,
-            allowHistory: historyAvailable && fields.allowHistory,
+            allowHistory: kind === 'send' && historyAvailable && fields.allowHistory,
           },
           revision,
         )
       else await client.change(sessionId, { kind, id: record.id, revision: revision.current }, revision)
     } catch (err) {
-      if (kind === 'send' && alive.current) setFields((current) => ({ ...current, allowHistory: false }))
+      if (kind !== 'cancel' && alive.current) setFields((current) => ({ ...current, allowHistory: false }))
       // An interrupted reply can follow an accepted prompt. Read its durable state before offering Send again.
       if (!(await check())) return
       let key = errorKey(err)
@@ -695,10 +695,22 @@ function Draft({
           t('handoffCopy'),
         ),
       showSend &&
+        record.canReturn &&
+        h(
+          Button,
+          {
+            type: 'button',
+            variant: 'outline',
+            disabled: !canSend || fields.allowHistory,
+            onClick: () => void finish('return'),
+          },
+          t('handoffReturn'),
+        ),
+      showSend &&
         h(
           Button,
           { variant: manual ? 'outline' : 'primary', type: 'submit', disabled: !canSend },
-          t(sending ? 'handoffSending' : manual ? 'handoffRetrySend' : 'handoffSend'),
+          t(sending ? 'handoffSending' : manual ? 'handoffRetrySend' : record.canReturn ? 'handoffNew' : 'handoffSend'),
         ),
     ),
   )

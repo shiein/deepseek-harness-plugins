@@ -67,7 +67,7 @@ function conversation(id: string, selected: AcpHandoffTarget, established: boole
     append('assistant/message', {
       turn,
       step: 1,
-      message: { content: [{ type: 'text', text }] },
+      message: { role: 'assistant', content: [{ type: 'text', text }] },
       ...(!completed && { interrupted: true }),
     })
     append('turn/end', { turn, reason: { kind: completed ? 'completed' : 'aborted' } })
@@ -241,6 +241,96 @@ it('prepares a recoverable local draft, never asks for a summary and requires a 
   expect(f.create).not.toHaveBeenCalled()
   expect(f.sessions.get(id)!.agent.followup).not.toHaveBeenCalled()
 })
+
+async function returnFixture() {
+  const f = quickFixture()
+  f.profiles.set('native', 'original-generation')
+  const first = await f.quick()
+  const sent = await f.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: f.id,
+      revision: first!.revision,
+      document: 'Earlier context',
+      instruction: '',
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  const id = sent!.destinationSessionId!
+  const b = f.sessions.get(id)!
+  b.finish('Delta from B')
+  for (const event of b.events) if (event.type.endsWith('/message')) Object.assign(event, { surfaceOp: 'append' })
+  b.agent.session.requestHeader = () => ({ config: f.target })
+  f.listModels.mockResolvedValue([{ id: 'default' }])
+  const draft = await f.service.action(
+    id,
+    {
+      kind: 'excerpt',
+      id: randomUUID(),
+      target: { provider: 'native', model: 'default' },
+      locale: 'en',
+    },
+    f.allow,
+  )
+  expect(draft?.canReturn).toBe(true)
+  expect(draft?.document).toContain('Delta from B')
+  expect(draft?.document).not.toContain('Earlier context')
+  const command = {
+    kind: 'return',
+    id: draft!.id,
+    revision: draft!.revision,
+    document: 'Approved delta',
+    instruction: 'Continue',
+    allowHistory: false,
+  } as const
+  return { ...f, b, from: id, command, sendBack: () => f.service.action(id, command, f.allow) }
+}
+
+it('returns to the original owner once without making another session or granting history', async () => {
+  const f = await returnFixture()
+  const [sent, again] = await Promise.all([f.sendBack(), f.sendBack()])
+  expect(sent).toEqual(again)
+  expect(sent).toMatchObject({ phase: 'queued', destinationSessionId: 'original', allowHistory: false })
+  expect(f.create).toHaveBeenCalledOnce()
+  expect(f.source.agent.followup).toHaveBeenCalledOnce()
+  expect(JSON.stringify(f.source.agent.inbox.nextTurn)).toContain('Approved delta')
+  expect(await f.service.historyFor('original')).toBeUndefined()
+})
+
+it.each(['busy', 'new-turn', 'shared', 'cli', 'model', 'moved', 'revoked', 'history', 'changed-during-send'] as const)(
+  'refuses return after %s without silently creating a replacement',
+  async (reason) => {
+    const f = await returnFixture()
+    if (reason === 'busy') f.source.agent.status = 'running'
+    if (reason === 'new-turn') f.source.append('turn/start', { turn: 3 })
+    if (reason === 'shared')
+      f.root.provide('liveshareShares', { list: async () => ({ shares: [{ sessionIds: ['original'] }] }) })
+    if (reason === 'cli') f.profiles.set('native', 'replacement')
+    if (reason === 'model') f.source.agent.model.select({ provider: 'native', model: 'other' })
+    if (reason === 'moved') f.directories.set('original', '/different')
+    if (reason === 'revoked')
+      f.allow.mockImplementation((id: string) => {
+        if (id === 'original') throw new Error('Denied')
+      })
+    if (reason === 'changed-during-send')
+      f.prepareCall.mockImplementationOnce(async () => {
+        f.source.append('turn/start', { turn: 3 })
+        return {}
+      })
+    await expect(
+      f.service.action(f.from, { ...f.command, allowHistory: reason === 'history' }, f.allow),
+    ).rejects.toThrow()
+    expect(f.source.agent.followup).not.toHaveBeenCalled()
+    expect(f.create).toHaveBeenCalledOnce()
+    expect(f.store.readHandoff(f.from, f.command.id)).toMatchObject({
+      phase: 'draft',
+      allowHistory: false,
+      destinationSessionId: null,
+    })
+  },
+)
 
 it('cancels an excerpt without ever creating a destination', async () => {
   const f = quickFixture()

@@ -14,9 +14,11 @@ export function handoffExcerpt(
   projections: readonly SessionMessageProjection[],
   locale: 'zh' | 'en',
   budget?: number,
+  afterDelivery?: number,
 ) {
   const { nodes, visible, projectedMessages } = handoffSurface(events, throughSeq, projections, true)
   const items = nodes.flatMap((seq) => {
+    if (afterDelivery !== undefined && seq <= afterDelivery) return []
     const event = events[seq]!
     if (!visible.has(seq) || (event.type !== 'user/message' && event.type !== 'assistant/message')) return []
     const msg = deriveEventMessage(event, projectedMessages)
@@ -27,7 +29,10 @@ export function handoffExcerpt(
       .trim()
     return text ? [{ role: msg.role, text }] : []
   })
-  const first = items.findIndex((m) => m.role === 'user')
+  const firstUser = items.findIndex((m) => m.role === 'user')
+  // The first answer in B may be the only new message. Its input is A's
+  // delivery envelope and must never be copied back to A.
+  const first = afterDelivery === undefined ? firstUser : items.length ? 0 : -1
   if (first < 0) return
   const priority = new Set([
     items.findLastIndex((m) => m.role === 'user'),
@@ -81,7 +86,7 @@ export function handoffExcerpt(
     add(cut(lo))
     clipped = true
   }
-  if (!selected.has(first) || !selected.has(items.findLastIndex((m) => m.role === 'user'))) return
+  if (!selected.has(first) || (firstUser >= 0 && !selected.has(items.findLastIndex((m) => m.role === 'user')))) return
   const document = Array.from(selected)
     .sort(([a], [b]) => a - b)
     .map(([, v]) => v)

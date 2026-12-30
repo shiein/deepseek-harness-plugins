@@ -859,6 +859,8 @@ const zh = {
   handoffCopied: '已复制文档和任务，未授权读取历史。',
   handoffCopyFailed: '复制失败，请检查剪贴板权限后重试。',
   handoffSend: '发送',
+  handoffReturn: '发送到原会话',
+  handoffNew: '发送到新会话',
   handoffSourceBusy: '请等待当前回复结束后再交接。',
   handoffTargetUnavailable: '所选模型已不可用，请重新选择。',
   handoffForbidden: '你没有交接此会话的权限。',
@@ -1775,7 +1777,7 @@ const en: Record<AcpLocaleKey, string> = {
   handoffExcerptFailed:
     'Local excerpts require a private, idle chat with completed text and local tools. Check the source and try again.',
   handoffExcerptNote:
-    'Local selection included {included} messages and omitted {omitted}. Check for sensitive details before sending.',
+    'Messages selected locally — {included} included, {omitted} omitted. Check for sensitive details before sending.',
   handoffExcerptClipped: 'Some long messages were shortened.',
   handoffExcerptConsent: 'The recipient may find details you removed from the excerpts. Editing clears this checkbox.',
   handoffStart: 'Hand off session',
@@ -1817,6 +1819,8 @@ const en: Record<AcpLocaleKey, string> = {
   handoffCopied: 'Document and task copied. No history access granted.',
   handoffCopyFailed: 'Copy failed. Check clipboard access and try again.',
   handoffSend: 'Send',
+  handoffReturn: 'Send to original chat',
+  handoffNew: 'Send to new chat',
   handoffSourceBusy: 'Wait for the current response to finish, then hand off the session.',
   handoffTargetUnavailable: 'The selected model is unavailable. Choose another model.',
   handoffForbidden: 'You do not have permission to hand off this session.',

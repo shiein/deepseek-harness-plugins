@@ -59,7 +59,7 @@ export type AcpHandoffCommand =
   | { readonly kind: 'status'; readonly id?: string }
   | { readonly kind: 'cancel'; readonly id: string; readonly revision?: number }
   | {
-      readonly kind: 'save' | 'send'
+      readonly kind: 'save' | 'send' | 'return'
       readonly id: string
       readonly revision: number
       readonly document: string
@@ -68,6 +68,7 @@ export type AcpHandoffCommand =
     }
 
 export interface AcpHandoffView {
+  readonly canReturn?: true
   readonly excerpt?: { readonly included: number; readonly omitted: number; readonly clipped: boolean }
   readonly revision: number
   readonly id: string

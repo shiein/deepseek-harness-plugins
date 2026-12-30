@@ -5,6 +5,8 @@ export const handoffRecordSchema = z.object({
   sourceSessionId: z.string().min(1),
   destinationSessionId: z.string().nullable(),
   destinationUnavailable: z.literal(true).optional(),
+  // Links to a completed quick handoff. Never accept a destination ID from the caller.
+  returnOf: z.string().uuid().optional(),
   requestedDestinationId: z.string().min(1),
   automatic: z.literal(true).optional(),
   creationAttempted: z.literal(true).optional(),
