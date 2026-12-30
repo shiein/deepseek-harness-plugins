@@ -10,7 +10,7 @@ import { acpModelSelection } from '../contract/model-selection.ts'
 import { reviewIdentity } from '../domain/session/review-identity.ts'
 import { profileLaunchIdentityHash, profileLauncher } from '../domain/session/launch-fingerprint.ts'
 import { discoverAgentCommand, canDiscover } from '../domain/session/discovery.ts'
-import { agentCommandEnvironment } from '../runtime/process/agent-command.ts'
+import { agentCommandEnvironment, managedBridge } from '../runtime/process/agent-command.ts'
 import { acpProbeConfigKey, catalogIdOf } from '../domain/session/agent-config.ts'
 import { registryVersionOf } from '../domain/session/registry-versions.ts'
 import { deriveAcpAgentState } from '../domain/session/agent-state.ts'
@@ -214,6 +214,8 @@ export class AgentHealth {
           args: [...config.args],
           loginHint: config.loginHint ?? null,
           executable,
+          ...(subprocess.ok &&
+            managedBridge(launcher.command, searchEnv, subprocess.seam) && { managedBridge: true as const }),
           version,
           ...(checking && { checking: true as const }),
           probe: probeRow(matchingSnapshot, referenceVersion, this.resolved.imageInputAvailable),

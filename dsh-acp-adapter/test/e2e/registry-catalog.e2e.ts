@@ -113,7 +113,9 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     const checkedAgents = () => health.mock.calls.flatMap(([request]) => (request?.recheck ? [request.agentId] : []))
     await checkPluginGuide(detail, 'en')
     await detail
-      .getByText('Install the Agent CLI on the computer running DSH and sign in if required.', { exact: true })
+      .getByText('Local Codex and Claude bridges come with the plugin. Install other CLIs on the DSH host.', {
+        exact: true,
+      })
       .waitFor()
     const addButton = detail.getByRole('button', { name: 'Add Agent', exact: true })
     await resizePlugins(page, { width: 390, height: 844 })
@@ -127,9 +129,12 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
       { id: 'codex-acp', command: 'codex-acp' },
       { id: 'codebuddy-code', command: 'codebuddy' },
     ])
-    const setup = detail.getByText('Install the Agent CLI on the computer running DSH and sign in if required.', {
-      exact: true,
-    })
+    const setup = detail.getByText(
+      'Local Codex and Claude bridges come with the plugin. Install other CLIs on the DSH host.',
+      {
+        exact: true,
+      },
+    )
     const setupTop = required(await setup.boundingBox()).y
     const scanButton = detail.getByRole('button', { name: 'Scan DSH host', exact: true })
     await scanButton.press('Enter')
@@ -321,11 +326,13 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(await addButton.count()).toBe(0)
     await detail.getByRole('button', { name: 'Connection settings', exact: true }).click()
     expect(await detail.getByLabel('Executable', { exact: true }).inputValue()).toBe('claude-agent-acp')
+    const bridgeHint = detail.getByText(/Local hosts use the plugin bridge by default/)
+    await bridgeHint.waitFor()
     const guide = detail.getByRole('link', { name: 'View installation guide', exact: true })
-    expect(await guide.getAttribute('href')).toBe('https://github.com/agentclientprotocol/claude-agent-acp')
+    expect(await guide.count()).toBe(0)
     expect(await detail.innerText()).not.toContain('claude-agent-acp-darwin-')
     await resizePlugins(page, { width: 390, height: 844 })
-    await guide.scrollIntoViewIfNeeded()
+    await bridgeHint.scrollIntoViewIfNeeded()
     await page.screenshot({ path: join(root, '.local/registry-ui/claude-binary-390-en.png'), animations: 'disabled' })
     await detail.getByRole('button', { name: 'Cancel', exact: true }).click()
     await resizePlugins(page, { width: 1680, height: 1000 })
@@ -358,6 +365,8 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(await detail.getByText(/acp --login/).count()).toBe(0)
     await detail.getByRole('button', { name: 'Cancel', exact: true }).click()
     await select(/^Codex\s+\S/)
+    await bridgeHint.waitFor()
+    expect(await detail.innerText()).not.toContain('npm install -g')
     expect(await detail.getByLabel('Environment', { exact: true }).count()).toBe(0)
     expect(await detail.getByLabel('Login hint', { exact: true }).count()).toBe(0)
     await detail.getByRole('button', { name: 'Connection settings', exact: true }).click()
@@ -508,7 +517,13 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     await page.getByRole('button', { name: '关闭', exact: true }).click()
     detail = await openAcpPluginDetail(page, 'zh')
     await checkPluginGuide(detail, 'zh')
-    expect(await detail.getByText('在运行 DSH 的电脑上安装 Agent CLI，按需登录。', { exact: true }).count()).toBe(0)
+    expect(
+      await detail
+        .getByText('本机默认由插件提供 Codex 和 Claude 的 ACP 桥接程序。其他 Agent 请按官方说明安装 CLI。', {
+          exact: true,
+        })
+        .count(),
+    ).toBe(0)
     await detail.getByRole('button', { name: '添加 Agent', exact: true }).click()
     const chineseVerifiedHeading = `内置适配 · ${testedNames.length}`
     await page.getByRole('menu').getByText(chineseVerifiedHeading, { exact: true }).waitFor()
@@ -623,7 +638,9 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     await checkPluginGuide(detail, 'en')
     expect(
       await detail
-        .getByText('Install the Agent CLI on the computer running DSH and sign in if required.', { exact: true })
+        .getByText('Local Codex and Claude bridges come with the plugin. Install other CLIs on the DSH host.', {
+          exact: true,
+        })
         .count(),
     ).toBe(0)
     const profile = page.locator('[data-dsh-acp-agent="my-fast"]')

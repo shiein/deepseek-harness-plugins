@@ -158,6 +158,8 @@ export function AgentCard(props: {
       ),
     ),
   ]
+  if (healthRow?.managedBridge && healthRow.executable)
+    children.push(h('p', { key: 'bridge', className: css.hint }, t('managedCommand', { command: config.command })))
   if (diagnostic !== undefined) {
     children.push(
       h(

@@ -31,7 +31,12 @@ export function healthDiagnostic(
   }
   if (health?.unavailableReason === 'agent-retired') return { message: t('agentRetired') }
   if (health?.probe.status !== 'error') return undefined
-  const key = probeMessages.get(health.probe.failureKind) ?? 'probeProtocolError'
+  const key =
+    health.managedBridge && health.probe.failureKind === 'spawn-failure'
+      ? health.executable
+        ? 'probeBridgeLaunch'
+        : 'probeBridgeMissing'
+      : (probeMessages.get(health.probe.failureKind) ?? 'probeProtocolError')
   return { message: t(key, { command, reference: '' }), reference: diagnosticReference(health.probe.message) }
 }
 

@@ -321,3 +321,31 @@ it('recovers a failed Host health read even when the user has no configured Agen
   ;(retry!.props.onClick as () => void)()
   expect(panel.refreshHealth).toHaveBeenCalledExactlyOnceWith(false)
 })
+
+it.each([zh, en])('distinguishes a missing bridge from failed startup and custom launchers', (locale) => {
+  for (const [managed, executable, key] of [
+    [true, false, 'probeBridgeMissing'],
+    [true, true, 'probeBridgeLaunch'],
+    [false, false, 'probeNotInstalled'],
+  ] as const) {
+    const result = healthDiagnostic((k) => locale[k], 'codex-acp', {
+      id: 'codex',
+      name: 'Codex',
+      command: 'codex-acp',
+      args: [],
+      loginHint: null,
+      ...(managed && { managedBridge: true }),
+      executable,
+      version: null,
+      state: 'unavailable',
+      probe: {
+        status: 'error',
+        at: 1,
+        phase: 'initialize',
+        failureKind: 'spawn-failure',
+        message: 'private host path',
+      },
+    })
+    expect(result?.message).toBe(locale[key])
+  }
+})

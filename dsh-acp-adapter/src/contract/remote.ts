@@ -235,7 +235,9 @@ export interface AcpProviderHealth {
   readonly args: readonly string[]
   /** Panel login guidance；provider 配置未带时为 null。 */
   readonly loginHint: string | null
-  /** `command -v` 等价物：PATH（或路径直给）上存在可执行文件。 */
+  /** Local bridge selected by the plugin. No host path crosses the wire. */
+  readonly managedBridge?: true
+  /** Command or managed bridge entry resolved successfully. */
   readonly executable: boolean
   /** `<command> --version` 首行（尽力而为）；超时/失败/跳过时为 null。 */
   readonly version: string | null

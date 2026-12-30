@@ -177,13 +177,15 @@ export function AgentForm(props: {
       ? h(
           'p',
           { className: css.hint },
-          installUrl
-            ? h(
-                'a',
-                { className: css.guideLink, href: installUrl, target: '_blank', rel: 'noopener noreferrer' },
-                t('catalogInstallGuide'),
-              )
-            : t('catalogInstallHint', { hint: seededEntry.installHint }),
+          seededEntry.id === 'codex-acp' || seededEntry.id === 'claude-acp'
+            ? t('managedDefault')
+            : installUrl
+              ? h(
+                  'a',
+                  { className: css.guideLink, href: installUrl, target: '_blank', rel: 'noopener noreferrer' },
+                  t('catalogInstallGuide'),
+                )
+              : t('catalogInstallHint', { hint: seededEntry.installHint }),
         )
       : null,
     seededEntry?.requiresCommand && !draft.command ? h('p', { className: css.hint }, t('catalogManualCommand')) : null,

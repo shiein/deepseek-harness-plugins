@@ -612,6 +612,7 @@ export interface AcpProviderHealth {
   args: string[]
   loginHint: string | null
   executable: boolean
+  managedBridge?: true
   version: string | null
   /** Configuration state derived by the Host. */
   state: AcpAgentConfigState
@@ -683,6 +684,8 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
   // 五态：词表外一律整行拒绝（health 响应整体失格，与 decodeHealthResponse 口径一致）
   if (typeof state !== 'string' || !(ACP_AGENT_CONFIG_STATES as readonly string[]).includes(state)) return undefined
   if (unavailableReason !== undefined && unavailableReason !== 'agent-retired') return undefined
+  const managedBridge = raw['managedBridge']
+  if (managedBridge !== undefined && managedBridge !== true) return undefined
   const checking = raw['checking']
   if (checking !== undefined && checking !== true) return undefined
   const probeRow = decodeProbeRow(probe)
@@ -722,6 +725,7 @@ function decodeHealthRow(raw: unknown): AcpProviderHealth | undefined {
     args: args as string[],
     loginHint,
     executable,
+    ...(managedBridge && { managedBridge }),
     version,
     state: state as AcpAgentConfigState,
     ...(checking && { checking }),
