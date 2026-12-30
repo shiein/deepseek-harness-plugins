@@ -1517,3 +1517,58 @@ it('does not queue a second first input if the destination advances during deliv
   expect(f.store.readHandoff(id, f.id)?.phase).toBe('draft')
   expect(await f.service.historyFor(id)).toBeUndefined()
 })
+
+async function inlinePair(completed = true, title = false) {
+  const f = quickFixture()
+  f.profiles.set('native', 'original-generation')
+  const request = { ...f.command, inline: true as const }
+  const draft = (await f.service.action('original', request, f.allow))!
+  if (title) f.source.append('session/title', { title: 'generated' })
+  const sent = (await f.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: draft.id,
+      revision: draft.revision,
+      document: draft.document,
+      instruction: 'Task B',
+      allowHistory: false,
+    },
+    f.allow,
+  ))!
+  const id = sent.destinationSessionId!
+  const b = f.sessions.get(id)!
+  b.finish('Answer B', completed)
+  b.agent.session.requestHeader = () => ({ config: b.agent.model.current() })
+  f.listModels.mockResolvedValue([{ id: 'default' }])
+  const back = () => {
+    for (const e of b.events) if (e.type.endsWith('/message')) Object.assign(e, { surfaceOp: 'append' })
+    return f.service.action(
+      id,
+      { ...request, id: randomUUID(), target: { provider: 'native', model: 'default' } },
+      f.allow,
+    )
+  }
+  return { ...f, b, back }
+}
+it('starts a clean switch after an interrupted delivery and a later successful turn', async () => {
+  const f = await inlinePair(false)
+  f.b.agent.inbox.nextTurn.push(
+    createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'fresh task' }] }),
+  )
+  f.b.finish('fresh reply')
+  const next = await f.back()
+  expect(next?.canReturn).toBeUndefined()
+  expect(next?.document).toContain('fresh task')
+  expect(next?.document).not.toMatch(/Task B|Answer B|Local notes/)
+})
+it('settles a queued receipt once when the dock polls during the next switch', async () => {
+  const f = await inlinePair()
+  const [next, status] = await Promise.all([
+    f.back(),
+    f.service.action('original', { kind: 'status', id: f.id }, f.allow),
+  ])
+  expect(next?.canReturn).toBe(true)
+  expect(status?.phase).toBe('completed')
+  expect(f.store.readHandoff('original', f.id)?.revision).toBe(status?.revision)
+})

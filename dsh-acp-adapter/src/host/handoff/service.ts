@@ -504,7 +504,19 @@ export class AcpHandoffs extends Service {
         signal.throwIfAborted()
         if (!currentHandoffAgent(this.ctx, agent, observed) || !hasLocalToolHost(this.ctx, agent.session))
           throw changedSession()
-        if (inline && parent?.inline) {
+        if (inline && parent?.inline && parent.phase === 'interrupted') {
+          // Do not follow a failed link or copy a steered/uncertain delivery.
+          // Only later completed local turns may start another chain.
+          const operation = parent.id
+          const delivery = events.find(
+            (e) => e.type === 'user/message' && ownsHandoffMessage(e.data, operation, 'delivery'),
+          )
+          if (delivery) {
+            const end = events.find((e) => e.type === 'turn/end' && e.seq > delivery.seq)
+            if (!end || end.seq >= through) throw changedSession()
+            afterDelivery = end.seq
+          }
+        } else if (inline && parent?.inline) {
           if (
             parent.target.provider !== source.provider ||
             parent.target.model !== source.model ||
@@ -559,7 +571,7 @@ export class AcpHandoffs extends Service {
           command.locale,
           inputBudget,
           afterDelivery,
-          parent?.inline ? parent.instruction : undefined,
+          parent?.inline && parent.phase === 'completed' ? parent.instruction : undefined,
         )
         if (!excerpt) throw new RemoteError('gateway/bad-request', 'No completed text fits this handoff.', {})
         if (preceding.length) {
@@ -634,11 +646,20 @@ export class AcpHandoffs extends Service {
   private async refresh(record: HandoffRecord, authorize: (id: string) => void) {
     if (record.automatic && (record.phase === 'summarizing' || record.phase === 'draft'))
       return this.interruptLegacyHandoff(record)
+    // Dock polling and the next hop use different source queues. Reuse
+    // the first terminal receipt without weakening draft revision checks.
+    const settle = (next: HandoffRecord) => {
+      if (record.phase === 'queued') {
+        const current = this.store.readHandoff(record.sourceSessionId, record.id)
+        if (current && (current.phase === 'completed' || current.phase === 'interrupted')) return current
+      }
+      return this.store.writeHandoff(next)
+    }
     if (record.destinationSessionId && (record.phase === 'draft' || record.phase === 'queued')) {
       if (await this.destinationGone(record.destinationSessionId)) {
         authorize(record.sourceSessionId)
         authorize(record.destinationSessionId)
-        return this.store.writeHandoff({
+        return settle({
           ...record,
           phase: 'interrupted',
           destinationUnavailable: true,
@@ -666,12 +687,12 @@ export class AcpHandoffs extends Service {
     if (!receipt.ended) {
       const live = this.ctx.get('agents', false)?.get(SessionId(id))
       if (!live || (!pending(live, record.id, part) && live.status === 'idle'))
-        return this.store.writeHandoff({ ...record, phase: 'interrupted' })
+        return settle({ ...record, phase: 'interrupted' })
       return record
     }
     if (!receipt.ok || (source && (!receipt.text || receipt.text.length > 65536)))
-      return this.store.writeHandoff({ ...record, phase: 'interrupted' })
-    if (!source) return this.store.writeHandoff({ ...record, phase: 'completed' })
+      return settle({ ...record, phase: 'interrupted' })
+    if (!source) return settle({ ...record, phase: 'completed' })
     const prior = await readObservedEvents(observed, 0, from)
     authorize(record.sourceSessionId)
     if (Number(observed.data.seq) !== observedLength(observed)) return record
