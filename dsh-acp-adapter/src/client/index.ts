@@ -48,9 +48,11 @@ import { UnroutedHistoryDock } from './ui/UnroutedHistoryDock.ts'
 import { RemovedAgentBlocks, RemovedAgentDock } from './ui/RemovedAgentDock.ts'
 import { UnsentModelSwitchInput } from './ui/UnsentModelSwitchInput.ts'
 import { SessionHandoffClient } from './coordinator/session-handoff.ts'
+import { InlineSwitchController } from './coordinator/inline-switch.ts'
 import { SessionTransferNotice } from './ui/SessionTransferNotice.ts'
 import { AgentSwitchNotice, selectSwitchNotice } from './ui/AgentSwitchNotice.ts'
-import { SwitchRecovery, HandoffComposer, HandoffDock } from './ui/SessionHandoff.ts'
+import { installNativeSwitchComposer } from './ui/NativeSwitchComposer.ts'
+import { SwitchDock, SwitchRecovery, HandoffComposer, HandoffDock } from './ui/SessionHandoff.ts'
 import { AcpToolFiles, acpToolFilesDefinition } from './ui/AcpToolFiles.ts'
 import { automaticHandoffInputDefinition } from './ui/handoff-input-definition.ts'
 import { CrossBackendCoordinator } from './coordinator/cross-backend-coordinator.ts'
@@ -435,21 +437,6 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   const onBlankRebound = (id: SessionId) => {
     if (removedAgents.source(id) !== undefined) void managedRoutes.refresh()
   }
-  installMemberModelPickerGuard(
-    ctx,
-    sessions,
-    acpRemote,
-    () => feedback.report('member-model-unavailable'),
-    () => feedback.report('member-model-check-failed'),
-    { routes: managedRoutes.store, settings: settingsScope },
-    (id, target) => {
-      const provider = removedAgents.source(id)
-      if (provider === undefined) return false
-      if (provider === null) feedback.report('agent-check-required')
-      else coordinator.offerForRemovedAgent(id, provider, target)
-      return true
-    },
-  )
   installNativeToolRenderer(ctx)
   installAcpAssistantStream(ctx, {
     journalHub,
@@ -520,6 +507,49 @@ async function registerUi(ctx: ClientContext): Promise<void> {
     () => ctx.layout.beginNavigation(),
     navigation.from,
   )
+  const inlineSwitch = new InlineSwitchController(handoffs)
+  ctx.effect(() => () => inlineSwitch.dispose(), 'dsh-acp: inline switch controller')
+  installMemberModelPickerGuard(
+    ctx,
+    sessions,
+    acpRemote,
+    () => feedback.report('member-model-unavailable'),
+    () => feedback.report('member-model-check-failed'),
+    { routes: managedRoutes.store, settings: settingsScope, handoffs, inlineSwitch },
+    (id, target) => {
+      const provider = removedAgents.source(id)
+      if (provider === undefined) return false
+      if (provider === null) feedback.report('agent-check-required')
+      else coordinator.offerForRemovedAgent(id, provider, target)
+      return true
+    },
+  )
+  installNativeSwitchComposer(ctx, {
+    handoffs,
+    inlineSwitch,
+    modelCatalog,
+    settings: settingsScope,
+    profileName: transitionModelLabels.profileName,
+    t: ctx.locale.bind('acpActivity'),
+  })
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'dsh-acp-switch-dock',
+        order: 88,
+        locale: 'acpActivity',
+        inject: () => ({
+          client: handoffs,
+          inlineSwitch,
+          access: sessionAccessSource,
+          ...transitionModelLabels,
+          hooks: { agentSettings: settingsScope, routeOwnership: managedRoutes.store },
+        }),
+      },
+      SwitchDock,
+    ),
+  )
   ctx.slots.inject('conversation.input.dock', () =>
     ctx.slots.register(
       {
@@ -577,7 +607,12 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   ctx.slots.inject('conversation.composer', () => {
     const mounted = new Map<string, () => void>()
     const sync = () => {
-      const drafts = new Set(handoffs.draftDestinations())
+      const drafts = new Set(
+        handoffs.draftDestinations().filter((id) => {
+          const view = handoffs.get(id)
+          return !(view?.inline && view.excerpt && inlineSwitch.hasNativeComposer(id))
+        }),
+      )
       for (const [id, dispose] of mounted) {
         if (!drafts.has(id)) {
           dispose()
@@ -620,9 +655,11 @@ async function registerUi(ctx: ClientContext): Promise<void> {
       }
     }
     const unsubscribe = handoffs.subscribe(sync)
+    const unsubscribeComposers = inlineSwitch.subscribeNativeComposers(sync)
     sync()
     return () => {
       unsubscribe()
+      unsubscribeComposers()
       for (const dispose of mounted.values()) dispose()
     }
   })

@@ -1,14 +1,21 @@
-import { createElement, useSyncExternalStore, type ComponentType } from 'react'
+import { createElement, useMemo, useSyncExternalStore, type ComponentType } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { PropsLocale, RenderOpts } from '@deepseek-ai/dsh-client-ui-slots/client'
-import type { ModelLabelOwner, ModelSelectInjected } from '@deepseek-ai/dsh-client-ui-model-selection/client'
+import type {
+  ModelDirectoryState,
+  ModelLabelOwner,
+  ModelSelectInjected,
+} from '@deepseek-ai/dsh-client-ui-model-selection/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionProjectionMap } from '@deepseek-ai/dsh-session-projection/types'
 import type {} from '../../contract/external-subagent.ts'
+import type { AcpHandoffTarget } from '../../contract/handoff.ts'
 import type { AcpRemoteLike } from '../data/acp-remote.ts'
 import { acpAgentIdFromRoute } from '../../contract/agent-config.ts'
 import { changesModelRoute } from '../../contract/model-transition.ts'
+import type { InlineSwitchController } from '../coordinator/inline-switch.ts'
+import type { SessionHandoffClient } from '../coordinator/session-handoff.ts'
 import type { SettingsScopeLike } from '../data/controller.ts'
 import type { ManagedAcpRouteCatalog } from '../data/managed-routes.ts'
 import { iconProfiles, profileIcon } from './AgentIcon.ts'
@@ -17,9 +24,22 @@ import { composeNativeSlot, type EntryProps } from './native-tool-renderer.ts'
 type LabelSources = {
   routes: ManagedAcpRouteCatalog['store']
   settings: SettingsScopeLike
+  handoffs?: SessionHandoffClient
+  inlineSwitch?: InlineSwitchController
 }
 
 type NativePickerProps = { Native: ComponentType<EntryProps>; nativeProps: EntryProps }
+
+function sameTarget(
+  left: Pick<AcpHandoffTarget, 'provider' | 'model' | 'reasoningEffort'> | null | undefined,
+  right: Pick<AcpHandoffTarget, 'provider' | 'model' | 'reasoningEffort'> | null | undefined,
+): boolean {
+  return (
+    left?.provider === right?.provider &&
+    left?.model === right?.model &&
+    left?.reasoningEffort === right?.reasoningEffort
+  )
+}
 
 /** DSH draws effort separately. Clarify collisions like “SWE-2 High High” only
  * on the trigger, leaving its accessible name and searchable catalog untouched. */
@@ -38,15 +58,56 @@ function effortQualifier({ placement, selected, provider, model }: ModelLabelOwn
 }
 
 /** Subscribe once per picker, even when the directory contains hundreds of models. */
-function createModelPicker({ routes, settings }: LabelSources) {
+function createModelPicker({ routes, settings, handoffs, inlineSwitch }: LabelSources) {
   const subscribe = (listener: () => void) => settings.subscribe(listener)
   const readAgents = () => iconProfiles(settings.getSnapshot())
 
   return function ModelPicker({ Native, nativeProps }: NativePickerProps) {
     const { providers } = useSyncExternalStore(routes.subscribe, routes.getSnapshot)
     const agents = useSyncExternalStore(subscribe, readAgents)
-    const render = nativeProps.renderSlot
-    if (!render || !providers.length) return createElement(Native, nativeProps)
+    const sessionId = nativeProps.sessionId as string | undefined
+    const rawDirectory = nativeProps.directory as ModelSelectInjected['directory'] | undefined
+    const directory = useMemo(() => {
+      if (!rawDirectory || !handoffs || !inlineSwitch || !sessionId) return rawDirectory
+      let cache:
+        | {
+            base: ModelDirectoryState
+            target: AcpHandoffTarget
+            value: ModelDirectoryState
+          }
+        | undefined
+      return {
+        subscribe(listener: () => void) {
+          const offDirectory = rawDirectory.subscribe(listener)
+          const offHandoffs = handoffs.subscribe(listener)
+          return () => {
+            offDirectory()
+            offHandoffs()
+          }
+        },
+        getSnapshot(): ModelDirectoryState {
+          const base = rawDirectory.getSnapshot()
+          const target = inlineSwitch.activeDraft(sessionId)?.target
+          if (!target) return base
+          if (cache && cache.base === base && cache.target === target) return cache.value
+          const sameModel = base.current?.provider === target.provider && base.current?.model === target.model
+          const { retainedEffort: _omitted, ...withoutRetainedEffort } = base
+          const value: ModelDirectoryState = {
+            ...(sameModel ? base : withoutRetainedEffort),
+            current: {
+              provider: target.provider,
+              model: target.model,
+              ...(target.reasoningEffort ? { reasoningEffort: target.reasoningEffort } : {}),
+            },
+          }
+          cache = { base, target, value }
+          return value
+        },
+      }
+    }, [rawDirectory, sessionId])
+    const effectiveProps = directory === rawDirectory ? nativeProps : { ...nativeProps, directory }
+    const render = effectiveProps.renderSlot
+    if (!render || !providers.length) return createElement(Native, effectiveProps)
 
     // DSH owns names, localized badges and interaction. Decorate only its fallback
     // so a model-label extension installed before or after us still wins.
@@ -59,7 +120,7 @@ function createModelPicker({ routes, settings }: LabelSources) {
       if (!id || !providers.includes(provider.id) || opts?.fallback == null) return render(key, owner, options)
 
       const agent = agents && Object.hasOwn(agents, id) ? agents[id] : undefined
-      const qualifier = effortQualifier(label, nativeProps)
+      const qualifier = effortQualifier(label, effectiveProps)
       return render(key, owner, {
         ...opts,
         fallback: createElement(
@@ -82,7 +143,7 @@ function createModelPicker({ routes, settings }: LabelSources) {
         ),
       })
     }
-    return createElement(Native, { ...nativeProps, renderSlot })
+    return createElement(Native, { ...effectiveProps, renderSlot })
   }
 }
 
@@ -117,9 +178,25 @@ export function installMemberModelPickerGuard(
       const sessionId = props.sessionId as SessionId
       const native = props as unknown as ModelSelectInjected
       const address = sessions.subagentAddress(sessionId)
-      if (address === undefined && offerAlternative) {
-        const select: ModelSelectInjected['select'] = async (target) =>
-          offerAlternative(sessionId, target) ? { ok: true, value: undefined } : native.select(target)
+      if (address === undefined && (offerAlternative || sources.inlineSwitch)) {
+        const select: ModelSelectInjected['select'] = async (target) => {
+          if (offerAlternative?.(sessionId, target)) return { ok: true, value: undefined }
+          if (sources.inlineSwitch) {
+            if (sources.inlineSwitch.isBusy(sessionId)) return undefined
+            const active = sources.inlineSwitch.activeDraft(sessionId)
+            if (active) {
+              if (sameTarget(active.target, target)) return { ok: true, value: undefined }
+              const sourceCurrent = native.directory.getSnapshot().current
+              if (sameTarget(sourceCurrent, target)) {
+                await sources.inlineSwitch.cancel(sessionId)
+                return { ok: true, value: undefined }
+              }
+              const cancelled = await sources.inlineSwitch.cancel(sessionId)
+              if (!cancelled) return undefined
+            }
+          }
+          return native.select(target)
+        }
         return createElement(ModelPicker, { Native, nativeProps: { ...props, select } })
       }
       if (address?.mode !== 'continuable') return createElement(ModelPicker, { Native, nativeProps: props })

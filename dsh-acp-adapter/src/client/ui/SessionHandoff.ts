@@ -32,6 +32,7 @@ import {
   type HandoffFields,
   type SessionHandoffClient,
 } from '../coordinator/session-handoff.ts'
+import { handoffErrorKey, type InlineSwitchController } from '../coordinator/inline-switch.ts'
 import type { AcpScopeSnapshot } from '../data/logic.ts'
 import type { AcpLocaleKey } from './locales.ts'
 import { ScopedModal } from './ScopedModal.ts'
@@ -47,17 +48,7 @@ function useRecord(client: SessionHandoffClient, sessionId: string) {
 }
 
 function errorKey(error: unknown): AcpLocaleKey {
-  const code = error instanceof Error && 'code' in error ? error.code : undefined
-  if (code === 'dsh-acp/handoff-budget') return 'handoffTooLong'
-  if (code === 'session/model-unavailable') return 'handoffTargetUnavailable'
-  if (code === 'session/agent-busy') {
-    const details = error instanceof Error && 'details' in error ? error.details : undefined
-    const reason = details && typeof details === 'object' && 'reason' in details ? details.reason : undefined
-    if (reason === 'HANDOFF_EXECUTION_HOST') return 'handoffExecutionHost'
-    return reason === 'HANDOFF_STALE_DRAFT' ? 'handoffDraftChanged' : 'handoffSessionChanged'
-  }
-  if (code === 'dsh-acp/user-rejected' || code === 'remote-access/denied') return 'handoffForbidden'
-  return 'handoffCheckStatus'
+  return handoffErrorKey(error)
 }
 
 function DiscardDraft({
@@ -168,6 +159,129 @@ export function SwitchRecovery({
       ),
     h(Button, { size: 'sm', variant: 'outline', onClick: () => coordinator.showOptions(key) }, t('switchOptions')),
     h(Button, { size: 'sm', variant: 'outline', onClick: () => void coordinator.cancel(key) }, t('crossBackendCancel')),
+  )
+}
+
+// Compact inline-switch status strip docked directly above DSH's native InputBar.
+export function SwitchDock({
+  client,
+  inlineSwitch,
+  sessionId,
+  useAccess,
+  useSessionRetainInfo,
+  access,
+  modelCatalog,
+  profileName,
+  useAgentSettings,
+  useRouteOwnership,
+  t,
+}: HandoffProps &
+  PropsRuntime<'conversation.input.dock'> & {
+    inlineSwitch: InlineSwitchController
+    access: SessionAccessSource
+    modelCatalog: DisplayCatalog
+    profileName(provider: string): string | undefined
+    useAgentSettings: SnapshotSelectorHook<AcpScopeSnapshot>
+    useRouteOwnership: UseRouteOwnership
+  }): ReactNode {
+  const main = useSessionRetainInfo(retainsConversation)
+  const canRead = useAccess('dshAcp/handoff')
+  const record = useRecord(client, sessionId)
+  const readable = useSessionActionAccess(access, [sessionId], 'session/events')
+  const hasNative = useSyncExternalStore(inlineSwitch.subscribeNativeComposers, () =>
+    inlineSwitch.hasNativeComposer(sessionId),
+  )
+  const state = useSyncExternalStore(inlineSwitch.subscribe, () => inlineSwitch.stateOf(sessionId))
+  const catalog = useSyncExternalStore(modelCatalog.subscribe, modelCatalog.getSnapshot) ?? null
+  const active =
+    main &&
+    canRead &&
+    readable.allows(sessionId) &&
+    hasNative &&
+    record?.inline === true &&
+    record.excerpt !== undefined &&
+    record.sourceSessionId === sessionId &&
+    record.phase === 'draft'
+  const targetProvider = active && record ? record.target.provider : ''
+  const managed = useRouteOwnership(
+    (routes) => Boolean(targetProvider) && includesRoute(routes.providers, targetProvider),
+  )
+  const id = managed ? acpAgentIdFromRoute(targetProvider) : undefined
+  const profile = useAgentSettings((snapshot) => (id ? iconProfiles(snapshot)?.[id] : undefined))
+  if (!active || !record || !record.excerpt) return null
+  const targetName = crossBackendSelectionLabel(record.target, catalog, profileName(record.target.provider), t)
+  const options = client.options.get(record.id)
+  const issue = state.unconfirmed
+    ? 'handoffCheckStatus'
+    : state.conflict
+      ? 'handoffDraftChanged'
+      : (state.error ?? state.notice)
+  const showReload =
+    state.unconfirmed || state.conflict || (state.error !== undefined && state.error !== 'handoffTooLong')
+  const statusLabel = state.sending ? t('handoffSending') : undefined
+  return h(
+    'div',
+    { className: css.switchBar, 'data-acp-switch': '' },
+    h(
+      'div',
+      { className: css.switchRow },
+      h(
+        'div',
+        { className: css.switchTarget },
+        h('strong', null, id && profileIcon(id, profile, 16), targetName),
+        statusLabel && h('span', { role: 'status', className: css.switchStatus }, statusLabel),
+      ),
+      h(
+        'div',
+        { className: css.switchControls },
+        options &&
+          h(
+            Button,
+            {
+              type: 'button',
+              size: 'sm',
+              variant: 'outline',
+              disabled: state.busy || state.unconfirmed || state.conflict,
+              onClick: () => void inlineSwitch.cancel(sessionId, options),
+            },
+            t('switchOptions'),
+          ),
+        h(
+          Button,
+          {
+            type: 'button',
+            size: 'sm',
+            variant: 'outline',
+            disabled: state.busy || state.unconfirmed || state.conflict,
+            onClick: () => void inlineSwitch.cancel(sessionId),
+          },
+          t('cancel'),
+        ),
+      ),
+    ),
+    h(
+      'details',
+      { className: css.context },
+      h('summary', null, t(record.canReturn ? 'switchDelta' : 'switchContext', { count: record.excerpt.included })),
+      h('pre', null, record.document),
+    ),
+    issue &&
+      h(
+        'div',
+        { role: 'alert', className: css.error },
+        t(issue),
+        showReload &&
+          h(
+            Button,
+            {
+              type: 'button',
+              size: 'sm',
+              disabled: state.busy,
+              onClick: () => void inlineSwitch.reload(sessionId),
+            },
+            t(state.unconfirmed ? 'handoffVerifyStatus' : 'handoffReload'),
+          ),
+      ),
   )
 }
 

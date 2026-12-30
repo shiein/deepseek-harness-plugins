@@ -3,6 +3,8 @@ import { SlotCore } from '@deepseek-ai/dsh-client-ui-slots'
 import { expect, it, vi } from 'vitest'
 import type { AcpScopeSnapshot } from '../../../src/client/data/logic.ts'
 import type { AcpOwnedRoutesView } from '../../../src/contract/remote.ts'
+import { InlineSwitchController } from '../../../src/client/coordinator/inline-switch.ts'
+import { SessionHandoffClient } from '../../../src/client/coordinator/session-handoff.ts'
 import { AgentIcon } from '../../../src/client/ui/AgentIcon.ts'
 import { installMemberModelPickerGuard } from '../../../src/client/ui/member-model-picker.ts'
 
@@ -284,6 +286,84 @@ it('decorates only live ACP model fallbacks and retains the native badge, permis
     expect(renderLabel(provider, 'menu')).toBe(fallback)
     expect(options.fallback).toBe(fallback)
   } finally {
+    close()
+  }
+})
+
+it('syncs the picker display to the active inline switch target and handles re-picks or cancel', async () => {
+  const { ctx, sources, render, close } = pickerSeat()
+  const sessions = { subagentAddress: () => undefined }
+  const sourceSelection = { provider: 'acp-codex', model: 'gpt-5' }
+  const targetB = { provider: 'acp-antigravity', model: 'claude-sonnet' }
+  const targetC = { provider: 'acp-devin', model: 'swe-2' }
+  const draftView = {
+    inline: true as const,
+    excerpt: { included: 2, omitted: 0, clipped: false },
+    revision: 0,
+    id: '00000000-0000-4000-8000-000000000001',
+    sourceSessionId: 'member',
+    target: targetB,
+    destinationSessionId: null,
+    phase: 'draft' as const,
+    document: 'Excerpt',
+    instruction: '',
+    allowHistory: false,
+  }
+  const request = vi.fn().mockImplementation(async (_session: string, command: { kind: string }) => {
+    if (command.kind === 'excerpt') return { ok: true as const, value: draftView }
+    if (command.kind === 'cancel')
+      return { ok: true as const, value: { ...draftView, phase: 'cancelled' as const, revision: 1 } }
+    return { ok: true as const, value: draftView }
+  })
+  const handoffs = new SessionHandoffClient(request, () => {})
+  const inlineSwitch = new InlineSwitchController(handoffs)
+  const rawDirectory = createSnapshotStore({
+    current: sourceSelection,
+    retainedEffort: 'High',
+  })
+  const nativeSelect = vi.fn().mockResolvedValue({ ok: true, value: undefined })
+  try {
+    await handoffs.begin('member', { kind: 'excerpt', inline: true, id: draftView.id, target: targetB, locale: 'zh' })
+    installMemberModelPickerGuard(ctx as never, sessions as never, { backendOf: vi.fn() }, vi.fn(), vi.fn(), {
+      ...sources,
+      handoffs,
+      inlineSwitch,
+    })
+    const rendered = render({ directory: rawDirectory, select: nativeSelect }) as unknown as {
+      directory: { getSnapshot(): { current: unknown; retainedEffort?: string } }
+      select: (choice: unknown) => Promise<unknown>
+    }
+    // Displayed current selection reflects inline target B and drops stale retainedEffort from A.
+    expect(rendered.directory.getSnapshot().current).toEqual(targetB)
+    expect(rendered.directory.getSnapshot().retainedEffort).toBeUndefined()
+    // Re-picking the same inline target B is a no-op.
+    await expect(rendered.select(targetB)).resolves.toEqual({ ok: true, value: undefined })
+    expect(nativeSelect).not.toHaveBeenCalled()
+    expect(request).toHaveBeenCalledTimes(1)
+    // Picking the original source model cancels the inline switch without calling native.select.
+    await expect(rendered.select(sourceSelection)).resolves.toEqual({ ok: true, value: undefined })
+    expect(inlineSwitch.activeDraft('member')).toBeUndefined()
+    expect(rendered.directory.getSnapshot().current).toEqual(sourceSelection)
+    expect(nativeSelect).not.toHaveBeenCalled()
+
+    // Re-arm inline switch to B, then pick third model C: cancels B first, then forwards C.
+    const secondId = '00000000-0000-4000-8000-000000000002'
+    request.mockImplementation(async (_session: string, command: { kind: string }) => {
+      if (command.kind === 'excerpt') return { ok: true as const, value: { ...draftView, id: secondId } }
+      if (command.kind === 'cancel')
+        return { ok: true as const, value: { ...draftView, id: secondId, phase: 'cancelled' as const, revision: 1 } }
+      return { ok: true as const, value: { ...draftView, id: secondId } }
+    })
+    await handoffs.begin('member', { kind: 'excerpt', inline: true, id: secondId, target: targetB, locale: 'zh' })
+    const reRendered = render({ directory: rawDirectory, select: nativeSelect }) as unknown as {
+      select: (choice: unknown) => Promise<unknown>
+    }
+    await reRendered.select(targetC)
+    expect(inlineSwitch.activeDraft('member')).toBeUndefined()
+    expect(nativeSelect).toHaveBeenCalledExactlyOnceWith(targetC)
+  } finally {
+    inlineSwitch.dispose()
+    handoffs.dispose()
     close()
   }
 })
