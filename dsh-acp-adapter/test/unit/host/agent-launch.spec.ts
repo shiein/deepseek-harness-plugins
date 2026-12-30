@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AcpAgentId, AcpStubAgentConfig } from '../../../src/contract/agent-config.ts'
 import { prepareAgentLaunch } from '../../../src/host/composition/agent-launch.ts'
 import { acpLaunchFingerprint, profileLaunchIdentityHash } from '../../../src/domain/session/launch-fingerprint.ts'
@@ -10,18 +10,21 @@ beforeEach(() => {
   // both routing keys independently without mutating that original object.
   process.env = { ...originalEnvironment }
   for (const name of ['http', 'https', 'all', 'no', 'ftp', 'ws', 'wss']) {
-    vi.stubEnv(`${name}_proxy`, undefined)
-    vi.stubEnv(`${name.toUpperCase()}_PROXY`, undefined)
+    setEnv(`${name}_proxy`, undefined)
+    setEnv(`${name.toUpperCase()}_PROXY`, undefined)
   }
-  vi.stubEnv('REQUEST_METHOD', undefined)
+  setEnv('REQUEST_METHOD', undefined)
 })
 afterEach(() => {
-  try {
-    vi.unstubAllEnvs()
-  } finally {
-    process.env = originalEnvironment
-  }
+  process.env = originalEnvironment
 })
+
+// Vitest can retain the previous environment object. Always modify the
+// case-sensitive dictionary installed for this test, never the parent's.
+function setEnv(key: string, value: string | undefined) {
+  if (value === undefined) delete process.env[key]
+  else process.env[key] = value
+}
 
 const config = (env: Record<string, string> = {}): AcpStubAgentConfig => ({
   name: 'Work Codex',
@@ -48,14 +51,14 @@ describe('session HTTP MCP loopback routing', () => {
   )
 
   it.each(['NO_PROXY', 'no_proxy'] as const)('preserves a sole inherited %s list in both cases', async (key) => {
-    vi.stubEnv(key, 'intranet.example,.private.example,10.0.0.0/8')
+    setEnv(key, 'intranet.example,.private.example,10.0.0.0/8')
     const expected = 'intranet.example,.private.example,10.0.0.0/8,127.0.0.1'
     expect((await prepare(config())).env).toEqual({ NO_PROXY: expected, no_proxy: expected })
   })
 
   it('unions both effective parent lists so neither case shadows external exclusions', async () => {
-    vi.stubEnv('NO_PROXY', 'UPPER.internal,127.0.0.1')
-    vi.stubEnv('no_proxy', '.lower.internal,UPPER.internal')
+    setEnv('NO_PROXY', 'UPPER.internal,127.0.0.1')
+    setEnv('no_proxy', '.lower.internal,UPPER.internal')
     const expected = 'UPPER.internal,127.0.0.1,.lower.internal'
     expect((await prepare(config())).env).toEqual({ NO_PROXY: expected, no_proxy: expected })
   })
@@ -64,8 +67,8 @@ describe('session HTTP MCP loopback routing', () => {
     'retains a sole profile %s override and the other inherited case',
     async (key) => {
       const other = key === 'NO_PROXY' ? 'no_proxy' : 'NO_PROXY'
-      vi.stubEnv(key, 'superseded.internal')
-      vi.stubEnv(other, 'retained.internal')
+      setEnv(key, 'superseded.internal')
+      setEnv(other, 'retained.internal')
       const launch = await prepare(config({ [key]: 'profile.internal' }))
       const items = launch.env.NO_PROXY!.split(',')
       expect(new Set(items)).toEqual(new Set(['profile.internal', 'retained.internal', '127.0.0.1']))
@@ -75,8 +78,8 @@ describe('session HTTP MCP loopback routing', () => {
   )
 
   it('lets explicit profile values win for both keys without mutating their configured identity', async () => {
-    vi.stubEnv('NO_PROXY', 'old-upper.internal')
-    vi.stubEnv('no_proxy', 'old-lower.internal')
+    setEnv('NO_PROXY', 'old-upper.internal')
+    setEnv('no_proxy', 'old-lower.internal')
     const profile = config({ NO_PROXY: 'profile-upper.internal', no_proxy: 'profile-lower.internal' })
     const identity = acpLaunchFingerprint({ profileId: 'work-codex', config: profile })
     const launch = await prepare(profile)
@@ -87,7 +90,7 @@ describe('session HTTP MCP loopback routing', () => {
   })
 
   it('keeps wildcard and domain exclusions without extending the automatic bypass to other hosts', async () => {
-    vi.stubEnv('NO_PROXY', ' *.corp.internal,*,127.0.0.1, ')
+    setEnv('NO_PROXY', ' *.corp.internal,*,127.0.0.1, ')
     const launch = await prepare(config())
     expect(launch.env).toEqual({ NO_PROXY: '*.corp.internal,*,127.0.0.1', no_proxy: '*.corp.internal,*,127.0.0.1' })
     expect(launch.env.NO_PROXY).not.toContain('localhost')
@@ -95,8 +98,8 @@ describe('session HTTP MCP loopback routing', () => {
   })
 
   it('respects explicit empty overrides without restoring the overridden parent exclusions', async () => {
-    vi.stubEnv('NO_PROXY', 'overridden.internal')
-    vi.stubEnv('no_proxy', 'also-overridden.internal')
+    setEnv('NO_PROXY', 'overridden.internal')
+    setEnv('no_proxy', 'also-overridden.internal')
     expect((await prepare(config({ NO_PROXY: '', no_proxy: '' }))).env).toEqual({
       NO_PROXY: '127.0.0.1',
       no_proxy: '127.0.0.1',
@@ -104,11 +107,11 @@ describe('session HTTP MCP loopback routing', () => {
   })
 
   it('copies no other parent routing, credential or state keys and preserves explicit profile overrides', async () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://parent-proxy.invalid')
-    vi.stubEnv('HTTP_PROXY', 'http://parent-http.invalid')
-    vi.stubEnv('ALL_PROXY', 'socks5://parent-socks.invalid')
-    vi.stubEnv('UNRELATED_TOKEN', 'parent-secret-never-forward')
-    vi.stubEnv('CODEX_HOME', '/parent/codex')
+    setEnv('HTTPS_PROXY', 'http://parent-proxy.invalid')
+    setEnv('HTTP_PROXY', 'http://parent-http.invalid')
+    setEnv('ALL_PROXY', 'socks5://parent-socks.invalid')
+    setEnv('UNRELATED_TOKEN', 'parent-secret-never-forward')
+    setEnv('CODEX_HOME', '/parent/codex')
     const profile = config({ HTTPS_PROXY: 'http://profile-proxy.invalid', PROFILE_ONLY: 'yes' })
     expect((await prepare(profile)).env).toEqual({
       ...profile.env,
@@ -136,7 +139,7 @@ describe('session HTTP MCP loopback routing', () => {
   })
 
   it.each(['claude', 'codebuddy', undefined] as const)('leaves runtime %s environment unchanged', async (runtime) => {
-    vi.stubEnv('NO_PROXY', 'parent.internal')
+    setEnv('NO_PROXY', 'parent.internal')
     const profile = config({
       NO_PROXY: 'profile.internal',
       no_proxy: 'profile-lower.internal',
@@ -166,7 +169,7 @@ describe('Antigravity local harness routing', () => {
     'WSS_PROXY',
     'wss_proxy',
   ])('recognizes an existing %s route without copying or replacing its value', async (key) => {
-    vi.stubEnv(key, 'http://existing-proxy.invalid')
+    setEnv(key, 'http://existing-proxy.invalid')
     expect((await prepare(config(), 'antigravity')).env).toEqual({
       NO_PROXY: 'localhost,127.0.0.1',
       no_proxy: 'localhost,127.0.0.1',
@@ -175,10 +178,10 @@ describe('Antigravity local harness routing', () => {
   })
 
   it('does not treat Python-ignored uppercase CGI HTTP_PROXY as an explicit route', async () => {
-    vi.stubEnv('HTTP_PROXY', 'http://cgi-proxy.invalid')
-    vi.stubEnv('REQUEST_METHOD', 'GET')
+    setEnv('HTTP_PROXY', 'http://cgi-proxy.invalid')
+    setEnv('REQUEST_METHOD', 'GET')
     expect((await prepare(config(), 'antigravity')).env).toEqual({})
-    vi.stubEnv('http_proxy', 'http://explicit-lowercase.invalid')
+    setEnv('http_proxy', 'http://explicit-lowercase.invalid')
     expect((await prepare(config(), 'antigravity')).env).toEqual({
       NO_PROXY: 'localhost,127.0.0.1',
       no_proxy: 'localhost,127.0.0.1',
@@ -186,13 +189,13 @@ describe('Antigravity local harness routing', () => {
   })
 
   it('honors an empty lowercase override of an inherited uppercase proxy', async () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://superseded.invalid')
+    setEnv('HTTPS_PROXY', 'http://superseded.invalid')
     const profile = config({ https_proxy: '' })
     expect((await prepare(profile, 'antigravity')).env).toEqual(profile.env)
   })
 
   it('exempts only the two hosts used by the official local harness when proxy routing is explicit', async () => {
-    vi.stubEnv('HTTPS_PROXY', 'http://existing-proxy.invalid')
+    setEnv('HTTPS_PROXY', 'http://existing-proxy.invalid')
     const profile = { ...config(), name: 'Official Antigravity', runtime: 'antigravity' as const }
     const before = structuredClone(profile)
     const identity = acpLaunchFingerprint({ profileId: 'antigravity', config: profile })
@@ -206,10 +209,10 @@ describe('Antigravity local harness routing', () => {
   })
 
   it('retains effective exclusions and explicit external proxy configuration without forwarding credentials', async () => {
-    vi.stubEnv('NO_PROXY', 'superseded.internal')
-    vi.stubEnv('no_proxy', '.retained.internal')
-    vi.stubEnv('UNRELATED_TOKEN', 'parent-secret-never-forward')
-    vi.stubEnv('HTTPS_PROXY', 'http://parent-proxy.invalid')
+    setEnv('NO_PROXY', 'superseded.internal')
+    setEnv('no_proxy', '.retained.internal')
+    setEnv('UNRELATED_TOKEN', 'parent-secret-never-forward')
+    setEnv('HTTPS_PROXY', 'http://parent-proxy.invalid')
     const profile = config({
       NO_PROXY: 'profile.internal,localhost',
       HTTPS_PROXY: 'http://profile-proxy.invalid',
@@ -224,15 +227,15 @@ describe('Antigravity local harness routing', () => {
   })
 
   it('does not duplicate existing local hosts or add a wider loopback network exemption', async () => {
-    vi.stubEnv('NO_PROXY', 'localhost,127.0.0.1,.corp.internal')
-    vi.stubEnv('no_proxy', '127.0.0.1, localhost')
+    setEnv('NO_PROXY', 'localhost,127.0.0.1,.corp.internal')
+    setEnv('no_proxy', '127.0.0.1, localhost')
     const expected = 'localhost,127.0.0.1,.corp.internal'
     expect((await prepare(config(), 'antigravity')).env).toEqual({ NO_PROXY: expected, no_proxy: expected })
   })
 
   it('preserves explicit empty overrides and keeps generic profiles untouched', async () => {
-    vi.stubEnv('NO_PROXY', 'overridden.internal')
-    vi.stubEnv('no_proxy', 'also-overridden.internal')
+    setEnv('NO_PROXY', 'overridden.internal')
+    setEnv('no_proxy', 'also-overridden.internal')
     const profile = { ...config({ NO_PROXY: '', no_proxy: '' }), runtime: 'antigravity' as const }
     expect((await prepare(profile, 'antigravity')).env).toEqual(profile.env)
     const generic = await prepareAgentLaunch(undefined, profile)
