@@ -1033,7 +1033,18 @@ export class AcpHandoffs extends Service {
             part: 'delivery',
             operationId: record.id,
             automatic: true,
-            ...(record.inline && { switchInput: record.instruction }),
+            ...(record.inline && {
+              switchInput: record.instruction,
+              switchNotice: {
+                fromProvider: record.sourceProvider,
+                fromModel: record.sourceModel,
+                toProvider: record.target.provider,
+                toModel: record.target.model,
+                ...(record.excerpt &&
+                  (record.excerpt.omitted > 0 || record.excerpt.clipped) && { truncated: true as const }),
+                ...(parent && { returned: true as const }),
+              },
+            }),
             launchIdentity: record.targetIdentity,
             launchScope,
             ...(principal && { principal }),

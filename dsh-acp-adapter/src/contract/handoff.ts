@@ -1,12 +1,22 @@
 import type {} from '@deepseek-ai/dsh-llm/types'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 
+export interface AcpSwitchNotice {
+  readonly fromProvider: string
+  readonly fromModel: string
+  readonly toProvider: string
+  readonly toModel: string
+  readonly truncated?: true
+  readonly returned?: true
+}
+
 declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'acp-handoff': {
       kind: 'acp-handoff'
       operationId: string
       switchInput?: string
+      switchNotice?: AcpSwitchNotice
       part: 'summary' | 'delivery'
       /** The adapter generated this protocol message. Chat can omit the internal prompt. */
       automatic?: true

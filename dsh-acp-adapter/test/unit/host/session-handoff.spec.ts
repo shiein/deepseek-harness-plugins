@@ -1763,3 +1763,106 @@ it('rejects a same-profile inline switch targeting the currently selected uncomm
     ),
   ).rejects.toThrow()
 })
+
+it('records switchNotice metadata on inline deliveries, including truncation and return flags', async () => {
+  const f = await inlinePair()
+  const deliveredToB = f.b.agent.followup.mock.calls[0]?.[0] as UserMessage | undefined
+  expect(deliveredToB?.source).toMatchObject({
+    kind: 'acp-handoff',
+    part: 'delivery',
+    switchInput: 'Task B',
+    switchNotice: {
+      fromProvider: 'native',
+      fromModel: 'default',
+      toProvider: 'acp-other',
+      toModel: 'requested',
+    },
+  })
+  expect(
+    deliveredToB?.source.kind === 'acp-handoff' ? deliveredToB.source.switchNotice?.truncated : undefined,
+  ).toBeUndefined()
+  expect(
+    deliveredToB?.source.kind === 'acp-handoff' ? deliveredToB.source.switchNotice?.returned : undefined,
+  ).toBeUndefined()
+
+  const backDraft = (await f.back())!
+  await f.service.action(
+    f.b.agent.id,
+    {
+      kind: 'return',
+      id: backDraft.id,
+      revision: backDraft.revision,
+      document: backDraft.document,
+      instruction: 'Back to A',
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  const returnedToA = f.source.agent.followup.mock.calls.at(-1)?.[0] as UserMessage | undefined
+  expect(returnedToA?.source).toMatchObject({
+    kind: 'acp-handoff',
+    part: 'delivery',
+    switchInput: 'Back to A',
+    switchNotice: {
+      fromProvider: 'acp-other',
+      fromModel: 'requested',
+      toProvider: 'native',
+      toModel: 'default',
+      returned: true,
+    },
+  })
+})
+
+it('marks switchNotice.truncated when the inline excerpt clipped or omitted history, and omits it for manual excerpts', async () => {
+  const clipped = quickFixture()
+  clipped.profiles.set('native', 'original-generation')
+  clipped.prepareCall.mockResolvedValue({ context: { contextWindow: 2048 } })
+  clipped.source.events[1]!.data = createUserMessage({
+    source: { kind: 'user' },
+    content: [{ type: 'text', text: 'x'.repeat(3000) }],
+  })
+  const clippedDraft = (await clipped.service.action('original', { ...clipped.command, inline: true }, clipped.allow))!
+  const clippedSent = await clipped.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: clippedDraft.id,
+      revision: clippedDraft.revision,
+      document: clippedDraft.document,
+      instruction: 'Continue',
+      allowHistory: false,
+    },
+    clipped.allow,
+  )
+  const clippedDest = clipped.sessions.get(clippedSent!.destinationSessionId!)!
+  const clippedMsg = clippedDest.agent.followup.mock.calls[0]?.[0] as UserMessage | undefined
+  expect(clippedMsg?.source).toMatchObject({
+    kind: 'acp-handoff',
+    switchNotice: {
+      fromProvider: 'native',
+      fromModel: 'default',
+      toProvider: 'acp-other',
+      toModel: 'requested',
+      truncated: true,
+    },
+  })
+
+  const manual = quickFixture()
+  manual.profiles.set('native', 'original-generation')
+  const manualDraft = (await manual.service.action('original', manual.command, manual.allow))!
+  const manualSent = await manual.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: manualDraft.id,
+      revision: manualDraft.revision,
+      document: manualDraft.document,
+      instruction: 'Manual task',
+      allowHistory: false,
+    },
+    manual.allow,
+  )
+  const manualDest = manual.sessions.get(manualSent!.destinationSessionId!)!
+  const manualMsg = manualDest.agent.followup.mock.calls[0]?.[0] as UserMessage | undefined
+  expect(manualMsg?.source.kind === 'acp-handoff' ? manualMsg.source.switchNotice : undefined).toBeUndefined()
+})
