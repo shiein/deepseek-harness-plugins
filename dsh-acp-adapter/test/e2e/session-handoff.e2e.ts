@@ -310,6 +310,30 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
     const compact = page.locator('[data-acp-switch]')
     const message = compact.getByRole('textbox')
     const options = compact.getByRole('button', { name: 'Other switch options' })
+    if (inline)
+      await page.evaluate(() => {
+        window.document.addEventListener(
+          'click',
+          (event) => {
+            if (event.target instanceof Element && event.target.closest('[role=menuitemradio]'))
+              performance.mark('agent-choice')
+          },
+          true,
+        )
+        window.document.addEventListener(
+          'focusin',
+          (event) => {
+            if (
+              event.target instanceof Element &&
+              event.target.matches('[data-acp-switch] textarea') &&
+              performance.getEntriesByName('agent-choice').length
+            )
+              performance.measure('switch-focus', 'agent-choice')
+          },
+          true,
+        )
+      })
+    const focusTime = () => page.evaluate(() => performance.getEntriesByName('switch-focus').at(-1)?.duration)
     let start = 0
     const choose = async () => {
       await active.getByRole('button', { name: /^Select model/ }).click()
@@ -331,6 +355,8 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
     if (inline) {
       await message.waitFor({ timeout: 4000 })
       const readyMs = performance.now() - start
+      const focusMs = await focusTime()
+      expect(focusMs).toBeDefined()
       expect(await dialog.count()).toBe(0)
       expect(await message.inputValue()).toBe('')
       expect(await message.evaluate((el) => el === el.ownerDocument.activeElement)).toBe(true)
@@ -382,6 +408,8 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
         .click()
       await message.waitFor({ timeout: 4000 })
       const backReadyMs = performance.now() - start
+      const backFocusMs = await focusTime()
+      expect(backFocusMs).toBeDefined()
       expect(await page.getByRole('dialog').count()).toBe(0)
       expect(await compact.innerText()).toContain('Resume with')
       await message.fill('NEW_TASK_A')
@@ -390,6 +418,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
       await message.press('Enter')
       expect(await back).toBe(source)
       await active.getByText('NEW_TASK_A', { exact: true }).waitFor({ timeout: 3000 })
+      await active.getByText('E2E_DONE mock-model-a', { exact: true }).nth(1).waitFor({ timeout: 4000 })
       const returnMs = performance.now() - start
       await checkSource()
       const logs = prompts('devin')
@@ -419,7 +448,10 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
       expect(second[1]).not.toMatch(/SOURCE_ONLY|DRAFT-A|NEW_TASK_B|read_handoff_history/)
       expect(/ session=(\S+)/.exec(second[1]!)?.[1]).toBe(/ session=(\S+)/.exec(second[0]!)?.[1])
       if (evidence)
-        writeFileSync(join(evidence, 'inline.json'), JSON.stringify({ readyMs, visibleMs, backReadyMs, returnMs }))
+        writeFileSync(
+          join(evidence, 'inline.json'),
+          JSON.stringify({ readyMs, visibleMs, backReadyMs, returnMs, focusMs, backFocusMs }),
+        )
       return
     }
     await page.keyboard.press('Escape')
