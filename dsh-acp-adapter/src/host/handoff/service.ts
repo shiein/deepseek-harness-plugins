@@ -196,6 +196,12 @@ export class AcpHandoffs extends Service {
     )
   }
 
+  private expiredNativeRegistration(record: HandoffRecord) {
+    return [record.sourceIdentity, record.targetIdentity].some(
+      (identity) => identity?.startsWith('native:') && !identity.startsWith(`native:${this.nativeGeneration}:`),
+    )
+  }
+
   private sourceLocation(id: string, observedCwd: string | undefined, observedEnvironmentId: string | undefined) {
     const session = handoffSessions(this.ctx).get(SessionId(id))
     const execution = (session && this.ctx.get('workingDirectory', false)?.get(session)) ?? observedCwd
@@ -382,13 +388,7 @@ export class AcpHandoffs extends Service {
       authorize?.(leg.sourceSessionId)
       // A new picker action may start a fresh chain from this chat's visible
       // messages. Never follow an expired native link or retarget a pending send.
-      if (
-        preview &&
-        [leg.sourceIdentity, leg.targetIdentity].some(
-          (identity) => identity.startsWith('native:') && !identity.startsWith(`native:${this.nativeGeneration}:`),
-        )
-      )
-        return { fresh: true, checkpoint: undefined, preceding: [] }
+      if (preview && this.expiredNativeRegistration(leg)) return { fresh: true, checkpoint: undefined, preceding: [] }
       legs.push(leg)
       if (target && leg.sourceProvider === target.provider && leg.sourceModel === target.model) {
         checkpoint = leg
@@ -489,6 +489,7 @@ export class AcpHandoffs extends Service {
       previous?.sourceSessionId === sessionId &&
       (previous.phase === 'draft' || (previous.automatic && previous.phase === 'summarizing'))
     ) {
+      if (previous.inline && principal && principal.kind !== 'owner') throw invalid()
       if (previous.destinationSessionId) authorize(previous.destinationSessionId)
       previous = await this.refresh(previous, authorize)
     }
@@ -710,6 +711,23 @@ export class AcpHandoffs extends Service {
   private async refresh(record: HandoffRecord, authorize: (id: string) => void) {
     if (record.automatic && (record.phase === 'summarizing' || record.phase === 'draft'))
       return this.interruptLegacyHandoff(record)
+    // A draft tied to a prior native registry cannot be resumed. Retire only
+    // unsent local previews, never a queued or uncertain creation. Keep the
+    // user's own text, but detach the expired chain and discard its excerpts.
+    if (record.inline && record.phase === 'draft' && !record.destinationSessionId && !record.creationAttempted) {
+      let expired = this.expiredNativeRegistration(record)
+      if (!expired && record.previousSwitch) {
+        const target = record.returnOf ? view(record).target : undefined
+        const path = await this.switchPath(record.sourceSessionId, record.previousSwitch, target, authorize, true)
+        expired = path.fresh
+      }
+      if (expired) {
+        await this.privateAudience(record.sourceSessionId)
+        authorize(record.sourceSessionId)
+        const { previousSwitch, returnOf, localPart, ...local } = record
+        return this.store.writeHandoff({ ...local, phase: 'interrupted', document: '', allowHistory: false })
+      }
+    }
     // Dock polling and the next hop use different source queues. Reuse
     // the first terminal receipt without weakening draft revision checks.
     const settle = (next: HandoffRecord) => {

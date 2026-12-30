@@ -1631,6 +1631,71 @@ it('starts from only the current chat when the earlier native adapter was re-reg
   expect(next?.document).not.toContain('Local notes')
   expect(f.store.readHandoff(f.b.agent.id, next!.id)?.previousSwitch).toBeUndefined()
 })
+it.each([true, false])(
+  'does not strand an unsent return draft after a native adapter restart (poll first: %s)',
+  async (poll) => {
+    const f = await inlinePair(true, false, true)
+    const pending = (await f.back())!
+    expect(pending.canReturn).toBe(true)
+    const restarted = f.mount()
+    const source = f.b.agent.id
+    if (poll) {
+      const status = await restarted.action(source, { kind: 'status' }, f.allow)
+      expect(status).toMatchObject({ id: pending.id, phase: 'interrupted', document: '' })
+    }
+    const next = await restarted.action(
+      source,
+      {
+        ...f.command,
+        inline: true,
+        id: randomUUID(),
+        target: pending.target,
+      },
+      f.allow,
+    )
+    expect(next?.phase).toBe('draft')
+    expect(next?.document).toContain('Task B')
+    expect(next?.document).not.toContain('Local notes')
+    expect(next?.canReturn).toBeUndefined()
+    expect(f.store.readHandoff(source, pending.id)?.phase).toBe('interrupted')
+    expect(f.source.agent.followup).not.toHaveBeenCalled()
+    expect(f.create).toHaveBeenCalledOnce()
+  },
+)
+
+it('retires an expired native ancestor of an ACP-only draft without losing typed text or replaying a late send', async () => {
+  const f = await inlinePair(true, false, true)
+  const source = f.b.agent.id
+  f.profiles.set('acp-third', 'third-cli')
+  for (const e of f.b.events) if (e.type.endsWith('/message')) Object.assign(e, { surfaceOp: 'append' })
+  const draft = (await f.service.action(
+    source,
+    {
+      ...f.command,
+      inline: true,
+      id: randomUUID(),
+      target: { provider: 'acp-third', model: 'default' },
+    },
+    f.allow,
+  ))!
+  expect(draft.document).toContain('Local notes')
+  const fields = {
+    id: draft.id,
+    revision: draft.revision,
+    document: draft.document,
+    instruction: 'Keep my input',
+    allowHistory: false,
+  }
+  const saved = await f.service.action(source, { ...fields, kind: 'save' }, f.allow)
+  const restarted = f.mount()
+  const status = await restarted.action(source, { kind: 'status' }, f.allow)
+  expect(status).toMatchObject({ phase: 'interrupted', document: '', instruction: fields.instruction })
+  await expect(
+    restarted.action(source, { ...fields, kind: 'send', revision: saved!.revision }, f.allow),
+  ).rejects.toMatchObject({ code: 'gateway/bad-request' })
+  expect(f.create).toHaveBeenCalledOnce()
+})
+
 it('starts a clean switch after an interrupted delivery and a later successful turn', async () => {
   const f = await inlinePair(false)
   f.b.agent.inbox.nextTurn.push(
