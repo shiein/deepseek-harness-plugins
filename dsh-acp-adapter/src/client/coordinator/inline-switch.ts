@@ -266,28 +266,20 @@ export class InlineSwitchController {
     this.publishEntry(entry)
 
     const rev = { current: entry.revision }
+    const connection = this.handoffs.connectionVersion()
     try {
       await this.handoffs.change(sessionId, { kind: 'cancel', id: record.id, revision: rev.current }, rev)
       entry.revision = rev.current
-      const latest = this.handoffs.get(sessionId)
-      if (!this.disposed && latest?.id === record.id && latest.phase === 'cancelled') {
-        afterCancel?.()
-        return true
-      }
-      return false
     } catch (error) {
       const reachable = await this.checkReachable(sessionId)
-      if (this.disposed || this.entries.get(sessionId) !== entry) return false
+      if (this.disposed) return false
       if (!reachable) {
         entry.unconfirmed = true
         entry.error = 'handoffCheckStatus'
-      } else {
-        const latest = this.handoffs.get(sessionId)
-        if (!latest || latest.id !== record.id || latest.phase !== 'draft') {
-          this.entries.delete(sessionId)
-          this.emit()
-          return latest?.id === record.id && latest.phase === 'cancelled'
-        }
+        return false
+      }
+      const latest = this.handoffs.get(sessionId)
+      if (latest?.id === record.id && latest.phase === 'draft' && this.entries.get(sessionId) === entry) {
         const key = handoffErrorKey(error)
         if (key === 'handoffDraftChanged' || latest.revision > entry.revision) {
           entry.conflict = true
@@ -296,13 +288,23 @@ export class InlineSwitchController {
           entry.error = key
         }
       }
-      this.publishEntry(entry)
-      return false
     } finally {
       entry.submitting = false
       entry.busy = false
       if (this.entries.get(sessionId) === entry) this.publishEntry(entry)
     }
+    // A successful status read also retires the entry before this continuation.
+    // Continue only on the matching cancellation, never on a replacement or a new connection.
+    const latest = this.handoffs.get(sessionId)
+    if (
+      this.disposed ||
+      this.handoffs.connectionVersion() !== connection ||
+      latest?.id !== record.id ||
+      latest.phase !== 'cancelled'
+    )
+      return false
+    afterCancel?.()
+    return true
   }
 
   async reload(sessionId: string): Promise<void> {

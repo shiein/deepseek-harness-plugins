@@ -272,6 +272,34 @@ describe('InlineSwitchController', () => {
     handoffs.dispose()
   })
 
+  it.each(['confirmed', 'replaced', 'reconnected'] as const)(
+    'continues a pick after a lost cancellation receipt only for the same operation and connection (%s)',
+    async (outcome) => {
+      const next = vi.fn()
+      const { handoffs, controller, arm } = setup(async (_session, command) => {
+        if (command.kind === 'cancel') {
+          if (outcome === 'reconnected') handoffs.reconnect()
+          throw new Error('lost cancellation acknowledgement')
+        }
+        if (command.kind === 'status')
+          return {
+            ok: true,
+            value: makeDraft({
+              id: outcome === 'replaced' ? '00000000-0000-4000-8000-000000000011' : OP_ID,
+              phase: 'cancelled',
+              revision: 1,
+            }),
+          }
+        return { ok: true, value: makeDraft() }
+      })
+      await arm()
+      expect(await controller.cancel('source-1', next)).toBe(outcome === 'confirmed')
+      expect(next).toHaveBeenCalledTimes(outcome === 'confirmed' ? 1 : 0)
+      controller.dispose()
+      handoffs.dispose()
+    },
+  )
+
   it('cancels on Escape only when the native draft is empty and unobstructed', async () => {
     const { handoffs, controller, arm } = setup()
     await arm()
