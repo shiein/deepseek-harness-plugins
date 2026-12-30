@@ -186,7 +186,7 @@ export function AgentForm(props: {
             : t('catalogInstallHint', { hint: seededEntry.installHint }),
         )
       : null,
-    seededEntry?.requiresCommand ? h('p', { className: css.hint }, t('catalogManualCommand')) : null,
+    seededEntry?.requiresCommand && !draft.command ? h('p', { className: css.hint }, t('catalogManualCommand')) : null,
     textField({
       t,
       id: `dsh-acp-${scope}-name`,

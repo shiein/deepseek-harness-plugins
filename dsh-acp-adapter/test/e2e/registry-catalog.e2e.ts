@@ -123,9 +123,43 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(addBounds.y + addBounds.height).toBeLessThanOrEqual(844)
     mkdirSync(join(root, '.local/registry-ui'), { recursive: true })
     await page.screenshot({ path: join(root, '.local/registry-ui/get-started-390-en.png'), animations: 'disabled' })
+    const scan = vi.spyOn(host.ctx.get('dshAcp') as AcpRemoteService, 'scanLocalAgents').mockResolvedValue([
+      { id: 'codex-acp', command: 'codex-acp' },
+      { id: 'codebuddy-code', command: 'codebuddy' },
+    ])
+    const setup = detail.getByText('Install the Agent CLI on the computer running DSH and sign in if required.', {
+      exact: true,
+    })
+    const setupTop = required(await setup.boundingBox()).y
+    const scanButton = detail.getByRole('button', { name: 'Scan DSH host', exact: true })
+    await scanButton.press('Enter')
+    const detected = page.getByRole('menuitem', { name: /^Codex/ })
+    await detected.waitFor()
+    expect(required(await setup.boundingBox()).y).toBe(setupTop)
+    await expectCatalogMenuFits(page.getByRole('menu'))
+    await detected.focus()
+    const scanBounds = required(await scanButton.boundingBox(), 'scan trigger')
+    await page.setViewportSize({ width: 390, height: Math.max(1, Math.floor(scanBounds.y) - 1) })
+    await page.getByRole('menu').waitFor({ state: 'detached' })
+    expect(await scanButton.evaluate((node) => node === document.activeElement)).toBe(true)
+    await resizePlugins(page, { width: 390, height: 844 })
+    await scanButton.press('Enter')
+    await page.getByRole('menuitem', { name: /^Codebuddy Code/ }).press('Enter')
+    await detail.getByRole('button', { name: 'Connection settings', exact: true }).click()
+    expect(await detail.locator('#dsh-acp-new-command').inputValue()).toBe('codebuddy')
+    expect(checkedAgents()).toEqual([])
+    expect(scan).toHaveBeenCalledTimes(2)
+    scan.mockRestore()
+    await detail.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect.poll(() => scanButton.evaluate((node) => node === document.activeElement)).toBe(true)
     await resizePlugins(page, { width: 1680, height: 1000 })
     await addButton.click()
     const menu = page.getByRole('menu')
+    // Actual Host lookup, after restoring the alias fixture. The local bridges
+    // must be detected even without standalone global Agent commands.
+    await menu.getByText('Detected · codex-acp', { exact: true }).waitFor()
+    await menu.getByText('Detected · claude-agent-acp', { exact: true }).waitFor()
+    expect(checkedAgents()).toEqual([])
     const testedNames = [
       'Devin',
       'Codebuddy Code',
@@ -146,14 +180,14 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     await search.fill('  AgY  ')
     await expect
       .poll(() => menu.getByRole('menuitem').allTextContents())
-      .toEqual(['Google Antigravity', 'Add manually'])
+      .toEqual([expect.stringMatching(/^Google Antigravity(Detected · agy)?$/), 'Add manually'])
     await expectCatalogMenuFits(menu)
     await search.fill('ＡＧＹ　Ｇｏｏｇｌｅ')
     await expect
       .poll(() => menu.getByRole('menuitem').allTextContents())
-      .toEqual(['Google Antigravity', 'Add manually'])
+      .toEqual([expect.stringMatching(/^Google Antigravity(Detected · agy)?$/), 'Add manually'])
     await search.fill('grok')
-    await menu.getByRole('menuitem', { name: 'Grok Build', exact: true }).waitFor()
+    await menu.getByRole('menuitem', { name: /^Grok Build(?:$|\s+Detected · grok$)/ }).waitFor()
     await search.fill('no-such-cli')
     await page.getByText('No matches. You can add an Agent manually.').waitFor()
     await expectCatalogMenuFits(menu)
@@ -188,7 +222,7 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(menuText.indexOf('OpenCode')).toBeGreaterThan(menuText.indexOf(verifiedHeading))
     expect(menuText.indexOf('OpenCode')).toBeLessThan(menuText.indexOf('Catalog entries · Unverified ·'))
     expect(menuText.indexOf('Qwen Code')).toBeGreaterThan(menuText.indexOf('Catalog entries · Unverified ·'))
-    await menu.getByRole('menuitem', { name: 'Google Antigravity', exact: true }).waitFor()
+    await menu.getByRole('menuitem', { name: /^Google Antigravity(?:$|\s+(?:Detected|已检测) · agy$)/ }).waitFor()
     expect(items.some((text) => /^Kimi(?: CLI| Code)?(?:$| \(Legacy\))/.test(text))).toBe(false)
     const evidence = join(root, '.local/rc1-catalog-menu')
     mkdirSync(evidence, { recursive: true })
@@ -198,7 +232,6 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     const trigger = required(await addButton.boundingBox(), 'open catalog trigger')
     await page.screenshot({
       path: join(evidence, 'catalog-verified.png'),
-      clip: { x: trigger.x - 8, y: trigger.y - 8, width: trigger.width + 16, height: Math.min(478, 1000 - trigger.y) },
       animations: 'disabled',
     })
     await page.setViewportSize({ width: 1680, height: Math.floor(trigger.y) - 1 })
@@ -206,12 +239,13 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(await addButton.getAttribute('aria-expanded')).toBe('false')
     expect(await addButton.evaluate((node) => node === document.activeElement)).toBe(true)
     expect(await detail.getByText('AI approval off', { exact: true }).count()).toBe(1)
-    await page.keyboard.press('Shift+Tab')
-    expect(await addButton.evaluate((node) => node === document.activeElement)).toBe(false)
-    expect(
-      await page.locator(':focus').evaluate((node) => node.matches('a[href], button:enabled, [tabindex="0"]')),
-    ).toBe(true)
     await page.keyboard.press('Tab')
+    expect(
+      await detail
+        .getByRole('button', { name: 'Scan DSH host', exact: true })
+        .evaluate((node) => node === document.activeElement),
+    ).toBe(true)
+    await page.keyboard.press('Shift+Tab')
     expect(await addButton.evaluate((node) => node === document.activeElement)).toBe(true)
     expect(await detail.getByRole('textbox').count()).toBe(0)
     for (const viewport of [
@@ -258,7 +292,7 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     expect(opening.atClick).not.toBe(opening.before)
     await expectCatalogMenuFits(menu)
     // Moving the anchor again after the menu opened must dismiss it and restore focus.
-    await addButton.evaluate((button) => button.scrollIntoView({ block: 'end', behavior: 'instant' }))
+    await addButton.evaluate((button) => button.scrollIntoView({ block: 'start', behavior: 'instant' }))
     await menu.waitFor({ state: 'detached' })
     const afterScroll = required(await addButton.boundingBox(), 'catalog trigger after panel scroll')
     expect(afterScroll.y).not.toBe(opening.atClick)
@@ -295,7 +329,7 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
     await page.screenshot({ path: join(root, '.local/registry-ui/claude-binary-390-en.png'), animations: 'disabled' })
     await detail.getByRole('button', { name: 'Cancel', exact: true }).click()
     await resizePlugins(page, { width: 1680, height: 1000 })
-    await select(/^Google Antigravity$/)
+    await select(/^Google Antigravity(?:$|\s+Detected · agy$)/)
     const agyGuideUrl = 'https://antigravity.google/docs/cli/acp'
     expect(await guide.getAttribute('href')).toBe(agyGuideUrl)
     expect(await guide.getAttribute('target')).toBe('_blank')
@@ -486,7 +520,7 @@ it('adds catalog presets, preserves edited defaults, and runs a generic Agent th
       .getByRole('menu')
       .getByText(/^目录收录 · 未验证 ·/)
       .waitFor()
-    await page.getByRole('menuitem', { name: 'Google Antigravity', exact: true }).click()
+    await page.getByRole('menuitem', { name: /^Google Antigravity(?:$|\s+(?:Detected|已检测) · agy$)/ }).click()
     expect(await detail.getByRole('link', { name: '查看安装指南', exact: true }).getAttribute('href')).toBe(agyGuideUrl)
     await resizePlugins(page, { width: 390, height: 844 })
     await detail.getByRole('button', { name: '连接设置', exact: true }).click()

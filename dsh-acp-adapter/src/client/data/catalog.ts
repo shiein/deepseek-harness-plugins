@@ -1,7 +1,12 @@
 /** Build-time registry catalog. No runtime network or host-platform assumptions. */
 
 import { GROK_ACP_ARGS, runtimeForCatalogId, type AcpAgentId } from '../../contract/agent-config.ts'
-import registryJson from '../../../assets/registry/registry.json' with { type: 'json' }
+import {
+  ANTIGRAVITY_CLI,
+  catalogCommand,
+  testedAdapters,
+  registryAgentsSnapshot,
+} from '../../contract/catalog-command.ts'
 import executablesJson from '../../../assets/registry/executables.json' with { type: 'json' }
 
 // ---------- 快照形状（数据由 CI 生成并经 verify-registry-snapshot.ts 校验后提交） ----------
@@ -43,7 +48,7 @@ interface ExecutableEntry {
 }
 
 /** registry.json 的 agents 数组（CI 已校验；这里收窄为最小只读面）。 */
-const registryAgents = (registryJson as { readonly agents: readonly RegistryAgent[] }).agents
+const registryAgents = registryAgentsSnapshot as readonly RegistryAgent[]
 
 /** executables.json sidecar 的 entries（agent id → PATH 可执行名预填）。 */
 const executableEntries = (executablesJson as { readonly entries: { readonly [id: string]: ExecutableEntry } }).entries
@@ -57,14 +62,6 @@ const LOGIN_HINTS: Readonly<Partial<Record<AcpAgentId, string>>> = {
   // its ACP guide documents `--acp` as the server mode, not a separate login command.
   codebuddy: 'codebuddy',
 }
-
-/** These launch and sign-in defaults describe Google's CLI, separately from the registry's standalone server. */
-const ANTIGRAVITY_CLI = {
-  command: 'agy',
-  subcommand: 'acp',
-  loginFlag: '--login',
-  installHint: 'https://antigravity.google/docs/cli/acp',
-} as const
 
 export function antigravityCliLoginHint(command?: string, args?: readonly string[]): string | undefined {
   if (!command || args?.[0] !== ANTIGRAVITY_CLI.subcommand) return undefined
@@ -84,19 +81,6 @@ export function antigravityCliLoginHint(command?: string, args?: readonly string
   }
   return [executable, ANTIGRAVITY_CLI.subcommand, ANTIGRAVITY_CLI.loginFlag].join(' ')
 }
-
-/** Adapter-tested catalog entries in menu order. An installed CLI name can fill a binary distribution's PATH command. */
-const testedAdapters = new Map(
-  [
-    { id: 'devin', binaryCommand: 'devin' },
-    { id: 'codebuddy-code' },
-    { id: 'codex-acp' },
-    { id: 'claude-acp', binaryCommand: 'claude-agent-acp' },
-    { id: 'antigravity-acp' },
-    { id: 'opencode', binaryCommand: 'opencode' },
-    { id: 'grok-build' },
-  ].map(({ id, binaryCommand }, rank) => [id, { rank, binaryCommand }] as const),
-)
 
 // ---------- catalog 合成 ----------
 
@@ -141,11 +125,7 @@ function installHintOf(agent: RegistryAgent): string {
   return agent.website ?? agent.id
 }
 
-function launchDefaultsOf(
-  agent: RegistryAgent,
-  executable: ExecutableEntry | undefined,
-  binaryCommand: string | undefined,
-) {
+function launchDefaultsOf(agent: RegistryAgent, executable: ExecutableEntry | undefined) {
   if (agent.id === 'grok-build')
     return { command: 'grok', args: [...GROK_ACP_ARGS], env: {}, version: undefined, installHint: 'https://x.ai/cli' }
   // Google's registry binary is a separate ACP server with its own version, flags and sign-in.
@@ -159,7 +139,7 @@ function launchDefaultsOf(
     }
   }
   return {
-    command: executable?.kind === 'binary' ? (binaryCommand ?? executable.command) : (executable?.command ?? ''),
+    command: catalogCommand(agent.id, executable),
     args: [...(executable?.args ?? [])],
     env: { ...executable?.env },
     version: executable?.version ?? agent.version,
@@ -186,7 +166,7 @@ export function buildCatalogEntries(
     if (agent.id === 'kimi' || agent.id === 'kimi-code') continue
     const runtime = runtimeForCatalogId(agent.id)
     const tested = testedAdapters.get(agent.id)
-    const launch = launchDefaultsOf(agent, executableEntries[agent.id], tested?.binaryCommand)
+    const launch = launchDefaultsOf(agent, executableEntries[agent.id])
     entries.push({
       id: agent.id,
       name: agent.name,

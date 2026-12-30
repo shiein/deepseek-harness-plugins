@@ -51,6 +51,7 @@ const actions: readonly RemoteAccessAction[] = [
   'dshAcp/setTeamMemberMode',
   'subagents/selectModelByUser',
   'dshAcp/health',
+  'dshAcp/scanLocalAgents',
   'dshAcp/accountUsage',
   'dshAcp/renameAgent',
   'dshAcp/storageUsage',
@@ -83,6 +84,7 @@ const member: AcpTeamMemberView = {
 
 async function fixture(
   options: {
+    scanSeam?: Extract<NonNullable<AcpRemoteServiceDeps['subprocess']>, { ok: true }>['seam']
     reviewer?: Pick<AcpRemoteServiceDeps, 'registry' | 'subprocess'>
     storage?: AcpRemoteServiceDeps['storage']
     ownedSessionReadGate?: AcpRemoteServiceDeps['ownedSessionReadGate']
@@ -159,7 +161,9 @@ async function fixture(
     ...(options.agentSessionControl && { agentSessionControl: options.agentSessionControl }),
     ...options.sessionReads,
     ...(options.recentApprovalReviews && { recentApprovalReviews: options.recentApprovalReviews }),
-    checkExecutable: async () => true,
+    ...(options.scanSeam
+      ? { subprocess: { ok: true as const, seam: options.scanSeam } }
+      : { checkExecutable: async () => true }),
     queryVersion: async () => null,
     ownedSessionReadGate: options.ownedSessionReadGate ?? (async () => true),
     teamManagement: options.management?.(ctx) ?? { members, models, selectModel },
@@ -430,6 +434,105 @@ describe('ACP resources through the published Gateway and Peer', () => {
       read.mockRestore()
     },
   )
+  it('scans only preset commands for managers without launching or exposing paths', async () => {
+    const spawn = vi.fn()
+    const missing = Object.assign(new Error('missing'), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
+    const resolveExecutable = vi.fn(async (command: string) => {
+      if (['codebuddy', 'codex-acp', 'agy', 'opencode'].includes(command)) return '/fixture/bin/' + command
+      throw missing
+    })
+    const h = await fixture({ scanSeam: { localExecution: true, spawn, resolveExecutable } })
+    h.hold([], true, [], ['dshAcp/scanLocalAgents'])
+    await expect(h.call(h.restricted, 'scanLocalAgents')).rejects.toMatchObject({ code: 'dsh-acp/user-rejected' })
+    expect(resolveExecutable).not.toHaveBeenCalled()
+    h.hold([], true, [], ['dshAcp/scanLocalAgents', 'settings/mutate'])
+    await expect(h.call(h.restricted, 'scanLocalAgents')).resolves.toEqual([
+      { id: 'antigravity-acp', command: 'agy' },
+      { id: 'claude-acp', command: 'claude-agent-acp' },
+      { id: 'codebuddy-code', command: 'codebuddy' },
+      { id: 'codex-acp', command: 'codex-acp' },
+      { id: 'opencode', command: 'opencode' },
+      { id: 'opencode-v2', command: 'opencode' },
+    ])
+    const names = resolveExecutable.mock.calls.map(([name]) => name)
+    expect(names).not.toContain('claude-agent-acp')
+    expect(names).not.toContain('codex-acp')
+    expect(names).not.toContain('kimi')
+    expect(names).not.toContain('')
+    expect(spawn).not.toHaveBeenCalled()
+    resolveExecutable.mockRejectedValue(missing)
+    await expect(h.call(h.owner, 'scanLocalAgents')).resolves.toEqual([
+      { id: 'claude-acp', command: 'claude-agent-acp' },
+      { id: 'codex-acp', command: 'codex-acp' },
+    ])
+    resolveExecutable.mockRejectedValue(new Error('private remote diagnostic'))
+    await expect(h.call(h.owner, 'scanLocalAgents')).rejects.toMatchObject({
+      code: 'dsh-acp/config',
+      message: 'Executable lookup unavailable',
+    })
+    resolveExecutable.mockClear().mockImplementation(async (command) => {
+      h.hold([])
+      return '/fixture/bin/' + command
+    })
+    await expect(h.call(h.restricted, 'scanLocalAgents')).rejects.toMatchObject({ code: 'dsh-acp/user-rejected' })
+    expect(resolveExecutable).toHaveBeenCalledOnce()
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('scans a single-slot SSH executor in order and stops on the first transport failure', async () => {
+    let busy = false
+    const resolveExecutable = vi.fn(async (command: string) => {
+      if (busy) throw new Error('SSH helper pending request limit reached')
+      busy = true
+      await Promise.resolve()
+      busy = false
+      if (command === 'codebuddy-code')
+        throw Object.assign(new Error('missing'), { code: 'SUBPROCESS_EXECUTABLE_NOT_FOUND' })
+      return '/remote/private/' + command
+    })
+    const h = await fixture({ scanSeam: { spawn: vi.fn(), resolveExecutable } })
+    const result = await h.call(h.owner, 'scanLocalAgents')
+    expect(result).toEqual(expect.arrayContaining([{ id: 'codebuddy-code', command: 'codebuddy' }]))
+    expect(resolveExecutable.mock.calls.length).toBeGreaterThan(4)
+
+    resolveExecutable.mockClear().mockRejectedValueOnce(new Error('SSH connection lost'))
+    await expect(h.call(h.owner, 'scanLocalAgents')).rejects.toMatchObject({ code: 'dsh-acp/config' })
+    expect(resolveExecutable).toHaveBeenCalledOnce()
+  })
+
+  it('ends the whole scan after ten seconds even if a lookup ignores cancellation', async () => {
+    const started = Promise.withResolvers<AbortSignal | undefined>()
+    const late = Promise.withResolvers<string>()
+    const resolveExecutable = vi.fn(async (_command: string, _env?: unknown, signal?: AbortSignal) => {
+      started.resolve(signal)
+      return late.promise
+    })
+    const h = await fixture({ scanSeam: { spawn: vi.fn(), resolveExecutable } })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      resolveExecutable.mockImplementationOnce(async () => {
+        await new Promise<void>((resolve) => setTimeout(resolve, 6_000))
+        return '/private/first'
+      })
+      const call = h.call(h.owner, 'scanLocalAgents')
+      const failed = expect(call).rejects.toMatchObject({
+        code: 'dsh-acp/config',
+        message: 'Executable lookup unavailable',
+      })
+      await vi.advanceTimersByTimeAsync(6_000)
+      const signal = await started.promise
+      expect(signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(4_000)
+      await failed
+      expect(signal?.aborted).toBe(true)
+      late.resolve('/private/second')
+      await vi.advanceTimersByTimeAsync(0)
+      expect(resolveExecutable).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('requires global settings management before observing or scheduling storage maintenance', async () => {
     const view = { bytes: 4096, reclaimedBytes: 0, state: 'idle' as const }
     const storage = { status: vi.fn(() => view), schedule: vi.fn(() => ({ ...view, state: 'scheduled' as const })) }

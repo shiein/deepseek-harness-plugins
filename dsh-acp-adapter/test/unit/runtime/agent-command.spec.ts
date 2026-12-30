@@ -22,7 +22,9 @@ describe('local managed ACP bridges', () => {
   )
   it('respects explicit paths, PATH overrides, remote hosts and cancellation', async () => {
     const bare = { command: 'codex-acp', pin: false }
-    expect(await agentCommand(bare, {}, { ...local, localExecution: false })).toEqual(['codex-acp'])
+    expect(await agentCommand(bare, {}, { spawn: local.spawn, resolveExecutable: local.resolveExecutable })).toEqual([
+      'codex-acp',
+    ])
     expect(await agentCommand(bare, { Path: '/custom' }, local, undefined, 'linux')).toEqual(['codex-acp'])
     expect(await agentCommand({ ...bare, command: '/custom/codex-acp' }, {}, local, undefined, 'linux')).toEqual([
       '/custom/codex-acp',

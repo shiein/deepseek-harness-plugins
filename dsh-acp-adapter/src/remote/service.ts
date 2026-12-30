@@ -17,6 +17,9 @@ export type {
   AcpRemoteServiceDeps,
 } from './dependencies.ts'
 export type { AcpProbeSnapshotLike } from './provider-health.ts'
+import type { CatalogMatch } from '../contract/catalog-command.ts'
+import { agentCommand, managedBridge } from '../runtime/process/agent-command.ts'
+import { catalogCommands } from '../domain/session/registry-versions.ts'
 import { AgentHealth } from './health.ts'
 import { renameAgent } from './rename-agent.ts'
 import type { AcpAgentConfig } from '../contract/agent-config.ts'
@@ -212,6 +215,71 @@ export class AcpRemoteService extends TypertRemoteService {
       throw acpRemoteFailure('user-rejected', 'Host settings access is required to manage storage')
     if (!this.storage) throw acpRemoteFailure('config', 'ACP storage maintenance is unavailable')
     return this.storage
+  }
+
+  /** Resolve known launchers without running them or disclosing filesystem paths. */
+  @Remote
+  async scanLocalAgents(): Promise<CatalogMatch[]> {
+    const principal = principalOf(this.ctx.invocation)
+    const authorize = () => {
+      if (
+        !this.access.canManageSettings(principal) ||
+        (principal !== undefined &&
+          this.ctx.get('remoteAccess')?.decide({
+            principal,
+            action: 'dshAcp/scanLocalAgents',
+            resources: [{ kind: 'global' }],
+          }).kind !== 'allow')
+      )
+        throw acpRemoteFailure('user-rejected', 'Host settings access is required to scan local Agents')
+    }
+    authorize()
+    const { subprocess } = this.resolved
+    const unavailable = () => acpRemoteFailure('config', 'Executable lookup unavailable')
+    if (!subprocess.ok) throw unavailable()
+    const controller = new AbortController()
+    const { signal } = controller
+    // SSH shares its ordinary RPC capacity with other operations and can have a single slot.
+    const batchSize = subprocess.seam.localExecution ? 4 : 1
+    const lookup = async ({ id, commands }: (typeof catalogCommands)[number]): Promise<CatalogMatch | undefined> => {
+      for (const command of commands) {
+        if (signal.aborted) throw unavailable()
+        authorize()
+        try {
+          if (managedBridge(command, {}, subprocess.seam)) {
+            await agentCommand({ command, pin: false }, {}, subprocess.seam, signal)
+          } else await subprocess.seam.resolveExecutable(command, {}, signal)
+          return { id, command }
+        } catch (error) {
+          // A disconnected executor cannot tell us that a program is missing.
+          if (error && typeof error === 'object' && 'code' in error && error.code === 'SUBPROCESS_EXECUTABLE_NOT_FOUND')
+            continue
+          controller.abort()
+          throw unavailable()
+        }
+      }
+      return undefined
+    }
+    // One budget covers all commands and aliases. Bound our own wait even when
+    // the provider is stuck on an inaccessible PATH entry and ignores the signal.
+    const deadline = Promise.withResolvers<never>()
+    const timer = setTimeout(() => {
+      controller.abort()
+      deadline.reject(unavailable())
+    }, 10_000)
+    try {
+      const found: CatalogMatch[] = []
+      for (let offset = 0; offset < catalogCommands.length; offset += batchSize) {
+        const batch = catalogCommands.slice(offset, offset + batchSize)
+        const matches = await Promise.race([Promise.all(batch.map(lookup)), deadline.promise])
+        for (const match of matches) if (match) found.push(match)
+      }
+      authorize()
+      return found
+    } finally {
+      clearTimeout(timer)
+      controller.abort()
+    }
   }
 
   /** Global account metadata is visible only to a caller who can manage Host settings. */

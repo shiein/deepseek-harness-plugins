@@ -125,7 +125,8 @@ const ALLOWED_SRC_ESCAPES: Readonly<Record<string, readonly string[]>> = {
   'client/ui/AgentIcon.ts': ['../../../assets/agent-icons/icons.json'],
   // catalog 数据内嵌边：纯数据 JSON（CI 快照，无 host 代码依赖），只许 client
   // 数据模块引用——见 src/client/data/catalog.ts 头注释。
-  'client/data/catalog.ts': ['../../../assets/registry/registry.json', '../../../assets/registry/executables.json'],
+  'contract/catalog-command.ts': ['../../assets/registry/registry.json'],
+  'client/data/catalog.ts': ['../../../assets/registry/executables.json'],
   // host 半的版本参考边：同一份快照 sidecar（纯数据），domain 零依赖叶子内嵌
   // ——见 src/domain/session/registry-versions.ts 头注释。
   'domain/session/registry-versions.ts': ['../../../assets/registry/executables.json'],
