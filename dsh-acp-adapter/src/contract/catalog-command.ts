@@ -6,10 +6,10 @@ export const registryAgentsSnapshot = registryJson.agents
 // checked-in distribution may be suggested, even if the client is on another OS.
 const binaryNames = new Map(
   registryAgentsSnapshot.map((agent) => {
-    const binaries: Record<string, { cmd?: string }> = agent.distribution.binary ?? {}
+    const binaries: Record<string, { cmd?: string } | undefined> = agent.distribution.binary ?? {}
     const names = Object.values(binaries).map(
       (entry) =>
-        entry.cmd
+        entry?.cmd
           ?.split(/[\\/]/)
           .at(-1)
           ?.replace(/\.(?:exe|cmd)$/i, '') ?? '',

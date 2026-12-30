@@ -3,8 +3,12 @@ import { readFile } from 'node:fs/promises'
 import { join, dirname, delimiter } from 'node:path'
 import { agentCommand } from '../../../src/runtime/process/agent-command.ts'
 import type { SubprocessSeam } from '../../../src/runtime/process/subprocess.ts'
-import { pinnedAdapterVersion } from '../../../src/runtime/process/adapter-version.ts'
-import { discoverAgentCommand, prepareAgentCommand } from '../../../src/domain/session/discovery.ts'
+import * as versions from '../../../src/runtime/process/adapter-version.ts'
+import {
+  discoverAgentCommand,
+  prepareAgentCommand,
+  UnsupportedAgentLauncher,
+} from '../../../src/domain/session/discovery.ts'
 import { homedir } from 'node:os'
 
 const local: SubprocessSeam = { localExecution: true, spawn: vi.fn(), resolveExecutable: vi.fn() }
@@ -17,11 +21,20 @@ describe('local managed ACP bridges', () => {
       expect(node).toBe(process.execPath)
       const pkg = JSON.parse(await readFile(join(dirname(script!), '../package.json'), 'utf8'))
       expect(pkg.name).toBe('@agentclientprotocol/' + command)
-      expect(pkg.version).toBe(pinnedAdapterVersion(pkg.name))
+      expect(pkg.version).toBe(versions.pinnedAdapterVersion(pkg.name))
       expect(local.spawn).not.toHaveBeenCalled()
       expect(local.resolveExecutable).not.toHaveBeenCalled()
     },
   )
+  it('isolates mismatched dependencies without falling back to PATH', async () => {
+    using pin = vi.spyOn(versions, 'pinnedAdapterVersion').mockReturnValue('0.0.0')
+    const launcher = { command: 'codex-acp', pin: false }
+    await expect(discoverAgentCommand(launcher, {}, local)).rejects.toBeInstanceOf(UnsupportedAgentLauncher)
+    await expect(prepareAgentCommand(launcher, {}, local)).rejects.toMatchObject({ kind: 'spawn-failure' })
+    expect(pin).toHaveBeenCalled()
+    expect(local.resolveExecutable).not.toHaveBeenCalled()
+    expect(local.spawn).not.toHaveBeenCalled()
+  })
   it('respects explicit paths, PATH overrides, remote hosts and cancellation', async () => {
     const bare = { command: 'codex-acp', pin: false }
     expect(await agentCommand(bare, {}, { spawn: local.spawn, resolveExecutable: local.resolveExecutable })).toEqual([

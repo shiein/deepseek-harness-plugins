@@ -47,8 +47,17 @@ export async function discoverAgentCommand(
   platform: string = process.platform,
 ): ReturnType<typeof agentCommand> {
   const { command } = launcher
-  if (!seam || !canDiscover(command, env, seam) || managedBridge(command, env, seam) || platform !== process.platform)
+  if (!seam || !canDiscover(command, env, seam) || platform !== process.platform)
     return agentCommand(launcher, env, seam, signal, platform)
+  if (managedBridge(command, env, seam)) {
+    try {
+      return await agentCommand(launcher, env, seam, signal, platform)
+    } catch (cause) {
+      signal?.throwIfAborted()
+      // An incomplete local install must not hide unrelated commands from the catalog.
+      throw new UnsupportedAgentLauncher('ACP bridge dependency unavailable', { cause })
+    }
+  }
   signal?.throwIfAborted()
   let executable: string
   try {
