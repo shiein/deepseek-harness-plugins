@@ -246,7 +246,8 @@ it('switches Devin to Codex with one local excerpt and no source summary request
 it('returns only the new Codex answer to the original Devin conversation', () => switchToCodex(true, true))
 
 it('switches inline without a modal and sends only the new turn on return', () => switchToCodex(true, true, true))
-async function switchToCodex(local: boolean, roundTrip = false, inline = false) {
+it('uses the Devin checkpoint after an inline Codex and Grok turn', () => switchToCodex(true, true, true, true))
+async function switchToCodex(local: boolean, roundTrip = false, inline = false, third = false) {
   const host = await launchAdapterWorld()
   let browser: TestBrowser | undefined
   try {
@@ -259,8 +260,8 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false) 
             .split('\n')
             .filter((line) => line.includes('regression prompt='))
         : []
-    const fixture = (id: 'devin' | 'codex') => ({
-      name: id === 'devin' ? 'Devin' : 'Codex',
+    const fixture = (id: 'devin' | 'codex' | 'grok') => ({
+      name: id === 'devin' ? 'Devin' : id === 'codex' ? 'Codex' : 'Grok',
       command: process.execPath,
       args: [join(root, 'test/mock-agent/mock-agent.ts')],
       env: {
@@ -271,7 +272,9 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false) 
         MOCK_LOG: log(id),
       },
     })
-    await host.ctx.settings.replace('dsh-acp-adapter', { agents: { devin: fixture('devin'), codex: fixture('codex') } })
+    await host.ctx.settings.replace('dsh-acp-adapter', {
+      agents: { devin: fixture('devin'), codex: fixture('codex'), ...(third && { grok: fixture('grok') }) },
+    })
     await expect
       .poll(() => host.ctx.llm.listProviders().map((row) => row.id))
       .toEqual(expect.arrayContaining(['acp-devin', 'acp-codex']))
@@ -352,6 +355,24 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false) 
       expect(prompts('codex')[0]).toContain('SOURCE_ONLY')
       expect(prompts('codex')[0]).not.toMatch(/DRAFT-A|read_handoff_history/)
       expect(host.ctx.tools.get('read_handoff_history', required(host.ctx.agents.get(destination)))).toBeUndefined()
+      if (third) {
+        await active.getByRole('button', { name: /^Select model/ }).click()
+        await page.getByRole('menuitem', { name: /^Model/ }).click()
+        await page
+          .getByRole('menuitemradio', { name: 'Mock Model A', exact: true })
+          .filter({ has: page.locator('[data-provider-id="acp-grok"]') })
+          .click({ timeout: 5000 })
+        await message.waitFor({ timeout: 4000 })
+        await message.fill('NEW_TASK_C')
+        const settled = host.whenTurnSettled()
+        await message.press('Enter')
+        await settled
+        await active.getByText('NEW_TASK_C', { exact: true }).waitFor({ timeout: 4000 })
+        expect(prompts('grok')).toHaveLength(1)
+        expect(prompts('grok')[0]).toContain('SOURCE_ONLY')
+        expect(prompts('grok')[0]).toContain('NEW_TASK_B')
+        expect(prompts('grok')[0]).not.toMatch(/DRAFT-A|read_handoff_history/)
+      }
       await active.getByRole('button', { name: /^Select model/ }).click()
       await page.getByRole('menuitem', { name: /^Model/ }).click()
       start = performance.now()
@@ -379,6 +400,11 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false) 
       const ids = logs.map((line) => / session=(\S+)/.exec(line)?.[1])
       expect(ids[0]).toBeTruthy()
       expect(ids[0]).toBe(ids[1])
+      if (third) {
+        expect(logs[1]).toContain('NEW_TASK_C')
+        expect(logs[1]?.match(/NEW_TASK_B/g)).toHaveLength(1)
+        return
+      }
       await choose()
       await message.waitFor({ timeout: 4000 })
       expect(await compact.innerText()).toContain('Resume with')

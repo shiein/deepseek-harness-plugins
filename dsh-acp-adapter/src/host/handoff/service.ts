@@ -1,4 +1,4 @@
-import { handoffExcerpt } from './excerpt.ts'
+import { handoffExcerpt, prependDeltas } from './excerpt.ts'
 import { sessionAudience } from '../composition/session-audience.ts'
 import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
 import { randomUUID } from 'node:crypto'
@@ -110,6 +110,7 @@ export class AcpHandoffs extends Service {
         for (const record of deliveries) {
           if (record.excerpt) {
             const source = record.sourceSessionId
+            await this.verifySwitch(record)
             await this.privateAudience(source, agent.id)
             using original = await observeHandoffSession(ctx, SessionId(source), signal)
             if (Number(original.data.seq) !== record.excerpt.sourceLength) return { kind: 'reject' }
@@ -306,8 +307,10 @@ export class AcpHandoffs extends Service {
       const record = await operation
       if (!record) return null
       // A late cancel may find an already queued record with its document intact.
-      if (record.excerpt && record.phase !== 'cancelled')
+      if (record.excerpt && record.phase !== 'cancelled') {
+        await this.verifySwitch(record, authorize)
         await this.privateAudience(record.sourceSessionId, record.destinationSessionId)
+      }
       authorize(record.sourceSessionId)
       // An edited draft can contain private input from the destination even after it disappears.
       if (record.destinationSessionId) authorize(record.destinationSessionId)
@@ -316,6 +319,69 @@ export class AcpHandoffs extends Service {
     } finally {
       if (this.requests.get(key) === operation) this.requests.delete(key)
     }
+  }
+
+  // A checkpoint is an actual completed inbound delivery. Follow immutable
+  // operation IDs, never a client-supplied session or a provider-wide cache.
+  private async switchPath(
+    source: string,
+    previous: string,
+    target: AcpHandoffTarget,
+    authorize?: (id: string) => void,
+  ) {
+    const legs: HandoffRecord[] = []
+    let next: string | undefined = previous
+    let destination = source
+    let checkpoint: HandoffRecord | undefined
+    const seen = new Set<string>()
+    while (next && legs.length < 64) {
+      if (seen.has(next)) throw changedSession()
+      seen.add(next)
+      const leg = this.store.readHandoff(destination, next)
+      if (
+        !leg?.inline ||
+        !leg.excerpt ||
+        leg.destinationSessionId !== destination ||
+        leg.phase !== 'completed' ||
+        leg.allowHistory ||
+        !leg.targetIdentity ||
+        !leg.sourceIdentity
+      )
+        throw changedSession()
+      authorize?.(leg.sourceSessionId)
+      legs.push(leg)
+      if (leg.sourceProvider === target.provider && leg.sourceModel === target.model) {
+        checkpoint = leg
+        break
+      }
+      destination = leg.sourceSessionId
+      next = leg.previousSwitch
+    }
+    const audiences = Array.from(new Set(legs.map((l) => l.sourceSessionId)), (id) => sessionAudience(this.ctx, id))
+    for (const audience of audiences) if (!(await audience.canRead())) throw changedSession()
+    if (audiences.some((a) => !a.current())) throw changedSession()
+    for (const leg of legs) {
+      authorize?.(leg.sourceSessionId)
+      if (
+        !this.sameProfiles(leg) ||
+        !matchesTransferSource(
+          this.ctx,
+          leg.sourceSessionId,
+          handoffPlacement(leg),
+          leg.sourceExecutionCwd ?? leg.sourceCwd,
+        ) ||
+        this.store.readHandoff(leg.sourceSessionId, leg.id)?.revision !== leg.revision
+      )
+        throw changedSession()
+    }
+    return { checkpoint, preceding: checkpoint ? legs.slice(0, -1) : legs }
+  }
+
+  private async verifySwitch(record: HandoffRecord, authorize?: (id: string) => void) {
+    if (!record.previousSwitch) return
+    const path = await this.switchPath(record.sourceSessionId, record.previousSwitch, view(record).target, authorize)
+    if (path.checkpoint?.id !== record.returnOf) throw changedSession()
+    return path.checkpoint
   }
 
   /** Repeated returns are allowed only between completed private switches.
@@ -375,7 +441,11 @@ export class AcpHandoffs extends Service {
     if (previous?.sourceSessionId === sessionId && ['summarizing', 'draft'].includes(previous.phase))
       throw changedSession()
     let parent = command.kind === 'excerpt' ? this.store.readHandoff(sessionId, undefined, true) : undefined
-    if (parent?.phase === 'queued' && parent.excerpt && parent.sourceProvider === command.target.provider) {
+    if (
+      parent?.phase === 'queued' &&
+      parent.excerpt &&
+      (parent.inline || parent.sourceProvider === command.target.provider)
+    ) {
       authorize(parent.sourceSessionId)
       parent = await this.refresh(parent, authorize)
     }
@@ -423,6 +493,9 @@ export class AcpHandoffs extends Service {
       const launchScope = transferLocation(this.ctx, agent.session, 'execution')
       if (!location || !sameTransferLocation(launchScope, initialScope)) throw changedSession()
       let returnOf: string | undefined
+      let previousSwitch: string | undefined
+      let localPart: HandoffRecord['localPart']
+      let preceding: HandoffRecord[] = []
       let afterDelivery: number | undefined
       let excerpt: ReturnType<typeof handoffExcerpt>
       if (local) {
@@ -431,7 +504,30 @@ export class AcpHandoffs extends Service {
         signal.throwIfAborted()
         if (!currentHandoffAgent(this.ctx, agent, observed) || !hasLocalToolHost(this.ctx, agent.session))
           throw changedSession()
-        if (
+        if (inline && parent?.inline) {
+          if (
+            parent.target.provider !== source.provider ||
+            parent.target.model !== source.model ||
+            !sameTransferLocation(launchScope, executionLocation(handoffPlacement(parent), parent.sourceExecutionCwd))
+          )
+            throw changedSession()
+          const operation = parent.id
+          const delivered = events.find(
+            (e) => e.type === 'user/message' && ownsHandoffMessage(e.data, operation, 'delivery'),
+          )
+          if (!delivered || !handoffReceipt(events, parent.id, 'delivery').ok) throw changedSession()
+          const path = await this.switchPath(sessionId, parent.id, command.target, authorize)
+          signal.throwIfAborted()
+          if (
+            !currentHandoffAgent(this.ctx, agent, observed) ||
+            (path.checkpoint && !this.returnSource(path.checkpoint, command.target))
+          )
+            throw changedSession()
+          previousSwitch = parent.id
+          returnOf = path.checkpoint?.id
+          preceding = path.preceding
+          afterDelivery = delivered.seq
+        } else if (
           parent &&
           parent.destinationSessionId === sessionId &&
           parent.target.provider === source.provider &&
@@ -466,9 +562,16 @@ export class AcpHandoffs extends Service {
           parent?.inline ? parent.instruction : undefined,
         )
         if (!excerpt) throw new RemoteError('gateway/bad-request', 'No completed text fits this handoff.', {})
+        if (preceding.length) {
+          const combined = prependDeltas(excerpt, preceding, command.locale, inputBudget)
+          localPart = { start: combined.document.length - excerpt.document.length, included: excerpt.included }
+          excerpt = combined
+        }
       }
       const record = this.store.writeHandoff({
         ...(inline && { inline: true as const }),
+        ...(previousSwitch && { previousSwitch }),
+        ...(localPart && { localPart }),
         ...(returnOf && { returnOf }),
         ...(excerpt && {
           excerpt: {
@@ -701,17 +804,19 @@ export class AcpHandoffs extends Service {
 
   private async send(record: HandoffRecord, authorize: (id: string) => void, principal?: Principal, returning = false) {
     if (!record.document.trim()) throw invalid()
+    const checkpoint = await this.verifySwitch(record, authorize)
     const parent =
-      returning && record.returnOf ? this.store.readHandoff(record.sourceSessionId, record.returnOf) : undefined
+      checkpoint ??
+      (returning && record.returnOf ? this.store.readHandoff(record.sourceSessionId, record.returnOf) : undefined)
     if (returning) {
       if (
         !parent ||
-        parent.destinationSessionId !== record.sourceSessionId ||
+        (!checkpoint && parent.destinationSessionId !== record.sourceSessionId) ||
         record.destinationSessionId ||
         record.creationAttempted ||
         record.allowHistory ||
-        parent.target.provider !== record.sourceProvider ||
-        parent.target.model !== record.sourceModel
+        (!checkpoint &&
+          (parent.target.provider !== record.sourceProvider || parent.target.model !== record.sourceModel))
       )
         throw changedSession()
       authorize(parent.sourceSessionId)
@@ -775,6 +880,7 @@ export class AcpHandoffs extends Service {
       using observed = await observeHandoffSession(this.ctx, agent.id, signal)
       const events = parent ? [] : await readObservedEvents(observed)
       if (record.excerpt) {
+        await this.verifySwitch(record, authorize)
         await this.privateAudience(record.sourceSessionId, id)
         if (record.excerpt.sourceLength !== observedLength(origin)) throw changedSession()
       }

@@ -1,4 +1,5 @@
 import { deriveEventMessage, type SessionEvent, type SessionMessageProjection } from '@deepseek-ai/dsh-session'
+import type { HandoffRecord } from '../../persistence/handoff.ts'
 import { deliveryPrompt } from '../../contract/handoff.ts'
 import { redactSecretText } from '../../contract/redaction.ts'
 import { handoffSurface } from '../tools/handoff-history-page.ts'
@@ -96,4 +97,32 @@ export function handoffExcerpt(
     .map(([, v]) => v)
     .join('\n\n')
   return { document, included: selected.size, omitted: items.length - selected.size, clipped }
+}
+
+/** Newest to oldest, excluding the target's own checkpoint. Each leg is
+ * included at most once. Never embed a preceding delivery prompt. */
+export function prependDeltas(
+  local: NonNullable<ReturnType<typeof handoffExcerpt>>,
+  preceding: readonly HandoffRecord[],
+  locale: 'zh' | 'en',
+  budget?: number,
+) {
+  const limit = Math.min(MAX_BYTES, budget ?? DEFAULT_BYTES)
+  const result = { ...local }
+  for (const previous of preceding) {
+    const count = previous.localPart?.included ?? previous.excerpt!.included
+    const text = previous.document.slice(previous.localPart?.start ?? 0)
+    const document = text + '\n\n' + result.document
+    if (
+      result.included + count > MAX_MESSAGES ||
+      Buffer.byteLength(deliveryPrompt({ locale, document, instruction: '', allowHistory: false })) > limit
+    ) {
+      result.omitted += count
+      continue
+    }
+    result.included += count
+    result.document = document
+    result.clipped ||= previous.excerpt!.clipped
+  }
+  return result
 }

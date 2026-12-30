@@ -305,6 +305,64 @@ it('requires a genuine typed turn on a private inline transfer and only returns 
   expect(await f.service.historyFor(id)).toBeUndefined()
 })
 
+it('carries A and B to a fresh C and returns only B and C to A with every intermediate grant rechecked', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'original-generation')
+  f.profiles.set('third', 'third-generation')
+  const cTarget = { provider: 'third', model: 'model-c' }
+  const aTarget = { provider: 'native', model: 'default' }
+  const prepare = async (from: string, target: AcpHandoffTarget) => {
+    f.listModels.mockResolvedValue([{ id: target.model }])
+    return (await f.service.action(from, { ...f.command, inline: true, id: randomUUID(), target }, f.allow))!
+  }
+  const send = async (draft: Awaited<ReturnType<typeof prepare>>, instruction: string) => {
+    const sent = await f.service.action(
+      draft.sourceSessionId,
+      {
+        kind: draft.canReturn ? 'return' : 'send',
+        revision: draft.revision,
+        id: draft.id,
+        document: draft.document,
+        instruction,
+        allowHistory: false,
+      },
+      f.allow,
+    )
+    const id = sent!.destinationSessionId!
+    const dest = f.sessions.get(id)!
+    dest.agent.session.requestHeader = () => ({ config: draft.target })
+    dest.finish('Response ' + instruction)
+    for (const event of dest.events) if (event.type.endsWith('/message')) Object.assign(event, { surfaceOp: 'append' })
+    return id
+  }
+  const b = await send(await prepare('original', f.target), 'Task B')
+  const cDraft = await prepare(b, cTarget)
+  expect(cDraft.document).toContain('Local notes')
+  expect(cDraft.document).toContain('Task B')
+  const c = await send(cDraft, 'Task C')
+  const back = await prepare(c, aTarget)
+  expect(back.canReturn).toBe(true)
+  expect(back.document).not.toMatch(/Local notes|Current user request/)
+  expect(back.document.match(/Response Task B/g)).toHaveLength(1)
+  expect(back.document).toContain('Response Task C')
+  f.allow.mockImplementation((id: string) => {
+    if (id === b) throw Error('revoked')
+  })
+  await expect(send(back, 'Task A2')).rejects.toThrow('revoked')
+  f.allow.mockReset()
+  f.profiles.set('acp-other', 'changed')
+  await expect(send(back, 'Task A2')).rejects.toThrow()
+  expect(f.source.agent.followup).not.toHaveBeenCalled()
+  f.profiles.set('acp-other', 'verified-cli')
+  let shared = true
+  f.root.provide('liveshareShares', { list: async () => ({ shares: shared ? [{ sessionIds: [b] }] : [] }) })
+  await expect(send(back, 'Task A2')).rejects.toThrow()
+  expect(f.source.agent.followup).not.toHaveBeenCalled()
+  shared = false
+  expect(await send(back, 'Task A2')).toBe('original')
+  expect(f.create).toHaveBeenCalledTimes(2)
+})
+
 async function returnFixture() {
   const f = quickFixture()
   f.profiles.set('native', 'original-generation')
