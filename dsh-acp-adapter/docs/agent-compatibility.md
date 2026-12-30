@@ -11,6 +11,7 @@
 - 本地默认命令 `codex-acp` 和 `claude-agent-acp` 使用插件依赖中的 [Codex ACP](https://github.com/agentclientprotocol/codex-acp) 和 [Claude Agent ACP](https://github.com/agentclientprotocol/claude-agent-acp)。两个桥接程序由 ACP 项目维护。版本随插件锁定，升级后需重新确认受影响的独立审批授权。无需全局安装桥接程序。
 - 其他目录命令先查宿主 PATH。明确未找到时才补查 Homebrew、用户 bin、npm、pnpm、mise 等常见目录。自定义 PATH、PATHEXT 或显式路径沿用原配置。远程执行只查远端，不借用本机程序。找不到时，在 **连接设置** 中指定已核验的可执行文件绝对路径，参数单独填写。
 - 已有 Codex 登录是否可用由 [Codex 的认证机制](https://developers.openai.com/codex/auth/) 决定。请在相同系统账号和 CODEX_HOME 下检查。只有提示需要认证时才登录。Claude 使用 [Agent SDK 允许的认证方式](https://code.claude.com/docs/en/agent-sdk/overview)，本插件不转用 Claude.ai 订阅。
+- Claude 会话与模型探测都会向桥接程序传入 `--hide-claude-auth`。握手自报为 Claude ACP 桥接程序时，必须通过版本、启动命令和计费路径校验。无法识别的包装命令会被拒绝。
 - 若报桥接依赖缺失或版本不匹配，在修改版插件目录按锁文件执行 `pnpm install --frozen-lockfile` 和 `pnpm build`，重新加载插件。无需删除旧会话或重置登录。
 
 | Agent                                                      | ACP 命令                                                      | 认证                                                |

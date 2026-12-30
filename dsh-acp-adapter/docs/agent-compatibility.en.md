@@ -11,6 +11,7 @@ Choose a built-in entry in **Add Agent** when available. For other Agents, enter
 - The local defaults use the ACP project's [Codex bridge](https://github.com/agentclientprotocol/codex-acp) and [Claude bridge](https://github.com/agentclientprotocol/claude-agent-acp) pinned by the plugin. Review affected approval grants after a change. No global bridge installation is needed.
 - Other catalog commands use the host PATH first. Only a confirmed miss enables extra directories such as Homebrew, user bin, npm, pnpm and mise. Explicit paths, PATH or PATHEXT overrides remain authoritative. Remote executors only use their own environment. Use a trusted absolute path in **Connection settings** if needed.
 - Check [Codex authentication](https://developers.openai.com/codex/auth/) under the same user and CODEX_HOME. Sign in only if required. Use [Agent SDK credentials](https://code.claude.com/docs/en/agent-sdk/overview) for Claude. The plugin does not use a Claude.ai subscription.
+- Claude sessions and probes pass `--hide-claude-auth` to the bridge. A peer identifying itself as the Claude ACP bridge must match the pinned version, launch command and billing checks. An unknown wrapper is rejected.
 - For missing or mismatched local bridge dependencies, run `pnpm install --frozen-lockfile` and `pnpm build` in this plugin directory and reload. Keep existing sessions and sign-in data.
 
 | Agent                                                      | ACP command                                                   | Authentication                                      |
@@ -27,15 +28,15 @@ WorkBuddy Code CLI shares the CodeBuddy CLI entry. Tencent provides separate int
 
 ## Differences that affect your workflow
 
-| Agent        | What to check                                                                                                                                                                |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Devin        | DSH provides tools via session `mcpServers`. Devin may save a long catalog to a temporary file and search it. Avoid installing a second bridge.                              |
-| Codex        | Forking an earlier turn requires a negotiated ACP cursor. Keep the original chat if verification fails.                                                                      |
-| Claude Agent | Set an explicit API key or a supported cloud provider. Provider charges apply. Subscription checks, alternate endpoints and draft subagent notifications are disabled.       |
-| Grok Build   | Use the local CLI and its default permissions. Only advertised ACP capabilities are available. A successful handshake does not confirm account access or model availability. |
-| CodeBuddy    | Reasoning options depend on the model. The adapter can reconnect to the original session after you stop a turn.                                                              |
-| OpenCode     | Main sessions can switch models after identity and restore checks. Native permissions apply.                                                                                 |
-| Antigravity  | Use local `agy acp`. The version and arguments for the independent Registry ACP server do not apply to this command.                                                         |
+| Agent        | What to check                                                                                                                                                                 |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Devin        | DSH provides tools via session `mcpServers`. Devin may save a long catalog to a temporary file and search it. Avoid installing a second bridge.                               |
+| Codex        | Forking an earlier turn requires a negotiated ACP cursor. Keep the original chat if verification fails.                                                                       |
+| Claude Agent | Set an explicit API key or a supported cloud provider. Provider charges apply. Subscription quota queries, alternate endpoints and draft subagent notifications are disabled. |
+| Grok Build   | Use the local CLI and its default permissions. Only advertised ACP capabilities are available. A successful handshake does not confirm account access or model availability.  |
+| CodeBuddy    | Reasoning options depend on the model. The adapter can reconnect to the original session after you stop a turn.                                                               |
+| OpenCode     | Main sessions can switch models after identity and restore checks. Native permissions apply.                                                                                  |
+| Antigravity  | Use local `agy acp`. The version and arguments for the independent Registry ACP server do not apply to this command.                                                          |
 
 Other entries use standard protocol capabilities. The bundled catalog may show a different version from your installed CLI. Check the command, login and executable path on the machine running DSH.
 
