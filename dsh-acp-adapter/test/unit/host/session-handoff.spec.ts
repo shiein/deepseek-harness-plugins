@@ -86,6 +86,7 @@ function fixture(history = () => true) {
   const directories = new Map<string, string>()
   const stat = vi.fn(async (_id: string): Promise<object | undefined> => undefined)
   const prepareCall = vi.fn(async (): Promise<{ context?: { contextWindow: number } }> => ({}))
+  const listProviders = vi.fn((): { id: string }[] => [])
   const listModels = vi.fn(async () => [{ id: 'requested' }])
   const move = vi.fn(async (agent: typeof source.agent, cwd: string) => {
     directories.set(agent.id, cwd)
@@ -155,7 +156,7 @@ function fixture(history = () => true) {
       sessionPersistence: { stat },
       agentDefaultModel: { saveSelection: defaultSelection },
       sessionController: { create, resolveAgent: (id: string) => ({ agent: sessions.get(id)!.agent }) },
-      llm: { listModels, prepareCall, resolveCallConfig: async () => ({}) },
+      llm: { listProviders, listModels, prepareCall, resolveCallConfig: async () => ({}) },
     }
     for (const [key, value] of Object.entries(services)) root.provide(key, value)
     return new AcpHandoffs(root, store, (p) => profiles.get(p) ?? null, history)
@@ -184,6 +185,7 @@ function fixture(history = () => true) {
     allow,
     target,
     profiles,
+    listProviders,
     workspaces,
     archived,
     directories,
@@ -240,6 +242,61 @@ it('prepares a recoverable local draft, never asks for a summary and requires a 
   ).rejects.toThrow()
   expect(f.create).not.toHaveBeenCalled()
   expect(f.sessions.get(id)!.agent.followup).not.toHaveBeenCalled()
+})
+
+it('binds an inline native source to its live registration and blocks delivery after a topology change', async () => {
+  const f = quickFixture()
+  f.listProviders.mockReturnValue([{ id: 'native' }])
+  const draft = (await f.service.action('original', { ...f.command, inline: true }, f.allow))!
+  expect(draft.inline).toBe(true)
+  f.root.emit('llm/adapters-updated')
+  await expect(
+    f.service.action(
+      'original',
+      {
+        kind: 'send',
+        id: draft.id,
+        revision: draft.revision,
+        document: draft.document,
+        instruction: 'go',
+        allowHistory: false,
+      },
+      f.allow,
+    ),
+  ).resolves.toMatchObject({ phase: 'interrupted', destinationSessionId: null })
+  expect(f.create).not.toHaveBeenCalled()
+})
+
+it('does not treat two native registrations or a removed ACP route as an inline pair', async () => {
+  const f = quickFixture()
+  f.listProviders.mockReturnValue([{ id: 'native' }, { id: 'foreign' }, { id: 'acp-other' }])
+  f.profiles.clear()
+  for (const provider of ['foreign', 'acp-other']) {
+    await expect(
+      f.service.action(
+        'original',
+        { ...f.command, id: randomUUID(), inline: true, target: { ...f.target, provider } },
+        f.allow,
+      ),
+    ).rejects.toThrow()
+  }
+  f.profiles.set('native', 'live-source')
+  await expect(f.service.action('original', { ...f.command, inline: true }, f.allow)).rejects.toThrow()
+})
+
+it('only accepts a distinct model when switching inside one ACP profile', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'live-source')
+  f.listModels.mockResolvedValue([{ id: 'default' }, { id: 'requested' }])
+  const request = { ...f.command, inline: true as const, target: { provider: 'native', model: 'default' } }
+  await expect(f.service.action('original', request, f.allow)).rejects.toThrow()
+  const draft = await f.service.action(
+    'original',
+    { ...request, target: { provider: 'native', model: 'requested' } },
+    f.allow,
+  )
+  expect(draft?.inline).toBe(true)
+  expect(f.create).not.toHaveBeenCalled()
 })
 
 it('requires a genuine typed turn on a private inline transfer and only returns the typed input and reply', async () => {
@@ -1518,9 +1575,10 @@ it('does not queue a second first input if the destination advances during deliv
   expect(await f.service.historyFor(id)).toBeUndefined()
 })
 
-async function inlinePair(completed = true, title = false) {
+async function inlinePair(completed = true, title = false, native = false) {
   const f = quickFixture()
-  f.profiles.set('native', 'original-generation')
+  if (native) f.listProviders.mockReturnValue([{ id: 'native' }])
+  else f.profiles.set('native', 'original-generation')
   const request = { ...f.command, inline: true as const }
   const draft = (await f.service.action('original', request, f.allow))!
   if (title) f.source.append('session/title', { title: 'generated' })
@@ -1563,6 +1621,16 @@ async function inlinePair(completed = true, title = false) {
   }
   return { ...f, b, back }
 }
+it('starts from only the current chat when the earlier native adapter was re-registered before a new pick', async () => {
+  const f = await inlinePair(true, false, true)
+  f.root.emit('llm/adapters-updated')
+  const next = await f.back()
+  expect(next?.canReturn).toBeUndefined()
+  expect(next?.document).toContain('Task B')
+  expect(next?.document).toContain('Answer B')
+  expect(next?.document).not.toContain('Local notes')
+  expect(f.store.readHandoff(f.b.agent.id, next!.id)?.previousSwitch).toBeUndefined()
+})
 it('starts a clean switch after an interrupted delivery and a later successful turn', async () => {
   const f = await inlinePair(false)
   f.b.agent.inbox.nextTurn.push(
@@ -1663,4 +1731,35 @@ it('leaves space for the typed instruction on a small-window inline target', asy
     f.allow,
   )
   expect(sent?.phase).toBe('queued')
+})
+
+it('allows a local inline switch after an uncommitted same-provider model change while still blocking AI summary', async () => {
+  const f = quickFixture()
+  f.listProviders.mockReturnValue([{ id: 'native' }])
+  // Turn 1 executed with native/default, then the user selected native/reasoner without sending a turn.
+  f.source.agent.session.requestHeader = () => ({ config: { provider: 'native', model: 'default' } })
+  f.source.agent.model.select({ provider: 'native', model: 'reasoner' })
+  // AI summary must still reject because agent.followup would invoke the uncommitted model.
+  await expect(f.begin()).rejects.toThrow()
+  // Local inline excerpt does not invoke the source model and records the active source model for safe return checks.
+  const draft = (await f.service.action('original', { ...f.command, inline: true }, f.allow))!
+  expect(draft.inline).toBe(true)
+  expect(draft.document).toContain('Local notes')
+  expect(f.store.readHandoff('original', draft.id)?.sourceModel).toBe('reasoner')
+  expect(f.source.agent.followup).not.toHaveBeenCalled()
+})
+
+it('rejects a same-profile inline switch targeting the currently selected uncommitted model', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'live-source')
+  f.listModels.mockResolvedValue([{ id: 'default' }, { id: 'reasoner' }])
+  f.source.agent.session.requestHeader = () => ({ config: { provider: 'native', model: 'default' } })
+  f.source.agent.model.select({ provider: 'native', model: 'reasoner' })
+  await expect(
+    f.service.action(
+      'original',
+      { ...f.command, inline: true, target: { provider: 'native', model: 'reasoner' } },
+      f.allow,
+    ),
+  ).rejects.toThrow()
 })

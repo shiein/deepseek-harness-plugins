@@ -1,3 +1,4 @@
+import { acpAgentIdFromRoute } from '../../contract/agent-config.ts'
 import { handoffExcerpt, prependDeltas } from './excerpt.ts'
 import { sessionAudience } from '../composition/session-audience.ts'
 import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
@@ -100,6 +101,11 @@ export class AcpHandoffs extends Service {
     private readonly historyEnabled: () => boolean = () => true,
   ) {
     super(ctx, 'acpHandoffs')
+    // DSH exposes topology notifications but no durable native adapter ID.
+    // Do not reuse a native selection across a registry replacement or restart.
+    ctx.on('llm/adapters-updated', () => {
+      this.nativeGeneration = randomUUID()
+    })
     // A picker in another window can change the route after the user clicks Send.
     // Recheck the selection that the host actually captured for the step.
     ctx.on(
@@ -170,10 +176,23 @@ export class AcpHandoffs extends Service {
     )
   }
 
+  private nativeGeneration = randomUUID()
+
+  private selectionIdentity(provider: string, inline = false) {
+    const identity = this.profileIdentity(provider)
+    if (identity || !inline || acpAgentIdFromRoute(provider)) return identity
+    return this.ctx
+      .get('llm', false)
+      ?.listProviders()
+      .some((row) => row.id === provider)
+      ? `native:${this.nativeGeneration}:${provider}`
+      : null
+  }
+
   private sameProfiles(record: HandoffRecord) {
     return (
-      this.profileIdentity(record.sourceProvider) === record.sourceIdentity &&
-      this.profileIdentity(record.target.provider) === record.targetIdentity
+      this.selectionIdentity(record.sourceProvider, record.inline) === record.sourceIdentity &&
+      this.selectionIdentity(record.target.provider, record.inline) === record.targetIdentity
     )
   }
 
@@ -339,6 +358,7 @@ export class AcpHandoffs extends Service {
     previous: string,
     target: AcpHandoffTarget | undefined,
     authorize?: (id: string) => void,
+    preview = false,
   ) {
     const legs: HandoffRecord[] = []
     let next: string | undefined = previous
@@ -360,6 +380,15 @@ export class AcpHandoffs extends Service {
       )
         throw changedSession()
       authorize?.(leg.sourceSessionId)
+      // A new picker action may start a fresh chain from this chat's visible
+      // messages. Never follow an expired native link or retarget a pending send.
+      if (
+        preview &&
+        [leg.sourceIdentity, leg.targetIdentity].some(
+          (identity) => identity.startsWith('native:') && !identity.startsWith(`native:${this.nativeGeneration}:`),
+        )
+      )
+        return { fresh: true, checkpoint: undefined, preceding: [] }
       legs.push(leg)
       if (target && leg.sourceProvider === target.provider && leg.sourceModel === target.model) {
         checkpoint = leg
@@ -385,7 +414,7 @@ export class AcpHandoffs extends Service {
       )
         throw changedSession()
     }
-    return { checkpoint, preceding: checkpoint ? legs.slice(0, -1) : legs }
+    return { fresh: false, checkpoint, preceding: checkpoint ? legs.slice(0, -1) : legs }
   }
 
   private async verifySwitch(record: HandoffRecord, authorize?: (id: string) => void) {
@@ -474,18 +503,18 @@ export class AcpHandoffs extends Service {
       authorize(parent.sourceSessionId)
       parent = await this.refresh(parent, authorize)
     }
-    const targetIdentity = this.profileIdentity(command.target.provider)
+    const local = command.kind === 'excerpt'
+    const inline = local && command.inline === true
+    const targetIdentity = this.selectionIdentity(command.target.provider, inline)
     const agent = await mainAgent(this.ctx, sessionId)
     const initialProvider = agent.session.requestHeader()?.config.provider
-    const sourceIdentity = initialProvider === undefined ? null : this.profileIdentity(initialProvider)
+    const sourceIdentity = initialProvider === undefined ? null : this.selectionIdentity(initialProvider, inline)
     const initialScope = transferLocation(this.ctx, agent.session, 'execution')
     if (agent.status !== 'idle' || !initialScope) throw changedSession()
     let inputBudget: number | undefined
     const target = await checkHandoffModel(this.ctx, command.target, (window) => {
       inputBudget = handoffInputBudget(window)
     })
-    const local = command.kind === 'excerpt'
-    const inline = local && command.inline === true
     if (inline && (!sourceIdentity || !targetIdentity)) throw changedSession()
     const result = await agent.runMaintenance(async (signal) => {
       using observed = await observeHandoffSession(this.ctx, agent.id, signal)
@@ -500,12 +529,13 @@ export class AcpHandoffs extends Service {
         !active ||
         through === undefined ||
         active.provider !== source.provider ||
-        active.model !== source.model ||
-        source.provider === target.provider ||
+        (!local && active.model !== source.model) ||
+        (source.provider === target.provider &&
+          (!inline || source.model === target.model || active.model === target.model)) ||
         source.provider !== initialProvider ||
-        (!sourceIdentity && !targetIdentity) ||
-        this.profileIdentity(source.provider) !== sourceIdentity ||
-        this.profileIdentity(target.provider) !== targetIdentity
+        (!this.profileIdentity(source.provider) && !this.profileIdentity(target.provider)) ||
+        this.selectionIdentity(source.provider, inline) !== sourceIdentity ||
+        this.selectionIdentity(target.provider, inline) !== targetIdentity
       )
         throw changedSession()
       signal.throwIfAborted()
@@ -552,17 +582,19 @@ export class AcpHandoffs extends Service {
             (e) => e.type === 'user/message' && ownsHandoffMessage(e.data, operation, 'delivery'),
           )
           if (!delivered || !handoffReceipt(events, parent.id, 'delivery').ok) throw changedSession()
-          let path = await this.switchPath(sessionId, parent.id, command.target, authorize)
+          let path = await this.switchPath(sessionId, parent.id, command.target, authorize, true)
           // Only at preview time: a cold or diverged native session is not
           // a valid delta target. Revalidate the whole chain for a new chat.
           if (path.checkpoint && !(await this.eligibleReturn(path.checkpoint, command.target)))
-            path = await this.switchPath(sessionId, parent.id, undefined, authorize)
+            path = await this.switchPath(sessionId, parent.id, undefined, authorize, true)
           signal.throwIfAborted()
           if (!currentHandoffAgent(this.ctx, agent, observed)) throw changedSession()
-          previousSwitch = parent.id
-          returnOf = path.checkpoint?.id
-          preceding = path.preceding
-          afterDelivery = delivered.seq
+          if (!path.fresh) {
+            previousSwitch = parent.id
+            returnOf = path.checkpoint?.id
+            preceding = path.preceding
+            afterDelivery = delivered.seq
+          }
         } else if (
           parent &&
           parent.destinationSessionId === sessionId &&
@@ -628,7 +660,7 @@ export class AcpHandoffs extends Service {
         id: command.id,
         sourceSessionId: sessionId,
         sourceProvider: source.provider,
-        sourceModel: source.model,
+        sourceModel: local ? active.model : source.model,
         sourceIdentity,
         targetIdentity,
         ...location,
