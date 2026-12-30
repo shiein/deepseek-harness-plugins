@@ -2,7 +2,6 @@ import { matchesAgentPeer } from '../../../src/contract/agent-peer.ts'
 import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { verifyOpenCodeActorOrigin } from '../../../src/host/approval-review/opencode/review-config.ts'
@@ -265,30 +264,19 @@ describe.skipIf(!['linux', 'darwin'].includes(process.platform))('OpenCode state
     expect((await request('ok')).risk).toBe('not_high')
   })
 
-  it('checks native remote org and well-known config presence without reading credential values', async () => {
-    const store = join(dir, 'data', 'opencode')
-    await mkdir(store, { recursive: true })
-    const env = { XDG_DATA_HOME: join(dir, 'data') }
-    const db = new DatabaseSync(join(store, 'opencode.db'))
-    try {
-      db.exec(
-        'CREATE TABLE account_state(active_org_id); CREATE TABLE control_account(active); CREATE TABLE kv(key,value)',
-      )
-      for (const [table, values] of [
-        ['kv', "'wellknown:sources','[{}]'"],
-        ['account_state', "'org'"],
-        ['control_account', '1'],
-      ]) {
-        db.exec('INSERT INTO ' + table + ' VALUES(' + values + ')')
-        await expect(request('ok', undefined, env)).rejects.toThrow()
-        db.exec('DELETE FROM ' + table)
-      }
+  it.each(['opencode.db', 'opencode-preview.db'])(
+    'requires human approval when %s cannot be attested by ACP',
+    async (name) => {
+      const store = join(dir, 'data', 'opencode')
+      await mkdir(store, { recursive: true })
+      const env = { XDG_DATA_HOME: join(dir, 'data') }
+      await writeFile(join(store, name), 'private opaque file')
+      await expect(request('ok', undefined, env)).rejects.toThrow()
       expect(await records()).toEqual([])
+      await rm(join(store, name))
       expect((await request('ok', undefined, env)).risk).toBe('not_high')
-    } finally {
-      db.close()
-    }
-  })
+    },
+  )
   it('refuses effective actor code preloads but allows ordinary Node or desktop controls', async () => {
     for (const loader of [
       { LD_PRELOAD: '/opt/plugin.so' },

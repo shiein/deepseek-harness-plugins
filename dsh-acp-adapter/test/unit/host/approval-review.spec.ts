@@ -342,7 +342,13 @@ it.skipIf(process.platform === 'win32').each(['model', 'disposition'])(
 it.skipIf(process.platform === 'win32')(
   'uses the confirmed OpenCode model only for recognized main-session tools on the selected profile',
   async () => {
-    const config = { name: 'Work', command: '/opt/tools/opencode', args: ['acp'], env: {} }
+    const home = await mkdtemp(join(tmpdir(), 'acp-approval-'))
+    const config = {
+      name: 'Work',
+      command: '/opt/tools/opencode',
+      args: ['acp'],
+      env: { HOME: home, XDG_DATA_HOME: home, XDG_CONFIG_HOME: home, OPENCODE_CONFIG_DIR: home },
+    }
     const workerInstance = worker()
     const spawn = vi.fn(() => workerInstance)
     const scope = new ApprovalReviewScope('work', spawn, vi.fn())
@@ -382,6 +388,7 @@ it.skipIf(process.platform === 'win32')(
       expect(spawn.mock.calls).toEqual([['opencode'], ['opencode']])
     } finally {
       await scope.close()
+      await rm(home, { recursive: true, force: true })
     }
   },
 )

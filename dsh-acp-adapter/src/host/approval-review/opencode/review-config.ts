@@ -1,7 +1,6 @@
 import { ApprovalReviewError } from '../../../contract/approval-review.ts'
 import type { AcpAgentConfig } from '../../../contract/agent-config.ts'
 import { constants } from 'node:fs'
-import { DatabaseSync } from 'node:sqlite'
 import { lstat, open, opendir, readdir, realpath } from 'node:fs/promises'
 import { homedir, userInfo } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -164,38 +163,15 @@ async function checkProjectOverlays(location: string): Promise<void> {
   }
 }
 
-/** A saved Console credential can supply configuration without a legacy active-account row.
- * Check only source presence, never credential values or conversation data. */
-async function checkRemoteConfigDatabase(file: string) {
-  const st = await lstat(file)
-  if (!st.isFile()) throw unavailable()
-  const db = new DatabaseSync(file, { readOnly: true })
-  try {
-    const query = `SELECT 1 FROM account_state WHERE active_org_id IS NOT NULL
-      UNION ALL SELECT 1 FROM control_account WHERE active = 1
-      UNION ALL SELECT 1 FROM kv WHERE key = 'wellknown:sources' AND value != '[]' LIMIT 1`
-    if (db.prepare(query).get()) throw unavailable()
-    if (
-      db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'credential'").get() &&
-      db.prepare("SELECT 1 FROM credential WHERE integration_id = 'opencode' LIMIT 1").get()
-    )
-      throw unavailable()
-  } finally {
-    db.close()
-  }
-}
-
 async function assertNoRemoteConfig(env: Record<string, string>) {
   const directory = join(env.XDG_DATA_HOME || join(env.HOME!, '.local', 'share'), 'opencode')
   const entries = await readdir(directory).catch((error) => {
     if (!absent(error)) throw error
     return []
   })
-  // Custom release channels store their Console and well-known sources in opencode-<channel>.db.
-  // The ACP handshake does not identify the channel, so include every candidate database.
-  const databases = entries.filter((name) => /^opencode(?:-[a-zA-Z0-9._-]*)?\.db$/.test(name))
-  if (databases.length > 32) throw unavailable()
-  for (const name of databases) await checkRemoteConfigDatabase(join(directory, name))
+  // ACP cannot attest to remote configuration. Never open a user's
+  // private database to infer tool provenance. Keep approval manual.
+  if (entries.some((name) => /^opencode(?:-[a-zA-Z0-9._-]*)?\.db$/i.test(name))) throw unavailable()
 }
 
 /** Check the isolate's own account, extensions, and model transports before and after inference. */
