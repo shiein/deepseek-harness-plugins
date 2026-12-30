@@ -151,7 +151,8 @@ export class AcpHandoffs extends Service {
               : record.phase === 'queued' &&
                 record.destinationSessionId === agent.id &&
                 record.target.provider === modelSelection.provider &&
-                record.target.model === modelSelection.model
+                record.target.model === modelSelection.model &&
+                record.target.reasoningEffort === modelSelection.reasoningEffort
           if (!matches) return []
           if (m.source.part === 'delivery') {
             if (

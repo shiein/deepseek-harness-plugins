@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { Agent, ModelSelection } from '@deepseek-ai/dsh-agent'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { Context } from '@deepseek-ai/cordis'
-import { createUserMessage, HarnessError, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, HarnessError, ReasoningEffortId, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { afterEach, expect, it, vi } from 'vitest'
 import { transferWorkspaces, type TransferWorkspace } from '../../support/transfer-workspaces.ts'
 import { AcpHandoffs } from '../../../src/host/handoff/service.ts'
@@ -817,6 +817,38 @@ it.each(['source', 'target', 'cold source', 'source during lookup', 'target duri
     expect(f.duringRead).not.toHaveBeenCalled()
   },
 )
+
+it('requires the confirmed reasoning effort at delivery even if only the effort changed after queueing', async () => {
+  const f = quickFixture()
+  f.profiles.set('native', 'source-generation')
+  const target = { ...f.target, reasoningEffort: ReasoningEffortId('low') }
+  const draft = (await f.service.action('original', { ...f.command, target, inline: true }, f.allow))!
+  const queued = await f.service.action(
+    'original',
+    {
+      kind: 'send',
+      id: draft.id,
+      revision: draft.revision,
+      document: draft.document,
+      instruction: 'Use the selected effort',
+      allowHistory: false,
+    },
+    f.allow,
+  )
+  const destination = f.sessions.get(queued!.destinationSessionId!)!.agent
+  const agent = destination as unknown as Agent
+  const messages = [destination.inbox.nextTurn[0]!]
+  const admit = (modelSelection: ModelSelection) =>
+    f.root.waterfall(
+      scopeTarget(agent, undefined),
+      'agent/pre-step',
+      { agent, messages, turn: 1, step: 1, signal: new AbortController().signal, modelSelection },
+      async () => ({ kind: 'enter' as const, messages }),
+    )
+  expect(await admit(target)).toMatchObject({ kind: 'enter', messages })
+  expect(await admit({ ...target, reasoningEffort: ReasoningEffortId('high') })).toEqual({ kind: 'reject' })
+  expect(await admit(f.target)).toEqual({ kind: 'reject' })
+})
 
 it('omits the history tool hint when a queued delivery is admitted after withdrawal', async () => {
   let enabled = true
