@@ -42,7 +42,9 @@ it('projects inline switchInput as a visible user node and preserves switchNotic
     automatic: true,
     switchInput: 'Continue with Antigravity',
     switchNotice,
-    launchIdentity: null,
+    launchIdentity: 'private-launch',
+    launchScope: { workspaceId: 'private-project', cwd: '/private/worktree' },
+    principal: { kind: 'owner' },
   })
   const nodeWithNotice = automaticHandoffInputDefinition.buildViewNode({
     key: 'k1',
@@ -51,7 +53,8 @@ it('projects inline switchInput as a visible user node and preserves switchNotic
   } as never)
   expect(nodeWithNotice?.kind).toBe('user')
   expect(nodeWithNotice?.data.content).toEqual([{ type: 'text', text: 'Continue with Antigravity' }])
-  expect(nodeWithNotice?.data.source).toMatchObject({ kind: 'acp-handoff', switchNotice })
+  expect(nodeWithNotice?.data.source).toEqual({ kind: 'acp-handoff', switchNotice })
+  expect(withNotice.data.source).toMatchObject({ launchIdentity: 'private-launch' })
 
   const legacyWithoutNotice = input({
     kind: 'acp-handoff',

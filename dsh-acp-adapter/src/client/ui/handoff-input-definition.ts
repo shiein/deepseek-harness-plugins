@@ -37,7 +37,9 @@ export const automaticHandoffInputDefinition = {
         messageId: id,
         seq: event.seq,
         time: event.time,
-        source: source.switchNotice ? source : { kind: 'user' },
+        // Chat decorations need only the divider. Keep launch identity,
+        // directory, principal and delivery bookkeeping on the original event.
+        source: source.switchNotice ? { kind: source.kind, switchNotice: source.switchNotice } : { kind: 'user' },
         content: [{ type: 'text', text: source.switchInput }],
       },
     }
