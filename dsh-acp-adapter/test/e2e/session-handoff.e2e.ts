@@ -352,6 +352,46 @@ it('honors a second model pick while the first excerpt response is delayed', asy
   })
 })
 
+it('reconciles a lost inline send receipt without replaying or restoring the sent draft after reload', async () => {
+  await withHandoff(
+    'direct-lost-receipt',
+    async ({ page, host, choose, source, sourceId, targetPrompts, hasHistoryTool }) => {
+      await choose(true)
+      let sends = 0
+      let queued = false
+      await page.route('**/api/dshAcp/handoff', async (route) => {
+        if (route.request().postDataJSON()?.payload?.args?.command?.kind !== 'send') return route.continue()
+        sends++
+        const response = await route.fetch()
+        queued = (await response.json()).result.value.phase === 'queued'
+        return route.abort('connectionreset')
+      })
+      const composer = source.locator('[data-composer-input]')
+      await writeComposerDraft(page, composer, 'Accepted without a reply frame')
+      const done = host.whenTurnSettled()
+      await source.getByRole('button', { name: 'Send message', exact: true }).click()
+      await page.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor({ timeout: 10000 })
+      const target = await done
+      expect(queued).toBe(true)
+      expect(target).not.toBe(sourceId)
+      expect(await hasHistoryTool(target)).toBe(false)
+      await page.reload()
+      const divider = page.locator('[data-acp-switch-notice]')
+      await divider
+        .getByText('Switched Agent: Handoff source → Handoff target', { exact: true })
+        .waitFor({ timeout: 10000 })
+      expect(await divider.count()).toBe(1)
+      await page.locator(`[data-row-key="session:${sourceId}"]`).click()
+      await composer.waitFor({ timeout: 6000 })
+      expect((await composer.innerText()).trim()).toBe('')
+      expect(await source.locator('[data-acp-switch]').count()).toBe(0)
+      expect(sends).toBe(1)
+      expect(targetPrompts()).toHaveLength(1)
+      expect(targetPrompts()[0]).toContain('Accepted without a reply frame')
+    },
+  )
+})
+
 it('switches from native DSH to ACP and back on the next normal message without any dialog', async () => {
   await withHandoff(
     'native-direct',
@@ -551,6 +591,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
       await capture('inline-mobile')
       await expect.poll(() => compact.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
       await page.setViewportSize({ width: 1680, height: 1000 })
+      await active.getByRole('button', { name: 'Send message', exact: true }).click({ trial: true, timeout: 4000 })
       expect(prompts('codex')).toHaveLength(0)
       expect(prompts('devin')).toHaveLength(1)
       await capture('inline')
