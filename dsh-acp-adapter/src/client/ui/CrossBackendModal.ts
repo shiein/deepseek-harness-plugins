@@ -82,22 +82,20 @@ export function CrossBackendModal({
     setDiagnosticsOpen(false)
   }, [pending?.ticket.key])
   const source = pending?.ticket.sourceSessionId
-  const access = useSessionActionAccess(
-    sessionAccessSource,
-    source && pending?.canHandoff ? [source] : [],
-    'dshAcp/handoff',
+  const inlineCandidates = [...(pending?.inline ? [pending] : []), ...(snapshot.inlineRecoveries ?? [])].filter(
+    (item) => item.inline && !item.handoffError && item.canHandoff && item.failure === null,
   )
-  const inline =
-    pending?.inline &&
-    !pending.handoffError &&
-    pending.canHandoff &&
-    pending.failure === null &&
-    access.allows(pending.ticket.sourceSessionId)
+  const accessIds = [
+    ...(source && pending?.canHandoff ? [source] : []),
+    ...inlineCandidates.map((item) => item.ticket.sourceSessionId),
+  ]
+  const access = useSessionActionAccess(sessionAccessSource, accessIds, 'dshAcp/handoff')
+  const readyInline = inlineCandidates.filter((item) => !item.busy && access.allows(item.ticket.sourceSessionId))
+  const readyInlineKeys = readyInline.map((item) => item.ticket.key).join('\0')
   useEffect(() => {
-    if (inline && pending && !pending.busy && access.allows(pending.ticket.sourceSessionId))
-      void coordinator.beginHandoff(pending.ticket.key, language(), 'excerpt', true)
-  }, [inline, pending, coordinator, language, access])
-  if (pending === null || inline) return null
+    for (const item of readyInline) void coordinator.beginHandoff(item.ticket.key, language(), 'excerpt', true)
+  }, [readyInlineKeys, coordinator, language])
+  if (pending === null || pending.inline) return null
   const target = pending.ticket.targetSelection
   const modelSwitch = pending.reason === 'model-switch'
   const canHandoff =

@@ -49,7 +49,7 @@ import { RemovedAgentBlocks, RemovedAgentDock } from './ui/RemovedAgentDock.ts'
 import { UnsentModelSwitchInput } from './ui/UnsentModelSwitchInput.ts'
 import { SessionHandoffClient } from './coordinator/session-handoff.ts'
 import { SessionTransferNotice } from './ui/SessionTransferNotice.ts'
-import { HandoffComposer, HandoffDock } from './ui/SessionHandoff.ts'
+import { SwitchRecovery, HandoffComposer, HandoffDock } from './ui/SessionHandoff.ts'
 import { AcpToolFiles, acpToolFilesDefinition } from './ui/AcpToolFiles.ts'
 import { automaticHandoffInputDefinition } from './ui/handoff-input-definition.ts'
 import { CrossBackendCoordinator } from './coordinator/cross-backend-coordinator.ts'
@@ -527,6 +527,21 @@ async function registerUi(ctx: ClientContext): Promise<void> {
   const holdInput = (id: SessionId) =>
     switches.hold(id, ctx.locale.resolveText({ en: 'Switching Agent…', zh: '正在切换 Agent…' }))
   const coordinator = new CrossBackendCoordinator(ctx, managedRoutes.store, handoffs, navigation, holdInput)
+  ctx.slots.inject('conversation.input.dock', () =>
+    ctx.slots.register(
+      {
+        name: 'conversation.input.dock',
+        id: 'dsh-acp-switch-recovery',
+        order: 89,
+        locale: 'acpActivity',
+        inject: () => ({
+          coordinator,
+          language: (): 'zh' | 'en' => (ctx.locale.resolveText({ en: 'en', zh: 'zh' }) === 'zh' ? 'zh' : 'en'),
+        }),
+      },
+      SwitchRecovery,
+    ),
+  )
   ctx.slots.inject('conversation.input.dock', () =>
     ctx.slots.register(
       {

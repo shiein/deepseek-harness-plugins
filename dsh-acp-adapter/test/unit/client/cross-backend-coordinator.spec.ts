@@ -166,9 +166,14 @@ function fixture(
   }
 }
 
-it('holds native submission across the local picker and restoration and releases all holds on withdrawal', async () => {
-  const source = { provider: 'acp-devin', model: 'a' }
-  const target = { provider: 'acp-codex', model: 'b' }
+it.each([
+  ['acp-devin', 'acp-codex'],
+  ['native', 'acp-codex'],
+  ['acp-devin', 'native'],
+  ['acp-devin', 'acp-devin'],
+])('holds native submission from %s to %s until the direct switch settles or is withdrawn', async (from, to) => {
+  const source = { provider: from, model: 'a' }
+  const target = { provider: to, model: 'b' }
   const f = fixture({ projection: { lastUsed: source, next: source } })
   const release = vi.fn()
   const hold = vi.fn(() => release)
@@ -183,14 +188,14 @@ it('holds native submission across the local picker and restoration and releases
   await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.inline).toBe(true))
   expect(hold).toHaveBeenCalledTimes(2)
   expect(release).toHaveBeenCalledOnce()
-  f.routes.set({ providers: ['acp-devin'], historicalProviders: [] })
+  f.routes.set({ providers: [], historicalProviders: [] })
   expect(release).toHaveBeenCalledTimes(2)
   unwatch()
   stop()
   expect(release).toHaveBeenCalledTimes(2)
 })
 
-it('requires an explicit handoff choice after this window selects a different backend', async () => {
+it('does not initiate a transfer from a passive projection or without local navigation', async () => {
   const source = { provider: 'native', model: 'model-a' }
   const target = { provider: 'acp-devin', model: 'new' }
   const f = fixture()
@@ -1158,4 +1163,140 @@ it('holds input after picker success until projection and replaces a stale resto
   expect(holds).toBe(0)
   unwatch()
   stop()
+})
+
+it('parks a failed inline switch per session so another session switches freely and a fresh pick replaces the failure', async () => {
+  const source = { provider: 'native', model: 'a' }
+  const b = { provider: 'acp-codex', model: 'b' }
+  const c = { provider: 'acp-devin', model: 'c' }
+  const f = fixture({ projection: { lastUsed: source, next: source } })
+  const secondProjection = observable({ lastUsed: source, next: source })
+  f.bindings.set('session-2', {
+    session: {
+      workingDirectory: () => undefined,
+      projections: { faceOf: (key: string) => (key === 'agentPreset' ? observable(undefined) : secondProjection) },
+    },
+  })
+  f.list.set({
+    byId: {
+      ...f.list.getSnapshot().byId,
+      'session-2': { id: 'session-2', blank: false, cwd: '/tmp' },
+    },
+  })
+  const begin = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(undefined)
+  const holds = new Map<string, number>()
+  const coordinator = new CrossBackendCoordinator(
+    f.ctx,
+    f.routes,
+    { begin, options: new Map() } as never,
+    { from: () => vi.fn() } as never,
+    (id) => {
+      holds.set(id, (holds.get(id) ?? 0) + 1)
+      return () => {
+        holds.set(id, (holds.get(id) ?? 1) - 1)
+      }
+    },
+  )
+  const stop = coordinator.start()
+  const dir1 = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const dir2 = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const unwatch1 = coordinator.watchPicker('session-1', dir1 as never)
+  const unwatch2 = coordinator.watchPicker('session-2', dir2 as never)
+  try {
+    // Session 1 picks Codex and excerpt preparation fails.
+    dir1.set({ status: 'selecting', pending: b })
+    f.projection.set({ lastUsed: source, next: b })
+    dir1.set({ status: 'ready', pending: null })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.inline).toBe(true))
+    const key1 = coordinator.getSnapshot().pending!.ticket.key
+    f.projection.set({ lastUsed: source, next: source })
+    await coordinator.beginHandoff(key1, 'en', 'excerpt', true)
+    expect(coordinator.getSnapshot().pending?.handoffError).toBe('handoffExcerptFailed')
+
+    // Session 2 picks Devin while session 1 is still parked in recovery; session 2 must proceed immediately.
+    dir2.set({ status: 'selecting', pending: c })
+    secondProjection.set({ lastUsed: source, next: c })
+    dir2.set({ status: 'ready', pending: null })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.ticket.sourceSessionId).toBe('session-2'))
+    expect(coordinator.getSnapshot().inlineRecoveries.map((item) => item.ticket.key)).toEqual([key1])
+    const key2 = coordinator.getSnapshot().pending!.ticket.key
+    await coordinator.beginHandoff(key2, 'en', 'excerpt', true)
+    expect(coordinator.getSnapshot().pending).toBeNull()
+    expect(holds.get('session-2')).toBe(0)
+    expect(holds.get('session-1')).toBe(1)
+
+    // Session 1 picks Devin directly from the model picker while failed recovery is parked: replaces the stale failure.
+    dir1.set({ status: 'selecting', pending: c })
+    f.projection.set({ lastUsed: source, next: c })
+    dir1.set({ status: 'ready', pending: null })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.ticket.targetSelection).toEqual(c))
+    expect(coordinator.getSnapshot().inlineRecoveries).toEqual([])
+    expect(holds.get('session-1')).toBe(1)
+    const key1Retry = coordinator.getSnapshot().pending!.ticket.key
+    await coordinator.beginHandoff(key1Retry, 'en', 'excerpt', true)
+    expect(coordinator.getSnapshot().pending).toBeNull()
+    expect(holds.get('session-1')).toBe(0)
+  } finally {
+    unwatch1()
+    unwatch2()
+    stop()
+  }
+})
+
+it('cancels a parked inline recovery by key without disturbing the active pending modal', async () => {
+  const source = { provider: 'native', model: 'a' }
+  const b = { provider: 'acp-codex', model: 'b' }
+  const c = { provider: 'acp-devin', model: 'c' }
+  const f = fixture({ projection: { lastUsed: source, next: source } })
+  const secondProjection = observable({ lastUsed: source, next: source })
+  f.bindings.set('session-2', {
+    session: {
+      workingDirectory: () => undefined,
+      projections: { faceOf: (key: string) => (key === 'agentPreset' ? observable(undefined) : secondProjection) },
+    },
+  })
+  f.list.set({
+    byId: {
+      ...f.list.getSnapshot().byId,
+      'session-2': { id: 'session-2', blank: false, cwd: '/tmp' },
+    },
+  })
+  const coordinator = new CrossBackendCoordinator(
+    f.ctx,
+    f.routes,
+    { begin: vi.fn().mockRejectedValue(new Error('offline')), options: new Map() } as never,
+    { from: () => vi.fn() } as never,
+  )
+  const stop = coordinator.start()
+  const dir1 = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const dir2 = observable<{ status: string; pending: Selection | null }>({ status: 'ready', pending: null })
+  const unwatch1 = coordinator.watchPicker('session-1', dir1 as never)
+  const unwatch2 = coordinator.watchPicker('session-2', dir2 as never)
+  try {
+    dir1.set({ status: 'selecting', pending: b })
+    f.projection.set({ lastUsed: source, next: b })
+    dir1.set({ status: 'ready', pending: null })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.inline).toBe(true))
+    const key1 = coordinator.getSnapshot().pending!.ticket.key
+    await coordinator.beginHandoff(key1, 'en', 'excerpt', true)
+
+    dir2.set({ status: 'selecting', pending: c })
+    secondProjection.set({ lastUsed: source, next: c })
+    dir2.set({ status: 'ready', pending: null })
+    await vi.waitFor(() => expect(coordinator.getSnapshot().pending?.ticket.sourceSessionId).toBe('session-2'))
+    const key2 = coordinator.getSnapshot().pending!.ticket.key
+    coordinator.showOptions(key2)
+    expect(coordinator.getSnapshot().pending?.inline).toBeUndefined()
+    expect(coordinator.getSnapshot().inlineRecoveries.map((item) => item.ticket.key)).toEqual([key1])
+
+    await coordinator.cancel(key1)
+    expect(coordinator.getSnapshot().inlineRecoveries).toEqual([])
+    expect(coordinator.getSnapshot().pending?.ticket.key).toBe(key2)
+    await coordinator.cancel(key2)
+    expect(coordinator.getSnapshot().pending).toBeNull()
+  } finally {
+    unwatch1()
+    unwatch2()
+    stop()
+  }
 })

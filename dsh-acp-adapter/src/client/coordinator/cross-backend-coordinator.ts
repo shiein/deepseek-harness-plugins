@@ -64,6 +64,7 @@ interface CreatedSession {
 interface CrossBackendCoordinatorSnapshot {
   readonly created: readonly CreatedSession[]
   readonly pending: CrossBackendPending | null
+  readonly inlineRecoveries: readonly CrossBackendPending[]
 }
 
 export type OwnsAcpRoute = (provider: string | undefined) => boolean
@@ -128,6 +129,7 @@ export class CrossBackendCoordinator {
   >()
   private readonly switchBlocks = new Map<string, () => void>()
   private readonly ticketOpen = new Map<string, OpenDestination>()
+  private readonly inlineRecoveries = new Map<string, CrossBackendPending>()
   private pending: CrossBackendPending | null = null
   private created: readonly CreatedSession[] = []
   private readonly offered = new WeakSet<CrossBackendTicket>()
@@ -142,7 +144,7 @@ export class CrossBackendCoordinator {
       repair: DefaultPresetRepair
     }
   >()
-  private snapshot: CrossBackendCoordinatorSnapshot = { pending: null, created: [] }
+  private snapshot: CrossBackendCoordinatorSnapshot = { pending: null, created: [], inlineRecoveries: [] }
   private disposed = false
   private readonly ticketChecks = new Map<string, (routes: AcpOwnedRoutesView) => boolean>()
   private readonly ownsRoute: OwnsAcpRoute = (provider) => includesRoute(this.routes.getSnapshot().providers, provider)
@@ -225,10 +227,8 @@ export class CrossBackendCoordinator {
           const last = this.observed.get(sessionId as SessionId)?.lastProjection?.lastUsed
           if (
             last &&
-            state.pending &&
-            last.provider !== state.pending.provider &&
-            this.ownsRoute(last.provider) &&
-            this.ownsRoute(state.pending.provider)
+            (last.provider !== state.pending.provider || last.model !== state.pending.model) &&
+            (this.ownsRoute(last.provider) || this.ownsRoute(state.pending.provider))
           )
             release = this.holdInput?.(sessionId as SessionId)
         }
@@ -348,10 +348,69 @@ export class CrossBackendCoordinator {
       })
   }
 
+  private findPending(key: string): CrossBackendPending | undefined {
+    if (this.pending?.ticket.key === key) return this.pending
+    return this.inlineRecoveries.get(key)
+  }
+
+  private hasSessionPending(sessionId: string): boolean {
+    if (this.pending?.ticket.sourceSessionId === sessionId) return true
+    if (this.queued.some((item) => item.ticket.sourceSessionId === sessionId)) return true
+    for (const item of this.inlineRecoveries.values()) if (item.ticket.sourceSessionId === sessionId) return true
+    return false
+  }
+
+  private findFailedInlineForSession(sessionId: string): CrossBackendPending | undefined {
+    if (
+      this.pending?.inline &&
+      !this.pending.busy &&
+      this.pending.handoffError !== undefined &&
+      this.pending.ticket.sourceSessionId === sessionId
+    )
+      return this.pending
+    for (const item of this.inlineRecoveries.values()) {
+      if (item.inline && !item.busy && item.handoffError !== undefined && item.ticket.sourceSessionId === sessionId)
+        return item
+    }
+    return undefined
+  }
+
+  private updatePending(key: string, next: CrossBackendPending | null): boolean {
+    if (this.pending?.ticket.key === key) {
+      if (next === null) this.pending = this.queued.shift() ?? null
+      else if (next.inline && !next.busy && next.handoffError !== undefined && this.queued.length > 0) {
+        this.inlineRecoveries.set(key, next)
+        this.pending = this.queued.shift() ?? null
+      } else this.pending = next
+      return true
+    }
+    if (this.inlineRecoveries.has(key)) {
+      if (next === null) this.inlineRecoveries.delete(key)
+      else this.inlineRecoveries.set(key, next)
+      return true
+    }
+    return false
+  }
+
+  private enqueuePending(next: CrossBackendPending): void {
+    if (this.pending === null) {
+      this.pending = next
+      return
+    }
+    // An idle inline switch belongs to its own session dock and must never
+    // block another session's model pick or an explicit options dialog.
+    if (this.pending.inline && !this.pending.busy) {
+      this.inlineRecoveries.set(this.pending.ticket.key, this.pending)
+      this.pending = next
+      return
+    }
+    this.queued.push(next)
+  }
+
   private withdraw(key: string): void {
     this.releaseSwitch(key)
     this.ticketOpen.delete(key)
-    const pending = this.pending
+    const pending = this.findPending(key)
     const child = this.tx.confirmedDestination(key)
     this.ticketChecks.delete(key)
     this.tx.forget(key)
@@ -365,10 +424,39 @@ export class CrossBackendCoordinator {
     }
     for (let i = this.queued.length - 1; i >= 0; i--)
       if (!this.ticketChecks.has(this.queued[i]!.ticket.key)) this.queued.splice(i, 1)
+    let changed = false
+    for (const key of [...this.inlineRecoveries.keys()]) {
+      if (!this.ticketChecks.has(key)) {
+        this.inlineRecoveries.delete(key)
+        changed = true
+      }
+    }
     if (this.pending !== null && !this.ticketChecks.has(this.pending.ticket.key)) {
       this.pending = this.queued.shift() ?? null
-      this.emit()
+      changed = true
     }
+    if (changed) this.emit()
+  }
+
+  showOptions(key: string): void {
+    const pending = this.findPending(key)
+    if (!pending?.inline || pending.busy) return
+    const manual = this.manualOptions(pending)
+    if (this.pending?.ticket.key === key) {
+      this.pending = manual
+    } else {
+      this.inlineRecoveries.delete(key)
+      this.enqueuePending(manual)
+    }
+    this.emit()
+  }
+
+  private manualOptions(pending: CrossBackendPending): CrossBackendPending {
+    const { inline: _, canHandoff, handoffError: _error, ...manual } = pending
+    // Same-profile changes can start blank, but never ask the source to summarize itself.
+    return canHandoff && manual.ticket.sourceSelection?.provider !== manual.ticket.targetSelection.provider
+      ? { ...manual, canHandoff }
+      : manual
   }
 
   async beginHandoff(
@@ -377,15 +465,14 @@ export class CrossBackendCoordinator {
     kind: 'begin' | 'excerpt' = 'begin',
     inline = false,
   ): Promise<void> {
-    const pending = this.pending
-    if (!pending?.canHandoff || !pending.confirmable || pending.busy || key !== pending.ticket.key || !this.handoffs)
-      return
+    const pending = this.findPending(key)
+    if (!pending?.canHandoff || !pending.confirmable || pending.busy || !this.handoffs) return
     const id = inline ? randomUUID() : key
-    this.pending = { ...pending, busy: true }
+    this.updatePending(key, { ...pending, busy: true })
     this.emit()
     try {
       if (!(await this.verifyTicket(key))) throw new Error('Selection unavailable')
-      if (this.disposed || this.pending?.ticket.key !== key) return
+      if (this.disposed || this.findPending(key) === undefined) return
       const draft = this.ticketOpen.get(key)
       const check = this.ticketChecks.get(key)
       if (inline && check)
@@ -393,9 +480,8 @@ export class CrossBackendCoordinator {
           if (this.disposed) return
           this.ticketChecks.set(key, check)
           if (draft) this.ticketOpen.set(key, draft)
-          const { inline: _, ...manual } = pending
-          if (this.pending) this.queued.push(manual)
-          else this.pending = manual
+          const manual = this.manualOptions(pending)
+          this.enqueuePending(manual)
           this.emit()
         })
       await this.handoffs.begin(
@@ -409,12 +495,12 @@ export class CrossBackendCoordinator {
         },
         draft,
       )
-      if (this.pending?.ticket.key !== key) return
+      if (this.findPending(key) === undefined) return
       this.forget(key)
-      this.pending = this.queued.shift() ?? null
+      this.updatePending(key, null)
     } catch (error) {
       if (inline) this.handoffs.options.delete(id)
-      if (this.disposed || this.pending?.ticket.key !== key) return
+      if (this.disposed || this.findPending(key) === undefined) return
       const code = error instanceof Error && 'code' in error ? error.code : undefined
       const handoffError =
         kind === 'excerpt' && code !== 'session/model-unavailable'
@@ -426,7 +512,7 @@ export class CrossBackendCoordinator {
               : code === 'dsh-acp/user-rejected' || code === 'remote-access/denied'
                 ? 'handoffForbidden'
                 : 'handoffStartFailed'
-      this.pending = { ...pending, busy: false, handoffError }
+      this.updatePending(key, { ...pending, busy: false, handoffError })
     }
     this.emit()
   }
@@ -469,25 +555,26 @@ export class CrossBackendCoordinator {
     this.emit()
   }
 
-  async cancel(): Promise<void> {
-    const pending = this.pending
-    if (pending === null || this.disposed || pending.busy) return
+  async cancel(expectedKey?: string): Promise<void> {
+    const pending = expectedKey === undefined ? this.pending : this.findPending(expectedKey)
+    if (pending === null || pending === undefined || this.disposed || pending.busy) return
+    const key = pending.ticket.key
     const source = pending.ticket.sourceSelection
     if (source === undefined) {
-      this.forget(pending.ticket.key)
-      this.pending = this.queued.shift() ?? null
+      this.forget(key)
+      this.updatePending(key, null)
       this.emit()
       return
     }
-    this.pending = { ...pending, busy: true, failure: null }
+    this.updatePending(key, { ...pending, busy: true, failure: null })
     this.suppressSelection(pending.ticket.sourceSessionId, source)
     this.emit()
     const result = await this.tx.cancel(pending.ticket, this.operationsFor(pending.ticket))
-    if (this.disposed || this.pending?.ticket.key !== pending.ticket.key) return
+    if (this.disposed || this.findPending(key) === undefined) return
     if (result.ok) {
-      this.forget(pending.ticket.key)
-      this.pending = this.queued.shift() ?? null
-    } else this.pending = { ...pending, busy: false, failure: result.failure }
+      this.forget(key)
+      this.updatePending(key, null)
+    } else this.updatePending(key, { ...pending, busy: false, failure: result.failure })
     this.emit()
   }
 
@@ -505,8 +592,7 @@ export class CrossBackendCoordinator {
       sessions.binding(sessionId) !== observed.binding ||
       (this.ownsRoute(provider) && !includesRoute(this.routes.getSnapshot().reinstalledProviders ?? [], provider)) ||
       observed.staging ||
-      this.pending?.ticket.sourceSessionId === sessionId ||
-      this.queued.some((item) => item.ticket.sourceSessionId === sessionId)
+      this.hasSessionPending(sessionId)
     )
       return
     const projection = observed.binding.session.projections.faceOf('modelSelection').getSnapshot() as
@@ -578,11 +664,13 @@ export class CrossBackendCoordinator {
         observed.suppressed = undefined
         return
       }
-      if (
-        this.pending?.ticket.sourceSessionId === sessionId ||
-        this.queued.some((item) => item.ticket.sourceSessionId === sessionId)
-      )
-        return
+      const failedInline = this.findFailedInlineForSession(sessionId)
+      if (failedInline && picked !== undefined) {
+        this.forget(failedInline.ticket.key)
+        this.updatePending(failedInline.ticket.key, null)
+        this.emit()
+      }
+      if (this.hasSessionPending(sessionId)) return
       const next = projection.next
       if (next === null || sameSelection(projection.lastUsed, next)) return
       const sourceProvider = projection.lastUsed?.provider
@@ -597,7 +685,7 @@ export class CrossBackendCoordinator {
       // cancel, navigation or reload; only a new choice opens this dialog.
       if (firstObservation && historical) return
 
-      if (this.handoffs && row?.blank === false && next.provider !== sourceSelection?.provider) {
+      if (this.handoffs && row?.blank === false && (modelSwitch || next.provider !== sourceSelection?.provider)) {
         // A destination receiving its first handoff can already be nonblank before
         // lastUsed hydrates. Only a local choice may open the unrouted-history fallback.
         if (!sameSelection(picked?.selection, next)) return
@@ -660,7 +748,7 @@ export class CrossBackendCoordinator {
       location: location ?? {},
     }
     if (open) this.ticketOpen.set(ticket.key, open)
-    if (this.holdInput && open && source === 'active' && targetOwned && sourceProvider !== next.provider)
+    if (this.holdInput && open && source !== 'historical' && (source === 'active' || targetOwned))
       this.switchBlocks.set(ticket.key, this.holdInput(sessionId))
     // Track both the execution source and any previously pending selection
     // the stock picker would restore. A same-named replacement cannot inherit intent.
@@ -784,19 +872,20 @@ export class CrossBackendCoordinator {
       !noLocation &&
       !historicalSource &&
       source !== undefined &&
-      source.provider !== ticket.targetSelection.provider &&
+      (source.provider !== ticket.targetSelection.provider ||
+        (this.ticketOpen.has(ticket.key) && source.model !== ticket.targetSelection.model)) &&
       row?.blank === false
         ? {
             canHandoff: true as const,
             ...(this.ticketOpen.has(ticket.key) &&
-              this.ownsRoute(source.provider) &&
-              this.ownsRoute(ticket.targetSelection.provider) && { inline: true as const }),
+              (this.ownsRoute(source.provider) || this.ownsRoute(ticket.targetSelection.provider)) && {
+                inline: true as const,
+              }),
           }
         : {}),
       busy: false,
     }
-    if (this.pending === null) this.pending = pending
-    else this.queued.push(pending)
+    this.enqueuePending(pending)
     this.emit()
   }
 
@@ -946,7 +1035,11 @@ export class CrossBackendCoordinator {
   }
 
   private emit(): void {
-    this.snapshot = { pending: this.pending, created: this.created }
+    this.snapshot = {
+      pending: this.pending,
+      created: this.created,
+      inlineRecoveries: [...this.inlineRecoveries.values()],
+    }
     for (const listener of [...this.listeners]) listener()
   }
 
@@ -966,6 +1059,7 @@ export class CrossBackendCoordinator {
     this.pickerWatches.clear()
     this.pickerChoices.clear()
     this.uncertainCreations.clear()
+    this.inlineRecoveries.clear()
     this.queued.length = 0
     for (const key of this.ticketChecks.keys()) this.forget(key)
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()

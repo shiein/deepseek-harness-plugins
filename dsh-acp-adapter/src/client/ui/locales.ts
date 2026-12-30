@@ -831,7 +831,7 @@ const zh = {
   switchDelta: '回到原会话，仅附带 {count} 条新增摘录',
   switchMessage: '给 {target} 发消息',
   switchOptions: '其他切换方式',
-  handoffExcerpt: '快速交接',
+  handoffExcerpt: '手动编辑摘录',
   handoffExcerptHint: '本地摘录已完成的问答，不请求原模型。检查原文并编辑后再发送。',
   handoffExcerptFailed: '无法准备本地摘录。请确认会话未共享、已结束回复且在本机执行，并检查是否有可交接的文字。',
   handoffExcerptNote: '本地摘录最初选入 {included} 条，省略 {omitted} 条。请检查敏感信息后再发送。',
@@ -1800,7 +1800,7 @@ const en: Record<AcpLocaleKey, string> = {
   switchDelta: 'Resume with {count} new excerpts only',
   switchMessage: 'Message {target}',
   switchOptions: 'Other switch options',
-  handoffExcerpt: 'Quick handoff',
+  handoffExcerpt: 'Edit excerpt manually',
   handoffExcerptHint: 'Review and edit excerpts from completed turns. No request to the original model.',
   handoffExcerptFailed:
     'Local excerpts require a private, idle chat with completed text and local tools. Check the source and try again.',

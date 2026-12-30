@@ -1,3 +1,4 @@
+import type { CrossBackendCoordinator } from '../coordinator/cross-backend-coordinator.ts'
 import { retainsConversation } from '../coordinator/native-session-navigation.ts'
 import {
   createElement as h,
@@ -128,6 +129,45 @@ function DiscardDraft({
         ),
       ),
     }),
+  )
+}
+
+// A missing grant or unavailable excerpt must never open a fallback dialog
+// or submit the original draft. Keep recovery next to the affected composer.
+export function SwitchRecovery({
+  coordinator,
+  sessionId,
+  useAccess,
+  language,
+  t,
+}: PropsLocale<'acpActivity'> &
+  PropsRuntime<'conversation.input.dock'> & {
+    coordinator: CrossBackendCoordinator
+    language(): 'zh' | 'en'
+  }): ReactNode {
+  const snapshot = useSyncExternalStore(
+    (listener) => coordinator.subscribe(listener),
+    () => coordinator.getSnapshot(),
+  )
+  const pending =
+    snapshot.pending?.inline && snapshot.pending.ticket.sourceSessionId === sessionId
+      ? snapshot.pending
+      : (snapshot.inlineRecoveries ?? []).find((item) => item.inline && item.ticket.sourceSessionId === sessionId)
+  const allowed = useAccess('dshAcp/handoff')
+  if (!pending || pending.busy || (allowed && !pending.handoffError)) return null
+  const key = pending.ticket.key
+  return h(
+    'div',
+    { className: css.dock, 'data-acp-switch-recovery': '' },
+    h('span', { role: 'alert', className: css.error }, t(allowed ? pending.handoffError! : 'handoffForbidden')),
+    allowed &&
+      h(
+        Button,
+        { size: 'sm', onClick: () => void coordinator.beginHandoff(key, language(), 'excerpt', true) },
+        t('activity.retry'),
+      ),
+    h(Button, { size: 'sm', variant: 'outline', onClick: () => coordinator.showOptions(key) }, t('switchOptions')),
+    h(Button, { size: 'sm', variant: 'outline', onClick: () => void coordinator.cancel(key) }, t('crossBackendCancel')),
   )
 }
 

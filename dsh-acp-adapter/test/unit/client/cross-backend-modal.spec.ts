@@ -116,6 +116,32 @@ it.each([
   expect(modal.props.description).toBe(hint)
 })
 
+it.each([
+  [false, undefined],
+  [true, undefined],
+  [true, 'handoffExcerptFailed'],
+] as const)('never mounts the chooser for a direct pick (access %s, error %s)', (granted, handoffError) => {
+  const pending = {
+    inline: true,
+    canHandoff: true,
+    confirmable: true,
+    busy: false,
+    failure: null,
+    handoffError,
+    ticket: { key: 'local', sourceSessionId: 'source', targetSelection: selection },
+  }
+  expect(
+    CrossBackendModal({
+      coordinator: { getSnapshot: () => ({ pending }), subscribe: () => () => {}, beginHandoff: vi.fn() },
+      modelCatalog: { getSnapshot: () => catalog, subscribe: () => () => {} },
+      sessionAccessSource: () => ({ getSnapshot: () => granted, subscribe: () => () => {} }),
+      language: () => 'en',
+      profileName: () => undefined,
+      t,
+    } as never),
+  ).toBeNull()
+})
+
 it.each([undefined, 'handoffSourceBusy'] as const)(
   'defaults to blank and only hands off on explicit consent (previous error: %s)',
   (handoffError) => {
@@ -178,3 +204,51 @@ it.each([undefined, 'handoffSourceBusy'] as const)(
     expect(beginHandoff).toHaveBeenCalledTimes(2)
   },
 )
+
+it('renders SwitchRecovery for a parked inline failure and scopes actions to its ticket key', async () => {
+  const { SwitchRecovery } = await import('../../../src/client/ui/SessionHandoff.ts')
+  const beginHandoff = vi.fn()
+  const showOptions = vi.fn()
+  const cancel = vi.fn()
+  const parked = {
+    inline: true as const,
+    canHandoff: true as const,
+    confirmable: true,
+    busy: false,
+    failure: null,
+    handoffError: 'handoffExcerptFailed' as const,
+    ticket: { key: 'parked-key', sourceSessionId: 'session-1', targetSelection: selection },
+  }
+  const tree = SwitchRecovery({
+    coordinator: {
+      getSnapshot: () => ({
+        pending: {
+          confirmable: true,
+          busy: false,
+          failure: null,
+          ticket: { key: 'other-key', sourceSessionId: 'session-2', targetSelection: selection },
+        },
+        created: [],
+        inlineRecoveries: [parked],
+      }),
+      subscribe: () => () => {},
+      beginHandoff,
+      showOptions,
+      cancel,
+    },
+    sessionId: 'session-1',
+    useAccess: () => true,
+    language: () => 'zh',
+    t,
+  } as never) as { props: { children: Array<{ props?: { onClick?(): void } } | false> } }
+  const buttons = tree.props.children.filter((child): child is { props: { onClick(): void } } =>
+    Boolean(child && child.props?.onClick),
+  )
+  expect(buttons).toHaveLength(3)
+  buttons[0]!.props.onClick()
+  buttons[1]!.props.onClick()
+  buttons[2]!.props.onClick()
+  expect(beginHandoff).toHaveBeenCalledExactlyOnceWith('parked-key', 'zh', 'excerpt', true)
+  expect(showOptions).toHaveBeenCalledExactlyOnceWith('parked-key')
+  expect(cancel).toHaveBeenCalledExactlyOnceWith('parked-key')
+})
