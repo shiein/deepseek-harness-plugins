@@ -118,12 +118,27 @@ async function prepare(host: AdapterWorld, page: Page, scenario: string, browser
   const handoff = dialog.getByRole('button', { name: 'Hand off session', exact: true })
   const editor = page.locator('[data-acp-handoff-editor]')
   const documentField = editor.getByRole('textbox', { name: 'Handoff document', exact: true })
-  const choose = async () => {
+  const choose = async (direct = false) => {
     const revision = defaultSettings().revision
     await source.getByRole('button', { name: /^Select model/ }).click()
     await page.getByRole('menuitem', { name: /^Model/ }).click()
     await page.getByRole('menuitemradio', { name: 'Mock Model B', exact: true }).click()
-    await blank.waitFor()
+    const input = source.locator('[data-acp-switch] textarea')
+    if (direct) {
+      if (scenario === 'direct-retry') {
+        const recovery = source.locator('[data-acp-switch-recovery]')
+        await recovery.getByRole('alert').waitFor({ timeout: 5000 })
+        expect(await dialog.count()).toBe(0)
+        expect(targetPrompts()).toHaveLength(0)
+        await recovery.getByRole('button', { name: 'Retry', exact: true }).click()
+      }
+      await input.or(dialog).first().waitFor()
+      expect(await dialog.count()).toBe(0)
+      await expect.poll(() => input.evaluate((el) => el === document.activeElement)).toBe(true)
+    } else {
+      await source.getByRole('button', { name: 'Other switch options' }).click()
+      await blank.waitFor()
+    }
     // The native picker and its compensation each save the profile and reconcile the Loader.
     // A read between those two writes can still see either the initial or provisional default.
     await expect
@@ -239,6 +254,91 @@ async function withHandoff(scenario: string, run: (fixture: Awaited<ReturnType<t
     await host.close()
   }
 }
+
+it('retries a failed excerpt in place and switches models within the same ACP without a dialog', async () => {
+  await withHandoff('direct-retry', async ({ page, host, choose, targetPrompts, sourceAdapter, hasHistoryTool }) => {
+    let fail = true
+    await page.route('**/api/dshAcp/handoff', async (route) => {
+      if (fail && route.request().postDataJSON()?.payload?.args?.command?.kind === 'excerpt') {
+        fail = false
+        return route.abort()
+      }
+      return route.continue()
+    })
+    await choose(true)
+    const input = page.locator('[data-acp-switch] textarea')
+    await input.fill('First instruction to B')
+    const first = host.whenTurnSettled()
+    await input.press('Enter')
+    const b = await first
+    await page.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
+    await page.getByRole('button', { name: /^Select model/ }).click()
+    await page.getByRole('menuitem', { name: /^Model/ }).click()
+    await page.getByRole('menuitemradio', { name: 'Mock Model A', exact: true }).click()
+    await input.waitFor({ timeout: 5000 })
+    expect(await page.getByRole('dialog').count()).toBe(0)
+    expect(targetPrompts()).toHaveLength(1)
+    await input.fill('Next instruction to A')
+    const second = host.whenTurnSettled()
+    await input.press('Enter')
+    const a = await second
+    expect(a).not.toBe(b)
+    await page.getByText('E2E_DONE mock-model-a', { exact: true }).waitFor()
+    expect(targetPrompts()).toHaveLength(2)
+    expect(targetPrompts()[1]).toContain('First instruction to B')
+    expect(targetPrompts()[1]).toContain('Next instruction to A')
+    expect(targetPrompts()[1]).toContain('E2E_DONE mock-model-b')
+    expect(await hasHistoryTool(a)).toBe(false)
+    expect(sourceAdapter.summaries).toBe(0)
+  })
+})
+
+it('switches from native DSH to ACP and back on the next normal message without any dialog', async () => {
+  await withHandoff(
+    'native-direct',
+    async ({ page, host, sourceId, choose, sourceAdapter, targetPrompts, hasHistoryTool, backToSource }) => {
+      await page.evaluate(() => {
+        new MutationObserver((records) => {
+          for (const record of records)
+            for (const el of record.addedNodes)
+              if (
+                el instanceof Element &&
+                (el.matches('dialog,[role=dialog]') || el.querySelector('dialog,[role=dialog]'))
+              )
+                performance.mark('unexpected-dialog')
+        }).observe(document.body, { childList: true, subtree: true })
+      })
+      await choose(true)
+      const input = page.locator('[data-acp-switch] textarea')
+      expect(sourceAdapter.summaries).toBe(0)
+      expect(targetPrompts()).toHaveLength(0)
+      await input.fill('Continue with Codex')
+      const settled = host.whenTurnSettled()
+      await input.press('Enter')
+      const target = await settled
+      expect(target).not.toBe(sourceId)
+      await page.getByText('E2E_DONE mock-model-b', { exact: true }).waitFor()
+      expect(targetPrompts()).toHaveLength(1)
+      expect(targetPrompts()[0]).toContain('SOURCE_ONLY')
+      expect(targetPrompts()[0]).toContain('Continue with Codex')
+      expect(targetPrompts()[0]).not.toContain('My unsent source draft')
+      expect(await hasHistoryTool(target)).toBe(false)
+      await page.getByRole('button', { name: /^Select model/ }).click()
+      await page.getByRole('menuitem', { name: /^Model/ }).click()
+      await page.getByRole('menuitemradio', { name: 'source-model', exact: true }).click()
+      await input.waitFor()
+      expect(await page.getByRole('dialog').count()).toBe(0)
+      await input.fill('Return to native')
+      const returned = host.whenTurnSettled()
+      await input.press('Enter')
+      expect(await returned).toBe(sourceId)
+      expect(await page.evaluate(() => performance.getEntriesByName('unexpected-dialog').length)).toBe(0)
+      await backToSource()
+      expect(sourceAdapter.summaries).toBe(0)
+      expect(targetPrompts()).toHaveLength(1)
+    },
+  )
+})
 
 it('preserves a Devin draft through cancel and blank before delivering only the edited handoff to Codex', () =>
   switchToCodex(false))
@@ -500,7 +600,9 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
     await restore()
     await choose()
     const toPreview = performance.now()
-    await dialog.getByRole('button', { name: local ? 'Quick handoff' : 'Hand off session', exact: true }).click()
+    await dialog
+      .getByRole('button', { name: local ? 'Edit excerpt manually' : 'Hand off session', exact: true })
+      .click()
     const editor = page.locator('[data-acp-handoff-editor]')
     const document = editor.getByRole('textbox', { name: 'Handoff document', exact: true })
     await document.waitFor()
@@ -533,7 +635,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
         .filter({ has: page.locator('[data-provider-id="acp-devin"]') })
         .click()
       await options.click()
-      await page.getByRole('button', { name: 'Quick handoff', exact: true }).click()
+      await page.getByRole('button', { name: 'Edit excerpt manually', exact: true }).click()
       await document.waitFor({ timeout: 8000 })
       expect(await document.inputValue()).toContain('E2E_DONE mock-model-b')
       expect(await document.inputValue()).not.toMatch(/SUMMARY-B|SOURCE_ONLY|DRAFT-A/)
@@ -602,7 +704,7 @@ async function switchToCodex(local: boolean, roundTrip = false, inline = false, 
   }
 }
 
-it('creates a blank session by default without requesting source content or changing the default model', async () => {
+it('explicitly creates a blank session without requesting source content or changing the default model', async () => {
   await withHandoff(
     'blank',
     async ({
@@ -810,7 +912,7 @@ it('delivers a bounded 100-turn excerpt without a summary or an extra history gr
       }
       await choose()
       const start = performance.now()
-      await dialog.getByRole('button', { name: 'Quick handoff', exact: true }).click()
+      await dialog.getByRole('button', { name: 'Edit excerpt manually', exact: true }).click()
       await documentField.waitFor({ timeout: 10000 })
       const document = await documentField.inputValue()
       expect(await documentField.isEditable()).toBe(true)
@@ -872,7 +974,7 @@ it('previews local excerpts without a source model call and sends just the revie
       evidence,
     }) => {
       await choose()
-      const quick = dialog.getByRole('button', { name: 'Quick handoff', exact: true })
+      const quick = dialog.getByRole('button', { name: 'Edit excerpt manually', exact: true })
       await quick.focus()
       if (evidence) await page.screenshot({ path: join(evidence, 'excerpt-choice.png') })
       const start = performance.now()

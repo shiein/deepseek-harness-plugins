@@ -274,6 +274,7 @@ async function verifyCreator(route: 'other-agent' | 'opencode') {
     await conversation.getByRole('button', { name: /^Select model, current Mock Model A/ }).click()
     await page.getByRole('menuitem', { name: /^Model/ }).click()
     await page.getByRole('menuitemradio', { name: 'Mock Model B', exact: true }).click()
+    await page.getByRole('button', { name: 'Other switch options', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: /^Switch to .*Mock Model B$/ })
     const [handoff] = await Promise.all([
       page.waitForResponse('**/api/session/create'),
