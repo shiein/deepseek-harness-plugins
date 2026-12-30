@@ -9,30 +9,20 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type {} from '../handoff/service.ts'
-import type { SessionFacts } from '../../domain/session/session-facts.ts'
 import { hasLocalToolHost } from '../handoff/execution-host.ts'
-import { executionLocation, handoffPlacement, transferLocation, matchesTransferSource } from '../handoff/destination.ts'
+import {
+  projectedLocation,
+  executionLocation,
+  handoffPlacement,
+  transferLocation,
+  matchesTransferSource,
+} from '../handoff/destination.ts'
 import { sameTransferLocation } from '../../contract/handoff.ts'
 import { sessionAudience } from '../composition/session-audience.ts'
 
 import { handoffHistoryPage, handoffHistoryUnavailable as unavailable } from './handoff-history-page.ts'
 
 type HistoryGrant = NonNullable<Awaited<ReturnType<Context['acpHandoffs']['historyFor']>>>
-
-/** Use the current placement without reading messages beyond the approved cut.
- * ACP tracks environment changes even without DSH's optional environment plugin. */
-function coldLocation(source: SessionObservation) {
-  const cut = source.data.getStates(['workingDirectory', 'acpExecution'])
-  if (cut.asOfSeq !== source.cursor) throw unavailable()
-  for (const key of ['workingDirectory', 'acpExecution']) {
-    const meta = cut.meta[key]
-    if (!meta?.registered || meta.error || meta.seq !== cut.asOfSeq) throw unavailable()
-  }
-  const cwd = cut.states.workingDirectory
-  const facts = cut.states.acpExecution as SessionFacts | undefined
-  if (typeof cwd !== 'string' || facts?.ownerSessionId !== source.header.id) throw unavailable()
-  return { cwd, environmentId: facts.followedEnvironmentId }
-}
 
 function sharesLocation(ctx: Context, targetSession: Session, grant: HistoryGrant, observed?: SessionObservation) {
   const live = ctx.get('sessions', false)?.get(SessionId(grant.sourceSessionId))
@@ -52,7 +42,7 @@ function sharesLocation(ctx: Context, targetSession: Session, grant: HistoryGran
     grant.sourceSessionId,
     placement,
     grant.sourceExecutionCwd ?? grant.sourceCwd,
-    !live && observed ? coldLocation(observed) : undefined,
+    !live && observed ? projectedLocation(observed, unavailable) : undefined,
   )
 }
 

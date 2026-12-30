@@ -1,3 +1,4 @@
+import type { SessionFacts } from '../../domain/session/session-facts.ts'
 import type { SessionObservation } from '@deepseek-ai/dsh-session-query'
 import { observedLength, readObservedEvents } from '../composition/observation-events.ts'
 import { selectSessionModel } from '../composition/session-model-selection.ts'
@@ -102,6 +103,28 @@ export function matchesTransferSource(
     transferPlacement(ctx, id, execution ?? placement.cwd, observed?.environmentId),
     placement,
   )
+}
+
+/** Use the current placement without reading messages beyond the approved cut.
+ * ACP tracks environment changes even without DSH's optional environment plugin. */
+export function projectedLocation(source: SessionObservation, unavailable: () => Error) {
+  const cut = source.data.getStates(['workingDirectory', 'acpExecution'])
+  if (cut.asOfSeq !== source.cursor) throw unavailable()
+  for (const key of ['workingDirectory', 'acpExecution']) {
+    const meta = cut.meta[key]
+    if (!meta?.registered || meta.error || meta.seq !== cut.asOfSeq) throw unavailable()
+  }
+  const cwd = cut.states.workingDirectory
+  const facts = cut.states.acpExecution as SessionFacts | undefined
+  if (typeof cwd !== 'string' || facts?.ownerSessionId !== source.header.id) throw unavailable()
+  return { cwd, environmentId: facts.followedEnvironmentId }
+}
+
+// Small embedded Hosts without projection services still supply a bounded event log.
+export async function observedLocation(ctx: Context, source: SessionObservation) {
+  if (ctx.get('sessionProjections', false)) return projectedLocation(source, changedSession)
+  const events = await readObservedEvents(source)
+  return { cwd: observedWorkingDirectory(source.header, events), environmentId: observedEnvironment(events) }
 }
 
 export function observedEnvironment(events: readonly SessionEvent[]) {

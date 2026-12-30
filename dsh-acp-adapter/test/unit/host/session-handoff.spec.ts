@@ -127,6 +127,15 @@ function fixture(history = () => true) {
             cursor: events.length - 1,
             data: {
               header: agent.session.header,
+              getStates: () => {
+                const asOfSeq = events.length - 1
+                const meta = { registered: true, seq: asOfSeq }
+                return {
+                  asOfSeq,
+                  meta: { workingDirectory: meta, acpExecution: meta },
+                  states: { workingDirectory: agent.session.header.cwd, acpExecution: { ownerSessionId: id } },
+                }
+              },
               get seq() {
                 return events.length
               },
@@ -297,6 +306,29 @@ it('rechecks privacy when a late cancel encounters an already queued excerpt', a
   await expect(
     f.service.action('original', { kind: 'cancel', id: f.id, revision: sent!.revision }, f.allow),
   ).rejects.toThrow()
+})
+
+it('checks projected placement before creation and delivery without rereading source messages', async () => {
+  const f = quickFixture()
+  const draft = await f.quick()
+  f.duringRead.mockClear()
+  f.root.provide('sessionProjections', {
+    getProjections: () => {
+      const meta = { registered: true, seq: 2 }
+      return {
+        asOfSeq: 2,
+        meta: { workingDirectoryHost: meta, acpExecution: meta },
+        values: { workingDirectoryHost: null, acpExecution: {} },
+      }
+    },
+  })
+  const sent = await f.service.action(
+    'original',
+    { kind: 'send', id: f.id, revision: draft!.revision, document: 'reviewed', instruction: '', allowHistory: false },
+    f.allow,
+  )
+  expect(sent?.phase).toBe('queued')
+  expect(f.duringRead.mock.calls.filter(([id]) => id === 'original')).toEqual([])
 })
 
 it('creates exactly one destination at confirmation even if Send is repeated', async () => {

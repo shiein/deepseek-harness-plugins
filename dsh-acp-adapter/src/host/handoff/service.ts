@@ -31,6 +31,7 @@ import {
   handoffPlacement,
   matchesTransferSource,
   observedEnvironment,
+  observedLocation,
 } from './destination.ts'
 import { handoffInputBudget, handoffReceipt, ownsHandoffMessage, summaryPrompt } from './messages.ts'
 
@@ -611,15 +612,15 @@ export class AcpHandoffs extends Service {
         !hasLocalToolHost(this.ctx, record.sourceSessionId, origin.data)
       )
         throw changedSession()
-      const events = await readObservedEvents(origin)
+      const location = await observedLocation(this.ctx, origin)
       authorize(record.sourceSessionId)
       if (Number(origin.data.seq) !== record.excerpt.sourceLength) throw changedSession()
       const ready = await this.createDraft(
         { ...record, allowHistory: false },
         authorize,
         record.document,
-        observedWorkingDirectory(origin.header, events),
-        observedEnvironment(events),
+        location.cwd,
+        location.environmentId,
         (window) => {
           authorize(record.sourceSessionId)
           this.checkedDelivery(record, handoffInputBudget(window))
@@ -653,7 +654,7 @@ export class AcpHandoffs extends Service {
       if (record.destinationWorktree && !directories) throw changedSession()
       const verifiedWorktree = record.destinationWorktree && (await directories!.ensure(agent, signal))
       using origin = await observeHandoffSession(this.ctx, SessionId(record.sourceSessionId), signal)
-      const sourceEvents = await readObservedEvents(origin)
+      const sourceLocation = await observedLocation(this.ctx, origin)
       using observed = await observeHandoffSession(this.ctx, agent.id, signal)
       const events = await readObservedEvents(observed)
       if (record.excerpt) {
@@ -686,11 +687,7 @@ export class AcpHandoffs extends Service {
         return this.store.writeHandoff({ ...record, phase: 'interrupted', allowHistory: false })
       const launchScope = executionLocation(handoffPlacement(record), record.destinationWorktree)
       if (
-        !this.sourceStillLocated(
-          record,
-          observedWorkingDirectory(origin.header, sourceEvents),
-          observedEnvironment(sourceEvents),
-        ) ||
+        !this.sourceStillLocated(record, sourceLocation.cwd, sourceLocation.environmentId) ||
         !sameTransferLocation(transferLocation(this.ctx, agent.session, 'execution'), launchScope) ||
         !handoffInboxReady(agent, record.destinationWorktree !== undefined) ||
         current?.provider !== target.provider ||
