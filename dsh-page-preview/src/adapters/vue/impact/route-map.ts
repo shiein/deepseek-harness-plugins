@@ -18,7 +18,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import { readProjectText } from '../../../shared/profile.ts'
 import { readDeclaredTsPaths, resolveTsPathCandidates } from '../../../shared/tsconfig-paths.ts'
 import { parseVueSfc } from '../../../shared/vue-sfc.ts'
-import { readVueBuildConfig } from '../readonly-config.ts'
+import { readVueBuildConfig, unwrap } from '../readonly-config.ts'
 import { buildModuleGraph, resolveModuleSpecifier } from './module-graph.ts'
 import type { ModuleGraph } from './module-graph.ts'
 
@@ -47,6 +47,8 @@ interface ModuleAst {
   bindings: Map<string, { specifier: string, imported: string }>
   /** 顶层 const 数组字面量（含导出）：const routes = [...]。 */
   arrays: Map<string, ts.ArrayLiteralExpression>
+  /** 顶层 const 表达式（如 const Layout = () => import('./Layout.vue')）。 */
+  constants: Map<string, ts.Expression>
   /** export default [...] 的数组字面量。 */
   defaultArray?: ts.ArrayLiteralExpression
   /** createRouter({...}) / new VueRouter({...}) 的首个对象字面量参数。 */
@@ -54,18 +56,28 @@ interface ModuleAst {
 }
 
 const toRel = (appRoot: string, file: string) => relative(appRoot, file).split(sep).join('/')
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i
+
+function extractArrayLiteral(node: ts.Node | undefined): ts.ArrayLiteralExpression | undefined {
+  if (!node) return undefined
+  const inner = unwrap(node)
+  if (ts.isArrayLiteralExpression(inner)) return inner
+  if (ts.isCallExpression(inner) && inner.arguments.length === 1) {
+    const arg = unwrap(inner.arguments[0]!)
+    if (ts.isArrayLiteralExpression(arg)) return arg
+  }
+  return undefined
+}
 
 function moduleAst(rel: string, source: string): ModuleAst {
   const tree = ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true,
     /\.tsx$/i.test(rel) ? ts.ScriptKind.TSX
       : /\.[cm]?ts$/i.test(rel) ? ts.ScriptKind.TS
       : /\.jsx$/i.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS)
-  const ast: ModuleAst = { bindings: new Map(), arrays: new Map(), routerOptions: [] }
+  const ast: ModuleAst = { bindings: new Map(), arrays: new Map(), constants: new Map(), routerOptions: [] }
   const record = (name: ts.BindingName | undefined, specifier: string, imported: string) => {
     if (name && ts.isIdentifier(name)) ast.bindings.set(name.text, { specifier, imported })
   }
-  const literal = (node: ts.Node | undefined): ts.ArrayLiteralExpression | undefined =>
-    node !== undefined && ts.isArrayLiteralExpression(node) ? node : undefined
   for (const statement of tree.statements) {
     if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier)
       && statement.importClause) {
@@ -77,25 +89,31 @@ function moduleAst(rel: string, source: string): ModuleAst {
         record(element.name, specifier, element.propertyName?.text ?? element.name.text)
     }
     if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations)
-      if (ts.isIdentifier(declaration.name)) {
-        const array = literal(declaration.initializer)
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+        ast.constants.set(declaration.name.text, declaration.initializer)
+        const array = extractArrayLiteral(declaration.initializer)
         if (array) ast.arrays.set(declaration.name.text, array)
       }
     if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
-      const array = literal(statement.expression)
+      const array = extractArrayLiteral(statement.expression)
       if (array) ast.defaultArray = array
+      else {
+        const exp = unwrap(statement.expression)
+        const named = ts.isIdentifier(exp) ? ast.arrays.get(exp.text) : undefined
+        if (named) ast.defaultArray = named
+      }
     }
   }
   // routerOptions 收集：callee 名字解析到 'vue-router' 的调用/构造，参数为对象字面量。
   const visit = (node: ts.Node) => {
     if ((ts.isCallExpression(node) || ts.isNewExpression(node)) && node.arguments?.[0] !== undefined) {
-      const callee = node.expression
+      const callee = unwrap(node.expression)
       const name = ts.isIdentifier(callee) ? callee.text
         : ts.isPropertyAccessExpression(callee) && ts.isIdentifier(callee.expression) ? callee.expression.text
         : undefined
       const specifier = name === undefined ? undefined : ast.bindings.get(name)?.specifier
       if (specifier === 'vue-router' || specifier?.startsWith('vue-router/')) {
-        const option = node.arguments[0]
+        const option = unwrap(node.arguments[0])
         if (ts.isObjectLiteralExpression(option)) ast.routerOptions.push(option)
       }
     }
@@ -113,10 +131,12 @@ function childPath(parent: string, child: string): string {
 const DYNAMIC_SEGMENT = /[:*]/
 
 function propertyValue(object: ts.Expression | undefined, name: string): ts.Expression | undefined {
-  if (!object || !ts.isObjectLiteralExpression(object)) return undefined
-  for (const property of object.properties) {
+  if (!object) return undefined
+  const inner = unwrap(object)
+  if (!ts.isObjectLiteralExpression(inner)) return undefined
+  for (const property of inner.properties) {
     if (ts.isPropertyAssignment(property) && (ts.isIdentifier(property.name) || ts.isStringLiteralLike(property.name))
-        && property.name.text === name) return property.initializer
+        && property.name.text === name) return unwrap(property.initializer) as ts.Expression
   }
   return undefined
 }
@@ -174,11 +194,13 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   // 返回值携带数组所属模块：跨文件一跳后，数组内的组件/子路由绑定要在该模块解析。
   const arrayFor = async (expr: ts.Expression, rel: string, depth: number)
     : Promise<{ array: ts.ArrayLiteralExpression, rel: string } | undefined> => {
-    if (ts.isArrayLiteralExpression(expr)) return { array: expr, rel }
-    if (depth > 2 || !ts.isIdentifier(expr)) return undefined
-    const own = (await astOf(rel))?.arrays.get(expr.text)
+    const direct = extractArrayLiteral(expr)
+    if (direct) return { array: direct, rel }
+    const inner = unwrap(expr)
+    if (depth > 3 || !ts.isIdentifier(inner)) return undefined
+    const own = (await astOf(rel))?.arrays.get(inner.text)
     if (own) return { array: own, rel }
-    const binding = (await astOf(rel))?.bindings.get(expr.text)
+    const binding = (await astOf(rel))?.bindings.get(inner.text)
     if (binding === undefined) return undefined
     const target = await resolveSpecifier(rel, binding.specifier)
     if (target === undefined) return undefined
@@ -189,7 +211,8 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
     return array === undefined ? undefined : { array, rel: target }
   }
   /** 组件表达式 → 应用内文件；无法静态确定时记 gap 返回 undefined。 */
-  const componentFile = async (expr: ts.Expression, rel: string): Promise<string | undefined> => {
+  const componentFile = async (expr: ts.Expression, rel: string, depth = 0): Promise<string | undefined> => {
+    const inner = unwrap(expr) as ts.Expression
     const literals: string[] = []
     const collect = (node: ts.Node) => {
       if (ts.isCallExpression(node) && (node.expression.kind === ts.SyntaxKind.ImportKeyword
@@ -199,15 +222,16 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
       }
       ts.forEachChild(node, collect)
     }
-    if (ts.isIdentifier(expr)) {
-      const binding = (await astOf(rel))?.bindings.get(expr.text)
-      if (binding === undefined) {
-        note(rel + ': route component "' + expr.text + '" is not a static import binding')
-        return undefined
-      }
-      return resolveSpecifier(rel, binding.specifier)
+    if (ts.isIdentifier(inner)) {
+      const ast = await astOf(rel)
+      const binding = ast?.bindings.get(inner.text)
+      if (binding !== undefined) return resolveSpecifier(rel, binding.specifier)
+      const constant = depth < 2 ? ast?.constants.get(inner.text) : undefined
+      if (constant !== undefined) return componentFile(constant, rel, depth + 1)
+      note(rel + ': route component "' + inner.text + '" is not a static import binding')
+      return undefined
     }
-    collect(expr)
+    collect(inner)
     if (literals.length === 1) return resolveSpecifier(rel, literals[0]!)
     if (literals.length > 1) note(rel + ': route component uses several lazy specifiers; none were resolved')
     else note(rel + ': route component shape cannot be determined statically')
@@ -216,7 +240,14 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   const routes: RouteEntry[] = []
   const parseEntries = async (array: ts.ArrayLiteralExpression, rel: string, prefix: string, depth: number,
     ancestors: string[] = []) => {
-    for (const element of array.elements) {
+    for (const rawElement of array.elements) {
+      if (ts.isSpreadElement(rawElement)) {
+        const spread = depth < 4 ? await arrayFor(rawElement.expression, rel, depth + 1) : undefined
+        if (spread) await parseEntries(spread.array, spread.rel, prefix, depth + 1, ancestors)
+        else note(rel + ': a spread route entry cannot be resolved statically')
+        continue
+      }
+      const element = unwrap(rawElement)
       if (!ts.isObjectLiteralExpression(element)) { note(rel + ': a route entry is not an object literal'); continue }
       const pathValue = propertyValue(element, 'path')
       const path = pathValue && ts.isStringLiteralLike(pathValue) ? pathValue.text : undefined
@@ -252,8 +283,12 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
     const ast = await astOf(rel)
     if (ast?.routerOptions.length) holder.push({ rel, ast })
   }
-  // 唯一路由模块规则；入口可收窄：entry 可达集合内恰有一个候选时采用它。
+  // 唯一路由模块规则；先排除测试文件干扰，再按入口可达集合收窄。
   let chosen = holder
+  if (chosen.length > 1) {
+    const prod = chosen.filter(value => !TEST_FILE.test(value.rel))
+    if (prod.length > 0) chosen = prod
+  }
   if (chosen.length > 1 && entry !== undefined) {
     const entryRel = toRel(appRoot, entry)
     const reachable = new Set<string>([entryRel])

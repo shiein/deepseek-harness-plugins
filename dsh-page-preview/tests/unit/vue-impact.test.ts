@@ -208,3 +208,56 @@ test('impact edges: route component strong, shared medium, component fallback, d
   assert.ok(deleted.edges.every(value => value.evidence === 'medium'
     && value.relation[0] === 'src/components/Shared.vue'))
 })
+
+test('Vue and React route maps handle as const, spreads, React.lazy, Suspense and ignore test routers', async t => {
+  const { root, put } = await fixture(t)
+  await put('src/router.ts', [
+    "import { createRouter, createWebHistory } from 'vue-router'",
+    "import { extraRoutes } from './routes/extra'",
+    'const Layout = () => import("./Layout.vue")',
+    'const routes = [',
+    "  { path: '/shell', component: Layout, children: [{ path: 'home', component: () => import('./Home.vue') }] },",
+    '  ...extraRoutes,',
+    '] as const',
+    'export const router = createRouter({ history: createWebHistory(), routes })',
+  ].join('\n'))
+  await put('src/routes/extra.ts',
+    'export const extraRoutes = Object.freeze([{ path: "/extra", component: () => import("../Extra.vue") }])')
+  await put('src/router.spec.ts', "import { createRouter } from 'vue-router'\ncreateRouter({ routes: [] })")
+  for (const name of ['Layout', 'Home', 'Extra']) await put(`src/${name}.vue`, '<template />')
+  const vueMap = await readRouteMap(root, undefined)
+  assert.equal(vueMap.routerModule, 'src/router.ts')
+  const byPath = Object.fromEntries(vueMap.routes.map(r => [r.path, r]))
+  assert.equal(byPath['/shell']?.component, 'src/Layout.vue')
+  assert.deepEqual(byPath['/shell/home']?.ancestors, ['src/Layout.vue'])
+  assert.equal(byPath['/extra']?.component, 'src/Extra.vue')
+
+  const { readRouteMap: readReactRouteMap } = await import('../../src/adapters/react/impact/route-map.ts')
+  const { root: rRoot, put: rPut } = await fixture(t)
+  await rPut('tsconfig.app.json', JSON.stringify({ compilerOptions: { paths: { '@pages/*': ['src/pages/*'] } } }))
+  await rPut('src/router.tsx', [
+    "import React, { Suspense, lazy } from 'react'",
+    "import { createBrowserRouter } from 'react-router-dom'",
+    "import { extra } from './extra'",
+    "const Orders = lazy(() => import('@pages/Orders'))",
+    'const routes = [',
+    "  { path: '/orders', handle: { title: '订单' }, element: <Suspense fallback={null}><Orders /></Suspense> },",
+    '  ...extra,',
+    '] as const',
+    'export const router = createBrowserRouter(routes)',
+  ].join('\n'))
+  await rPut('src/extra.tsx', [
+    "import React from 'react'",
+    "const Settings = React.lazy(() => import('@pages/Settings'))",
+    'export const extra = [{ path: "/settings", Component: Settings }]',
+  ].join('\n'))
+  await rPut('src/router.test.tsx', "import { createMemoryRouter } from 'react-router-dom'\ncreateMemoryRouter([])")
+  await rPut('src/pages/Orders.tsx', 'export default function Orders() { return null }')
+  await rPut('src/pages/Settings.tsx', 'export default function Settings() { return null }')
+  const reactMap = await readReactRouteMap(rRoot, undefined)
+  assert.equal(reactMap.routerModule, 'src/router.tsx')
+  const rByPath = Object.fromEntries(reactMap.routes.map(r => [r.path, r]))
+  assert.equal(rByPath['/orders']?.component, 'src/pages/Orders.tsx')
+  assert.equal(rByPath['/orders']?.title, '订单')
+  assert.equal(rByPath['/settings']?.component, 'src/pages/Settings.tsx')
+})

@@ -416,3 +416,28 @@ initVue(true)`)
   assert.equal(result.draft.transplant, undefined)
   assert.ok(result.diagnostics.some(value => /created conditionally/.test(value)))
 })
+
+test('top-level Vue 3 app helper calls replay imported helpers and diagnose entry-local ones', async t => {
+  const { root, put } = await fixture(t)
+  await put('src/main.ts', `import { createApp } from 'vue'
+import App from './App.vue'
+import { setupStore } from './store'
+import { setupI18n } from './i18n'
+function localPatch(app) { return app }
+const app = createApp(App)
+setupStore(app)
+await setupI18n(app, { locale: 'zh-CN' })
+localPatch(app)
+app.mount('#app')`)
+  const result = await parseEntryRegistrations(root, 'src/main.ts')
+  const helpers = result.registrations.filter(r => r.kind === 'app-helper')
+  assert.equal(helpers.length, 3)
+  assert.deepEqual(helpers.map(h => [h.origin, Boolean(h.replay)]), [
+    ['business', true], ['business', true], ['unresolved', false],
+  ])
+  assert.ok(result.diagnostics.some(d => /Entry app-helper at line 9/.test(d)))
+  const draft = generateSetupDraft(result, '3')
+  assert.match(draft, /await setupStore\(__previewFramework\)/)
+  assert.match(draft, /await setupI18n\(__previewFramework, \{ locale: 'zh-CN' \}\)/)
+  assert.doesNotMatch(draft, /localPatch\(__previewFramework\)/)
+})

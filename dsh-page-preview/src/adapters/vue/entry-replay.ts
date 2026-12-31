@@ -16,13 +16,14 @@ import { readVueBuildConfig, unwrap } from './readonly-config.ts'
 import type { ReadonlyBuildConfig } from './readonly-config.ts'
 import type { VueMajor } from './detect.ts'
 
-export type RegistrationKind = 'use' | 'component' | 'directive' | 'global-property' | 'style-import' | 'root-option' | 'side-effect-import'
+export type RegistrationKind = 'use' | 'component' | 'directive' | 'global-property' | 'style-import'
+  | 'root-option' | 'side-effect-import' | 'app-helper'
 type Origin = 'third-party' | 'business' | 'unresolved'
 interface ImportBinding { local: string; imported: string }
 interface DraftImport { source: string; resolvedSource: string; bindings: ImportBinding[]; position: number }
 interface DraftDeclaration { name: string; source: string; position: number }
 interface ReplayOperation {
-  receiver: 'framework' | 'global' | 'root'
+  receiver: 'framework' | 'global' | 'root' | 'call'
   key: string
   expression: string
   imports: string[]
@@ -237,7 +238,11 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     let node = input
     while (node.parent && !ts.isSourceFile(node.parent)) {
       const parent = node.parent
-      if (ts.isExpressionStatement(parent) || ts.isVariableStatement(parent) || ts.isVariableDeclarationList(parent) || ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)) { node = parent; continue }
+      const stmtWrap = ts.isExpressionStatement(parent) || ts.isVariableStatement(parent)
+        || ts.isVariableDeclarationList(parent) || ts.isParenthesizedExpression(parent)
+        || ts.isAsExpression(parent) || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)
+        || ts.isAwaitExpression(parent)
+      if (stmtWrap) { node = parent; continue }
       if (ts.isVariableDeclaration(parent) && parent.initializer === node || ts.isPropertyAccessExpression(parent) && parent.expression === node || ts.isCallExpression(parent) && parent.expression === node || ts.isBinaryExpression(parent) && parent.right === node && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken) { node = parent; continue }
       return false
     }
@@ -313,9 +318,18 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     const eligible = valid && unconditional(node) && !ambiguous && originOf('vue') === 'third-party'
       && classify(value) !== 'unresolved'
     const origin = valid && unconditional(node) && !ambiguous ? classify(value) : 'unresolved'
-    result.registrations.push({ kind, source: sources[0] ?? '', ...(first ? { imported: first.imported } : {}), argsText: expression,
+    const replayReceiver = kind === 'root-option' ? 'root' as const
+      : kind === 'global-property' ? 'global' as const
+      : kind === 'app-helper' ? 'call' as const : 'framework' as const
+    result.registrations.push({
+      kind, source: sources[0] ?? '', ...(first ? { imported: first.imported } : {}), argsText: expression,
       ...(kind === 'root-option' ? { optionKey: key } : {}), origin, location: { file, line: line(node) },
-      ...(eligible ? { replay: { receiver: kind === 'root-option' ? 'root' as const : kind === 'global-property' ? 'global' as const : 'framework' as const, key, expression, imports: [...value.imports], declarations: [...value.declarations], position: node.end } } : {}),
+      ...(eligible ? {
+        replay: {
+          receiver: replayReceiver, key, expression,
+          imports: [...value.imports], declarations: [...value.declarations], position: node.end,
+        },
+      } : {}),
     })
     if (!eligible) result.diagnostics.push('Entry ' + kind + ' at line ' + line(node) + ' requires manual setup (' + origin + ')')
   }
@@ -359,6 +373,18 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
         const valid = node.arguments.length > 0 && !node.questionDotToken && !node.expression.questionDotToken
         add(node, node.expression.name.text as 'use' | 'component' | 'directive', merge(...node.arguments.map(value => analyze(value))), args, node.expression.name.text, valid)
       }
+    } else if (ts.isCallExpression(node) && creates.length === 1
+      && !isVue3Create(node.expression)
+      && !(ts.isPropertyAccessExpression(node.expression) && receiver(node.expression.expression) === '3')
+      && node.arguments.some(arg => receiver(arg) === '3')) {
+      const callee = analyze(node.expression)
+      const argDeps = node.arguments.map(arg => receiver(arg) === '3' ? empty() : analyze(arg))
+      const deps = merge(callee, ...argDeps)
+      const valid = !node.questionDotToken && callee.sources.size > 0 && !callee.unknown
+      const argTexts = node.arguments.map(arg => receiver(arg) === '3'
+        ? FRAMEWORK_PLACEHOLDER : arg.getText(tree))
+      add(node, 'app-helper', deps, node.expression.getText(tree) + '(' + argTexts.join(', ') + ')',
+        'app-helper', valid)
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken && ts.isPropertyAccessExpression(node.left)) {
       const path = node.left.expression
@@ -753,6 +779,11 @@ export function generateSetupDraft(result: EntryReplayResult, vue: VueMajor, opt
   }
   const events = result.draft.declarations.map(({ position, source }) => ({ position, source }))
   for (const operation of operations) {
+    if (operation.receiver === 'call') {
+      const callExpr = operation.expression.split(FRAMEWORK_PLACEHOLDER).join(framework)
+      events.push({ position: operation.position, source: 'await ' + callExpr })
+      continue
+    }
     const target = operation.receiver === 'root' ? rootOptions : operation.receiver === 'global' ? framework + (family === '2' ? '.prototype' : '.config.globalProperties') : framework
     const key = '[' + quote(operation.key) + ']'
     const expression = guarded && operation.receiver === 'root' && operation.key === 'router'

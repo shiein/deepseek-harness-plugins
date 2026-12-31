@@ -15,7 +15,7 @@ import ts from 'typescript'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import { readProjectText } from '../../../shared/profile.ts'
 import { readDeclaredTsPaths, resolveTsPathCandidates } from '../../../shared/tsconfig-paths.ts'
-import { readReactBuildConfig } from '../readonly-config.ts'
+import { readReactBuildConfig, unwrap } from '../readonly-config.ts'
 import { buildModuleGraph, resolveModuleSpecifier } from './module-graph.ts'
 import type { ModuleGraph } from './module-graph.ts'
 
@@ -28,6 +28,8 @@ export interface RouteEntry {
   dynamic: boolean
   /** 静态父布局链：祖先路由组件文件，最外层在前；无静态父组件时为空。 */
   ancestors: string[]
+  /** 静态 handle.title / title；可用于显式预览命令定位目标。 */
+  title?: string
 }
 
 export interface RouteMap {
@@ -39,6 +41,7 @@ export interface RouteMap {
 interface ModuleAst {
   bindings: Map<string, { specifier: string, imported: string }>
   arrays: Map<string, ts.ArrayLiteralExpression>
+  constants: Map<string, ts.Expression>
   defaultArray?: ts.ArrayLiteralExpression
   /** create*Router(...) 的首参数表达式。 */
   routerArgs: ts.Expression[]
@@ -49,13 +52,27 @@ interface ModuleAst {
 const toRel = (appRoot: string, file: string) => relative(appRoot, file).split(sep).join('/')
 const ROUTER_PACKAGES = ['react-router-dom', 'react-router']
 const DATA_ROUTER_FNS = new Set(['createBrowserRouter', 'createHashRouter', 'createMemoryRouter'])
+const TEST_FILE = /(?:^|\/)(?:__tests__|tests?)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i
+
+function extractArrayLiteral(node: ts.Node | undefined): ts.ArrayLiteralExpression | undefined {
+  if (!node) return undefined
+  const inner = unwrap(node)
+  if (ts.isArrayLiteralExpression(inner)) return inner
+  if (ts.isCallExpression(inner) && inner.arguments.length === 1) {
+    const arg = unwrap(inner.arguments[0]!)
+    if (ts.isArrayLiteralExpression(arg)) return arg
+  }
+  return undefined
+}
 
 function moduleAst(rel: string, source: string): ModuleAst {
   const tree = ts.createSourceFile(rel, source, ts.ScriptTarget.Latest, true,
     /\.tsx$/i.test(rel) ? ts.ScriptKind.TSX
       : /\.[cm]?ts$/i.test(rel) ? ts.ScriptKind.TS
       : /\.jsx$/i.test(rel) ? ts.ScriptKind.JSX : ts.ScriptKind.JS)
-  const ast: ModuleAst = { bindings: new Map(), arrays: new Map(), routerArgs: [], routesElements: [] }
+  const ast: ModuleAst = {
+    bindings: new Map(), arrays: new Map(), constants: new Map(), routerArgs: [], routesElements: [],
+  }
   const record = (name: ts.BindingName | undefined, specifier: string, imported: string) => {
     if (name && ts.isIdentifier(name)) ast.bindings.set(name.text, { specifier, imported })
   }
@@ -70,11 +87,20 @@ function moduleAst(rel: string, source: string): ModuleAst {
         record(element.name, specifier, element.propertyName?.text ?? element.name.text)
     }
     if (ts.isVariableStatement(statement)) for (const declaration of statement.declarationList.declarations)
-      if (ts.isIdentifier(declaration.name) && declaration.initializer
-        && ts.isArrayLiteralExpression(declaration.initializer))
-        ast.arrays.set(declaration.name.text, declaration.initializer)
-    if (ts.isExportAssignment(statement) && !statement.isExportEquals
-      && ts.isArrayLiteralExpression(statement.expression)) ast.defaultArray = statement.expression
+      if (ts.isIdentifier(declaration.name) && declaration.initializer) {
+        ast.constants.set(declaration.name.text, declaration.initializer)
+        const array = extractArrayLiteral(declaration.initializer)
+        if (array) ast.arrays.set(declaration.name.text, array)
+      }
+    if (ts.isExportAssignment(statement) && !statement.isExportEquals) {
+      const array = extractArrayLiteral(statement.expression)
+      if (array) ast.defaultArray = array
+      else {
+        const exp = unwrap(statement.expression)
+        const named = ts.isIdentifier(exp) ? ast.arrays.get(exp.text) : undefined
+        if (named) ast.defaultArray = named
+      }
+    }
   }
   const isRouterBinding = (name: string | undefined, imported: string | undefined) => {
     if (name === undefined) return false
@@ -147,11 +173,13 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   }
   const arrayFor = async (expr: ts.Expression, rel: string, depth: number)
     : Promise<{ array: ts.ArrayLiteralExpression, rel: string } | undefined> => {
-    if (ts.isArrayLiteralExpression(expr)) return { array: expr, rel }
-    if (depth > 2 || !ts.isIdentifier(expr)) return undefined
-    const own = (await astOf(rel))?.arrays.get(expr.text)
+    const direct = extractArrayLiteral(expr)
+    if (direct) return { array: direct, rel }
+    const inner = unwrap(expr)
+    if (depth > 3 || !ts.isIdentifier(inner)) return undefined
+    const own = (await astOf(rel))?.arrays.get(inner.text)
     if (own) return { array: own, rel }
-    const binding = (await astOf(rel))?.bindings.get(expr.text)
+    const binding = (await astOf(rel))?.bindings.get(inner.text)
     if (binding === undefined) return undefined
     const target = await resolveSpecifier(rel, binding.specifier)
     if (target === undefined) return undefined
@@ -160,37 +188,59 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
       ? targetAst?.defaultArray : targetAst?.arrays.get(binding.imported)
     return array === undefined ? undefined : { array, rel: target }
   }
-  /** 组件表达式 → 应用内文件：标识符绑定 / JSX <Foo/> 标签绑定 / () => import('字面量')。 */
-  const componentFile = async (expr: ts.Expression, rel: string): Promise<string | undefined> => {
-    if (ts.isIdentifier(expr)) {
-      const binding = (await astOf(rel))?.bindings.get(expr.text)
-      if (binding === undefined) {
-        note(rel + ': route component "' + expr.text + '" is not a static import binding')
+  const collectLazySpecifiers = (node: ts.Node): string[] => {
+    const literals: string[] = []
+    const walk = (cur: ts.Node) => {
+      if (ts.isCallExpression(cur) && cur.expression.kind === ts.SyntaxKind.ImportKeyword) {
+        const argument = cur.arguments[0]
+        if (argument && ts.isStringLiteralLike(argument)) literals.push(argument.text)
+      }
+      ts.forEachChild(cur, walk)
+    }
+    walk(node)
+    return literals
+  }
+  const resolveSymbolComponent = async (name: string, rel: string, isJsx: boolean): Promise<string | undefined> => {
+    const ast = await astOf(rel)
+    const binding = ast?.bindings.get(name)
+    if (binding !== undefined) return resolveSpecifier(rel, binding.specifier)
+    const constant = ast?.constants.get(name)
+    if (constant !== undefined) {
+      const literals = collectLazySpecifiers(constant)
+      if (literals.length === 1) return resolveSpecifier(rel, literals[0]!)
+      if (literals.length > 1) {
+        note(rel + ': route component uses several lazy specifiers; none were resolved')
         return undefined
       }
-      return resolveSpecifier(rel, binding.specifier)
     }
-    if (ts.isJsxElement(expr) || ts.isJsxSelfClosingElement(expr)) {
-      const tag = ts.isJsxElement(expr) ? expr.openingElement.tagName : expr.tagName
+    note(rel + (isJsx ? ': route element <' + name + '>' : ': route component "' + name + '"')
+      + ' is not a static import binding')
+    return undefined
+  }
+  /** 组件表达式 → 应用内文件：标识符/React.lazy 绑定 / JSX <Foo/>（含 <Suspense> 包裹）/ () => import('字面量')。 */
+  const componentFile = async (expr: ts.Expression, rel: string, depth = 0): Promise<string | undefined> => {
+    const inner = unwrap(expr) as ts.Expression
+    if (ts.isIdentifier(inner)) return resolveSymbolComponent(inner.text, rel, false)
+    if (ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner)) {
+      const tag = ts.isJsxElement(inner) ? inner.openingElement.tagName : inner.tagName
+      const ast = await astOf(rel)
+      const isSuspense = ts.isJsxElement(inner) && (
+        (ts.isIdentifier(tag) && ast?.bindings.get(tag.text)?.specifier === 'react'
+          && ast?.bindings.get(tag.text)?.imported === 'Suspense')
+        || (ts.isPropertyAccessExpression(tag) && tag.name.text === 'Suspense'
+          && ts.isIdentifier(tag.expression) && ast?.bindings.get(tag.expression.text)?.specifier === 'react')
+      )
+      if (isSuspense && depth < 2) {
+        const children = inner.children.filter((child): child is ts.JsxElement | ts.JsxSelfClosingElement =>
+          ts.isJsxElement(child) || ts.isJsxSelfClosingElement(child))
+        if (children.length === 1) return componentFile(children[0]!, rel, depth + 1)
+      }
       const name = ts.isIdentifier(tag) ? tag.text
         : ts.isPropertyAccessExpression(tag) && ts.isIdentifier(tag.expression) ? tag.expression.text : undefined
       if (name === undefined) { note(rel + ': JSX route element tag is not a static binding'); return undefined }
-      const binding = (await astOf(rel))?.bindings.get(name)
-      if (binding === undefined) {
-        note(rel + ': route element <' + name + '> is not a static import binding')
-        return undefined
-      }
-      return resolveSpecifier(rel, binding.specifier)
+      return resolveSymbolComponent(name, rel, true)
     }
-    const literals: string[] = []
-    const collect = (node: ts.Node) => {
-      if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-        const argument = node.arguments[0]
-        if (argument && ts.isStringLiteralLike(argument)) literals.push(argument.text)
-      }
-      ts.forEachChild(node, collect)
-    }
-    collect(expr)
+    const literals = collectLazySpecifiers(inner)
     if (literals.length === 1) return resolveSpecifier(rel, literals[0]!)
     if (literals.length > 1) note(rel + ': route component uses several lazy specifiers; none were resolved')
     else note(rel + ': route component shape cannot be determined statically')
@@ -200,13 +250,32 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   const prop = (element: ts.ObjectLiteralExpression, name: string) => element.properties.find(value =>
     ts.isPropertyAssignment(value) && value.name
     && (ts.isIdentifier(value.name) || ts.isStringLiteralLike(value.name)) && value.name.text === name)
+  const stringProp = (element: ts.ObjectLiteralExpression, name: string): string | undefined => {
+    const found = prop(element, name)
+    if (!found || !ts.isPropertyAssignment(found)) return undefined
+    const val = unwrap(found.initializer)
+    return ts.isStringLiteralLike(val) ? val.text : undefined
+  }
+  const routeTitle = (element: ts.ObjectLiteralExpression): string | undefined => {
+    const direct = stringProp(element, 'title')
+    if (direct !== undefined) return direct
+    const handle = prop(element, 'handle')
+    if (!handle || !ts.isPropertyAssignment(handle)) return undefined
+    const obj = unwrap(handle.initializer)
+    return ts.isObjectLiteralExpression(obj) ? stringProp(obj, 'title') : undefined
+  }
   const parseEntries = async (array: ts.ArrayLiteralExpression, rel: string, prefix: string, depth: number,
     ancestors: string[] = []) => {
-    for (const element of array.elements) {
+    for (const rawElement of array.elements) {
+      if (ts.isSpreadElement(rawElement)) {
+        const spread = depth < 4 ? await arrayFor(rawElement.expression, rel, depth + 1) : undefined
+        if (spread) await parseEntries(spread.array, spread.rel, prefix, depth + 1, ancestors)
+        else note(rel + ': a spread route entry cannot be resolved statically')
+        continue
+      }
+      const element = unwrap(rawElement)
       if (!ts.isObjectLiteralExpression(element)) { note(rel + ': a route entry is not an object literal'); continue }
-      const pathProp = prop(element, 'path')
-      const pathValue = pathProp && ts.isPropertyAssignment(pathProp) ? pathProp.initializer : undefined
-      const path = pathValue && ts.isStringLiteralLike(pathValue) ? pathValue.text : undefined
+      const path = stringProp(element, 'path')
       if (path === undefined) { note(rel + ': a route path is not a string literal'); continue }
       const full = childPath(prefix, path)
       let file: string | undefined
@@ -219,8 +288,11 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
           break
         }
       }
-      if (file !== undefined)
-        routes.push({ path: full, component: file, dynamic: DYNAMIC_SEGMENT.test(path), ancestors })
+      if (file !== undefined) {
+        const title = routeTitle(element)
+        routes.push({ path: full, component: file, dynamic: DYNAMIC_SEGMENT.test(path), ancestors,
+          ...(title === undefined ? {} : { title }) })
+      }
       const childrenProp = prop(element, 'children')
       if (childrenProp && ts.isPropertyAssignment(childrenProp)) {
         const children = await arrayFor(childrenProp.initializer, rel, depth + 1)
@@ -271,6 +343,10 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
     if (ast && (ast.routerArgs.length || ast.routesElements.length)) holder.push({ rel, ast })
   }
   let chosen = holder
+  if (chosen.length > 1) {
+    const prod = chosen.filter(value => !TEST_FILE.test(value.rel))
+    if (prod.length > 0) chosen = prod
+  }
   if (chosen.length > 1 && entry !== undefined) {
     const entryRel = toRel(appRoot, entry)
     const reachable = new Set<string>([entryRel])

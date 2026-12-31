@@ -24,13 +24,24 @@ interface DraftImport { source: string, resolvedSource: string, bindings: Import
 interface DraftDeclaration { name: string, source: string, position: number }
 
 export interface LayerProp { name: string, text: string }
+export interface ReplaySibling {
+  placement: 'before' | 'after'
+  name: string
+  props: LayerProp[]
+  imports: string[]
+  declarations: string[]
+}
 export type ReplayLayer =
   | {
     kind: 'provider', name: string, source: string, imported?: string, props: LayerProp[],
-    imports: string[], declarations: string[], position: number, origin: Origin
+    imports: string[], declarations: string[], position: number, origin: Origin,
+    siblings?: ReplaySibling[],
   }
-  | { kind: 'router', style: 'declarative' | 'data', name: string, imports: string[], position: number }
-  | { kind: 'strict', position: number }
+  | {
+    kind: 'router', style: 'declarative' | 'data', name: string, imports: string[],
+    position: number, siblings?: ReplaySibling[],
+  }
+  | { kind: 'strict', position: number, siblings?: ReplaySibling[] }
 export interface EntryRegistration {
   kind: RegistrationKind
   source: string
@@ -308,8 +319,58 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     ts.forEachChild(node, collectRenders)
   }
   collectRenders(tree)
-  for (const node of wrappedRenders)
-    result.diagnostics.push('Conditional or wrapped React render at line ' + line(node) + ' requires manual setup')
+  let wrapperFn: ts.FunctionLikeDeclarationBase | undefined
+  let wrapperCallStmt: ts.Statement | undefined
+  if (!renders.length && wrappedRenders.length === 1) {
+    const candidate = wrappedRenders[0]!
+    let cur: ts.Node = candidate
+    let fn: ts.FunctionLikeDeclarationBase | undefined
+    while (cur.parent && !ts.isSourceFile(cur.parent)) {
+      const parent = cur.parent
+      if (ts.isFunctionDeclaration(parent) || ts.isArrowFunction(parent) || ts.isFunctionExpression(parent)) {
+        fn = parent; break
+      }
+      const passthrough = ts.isExpressionStatement(parent) || ts.isBlock(parent)
+        || ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent)
+        || ts.isNonNullExpression(parent) || ts.isSatisfiesExpression(parent)
+        || ts.isAwaitExpression(parent)
+      if (!passthrough) { fn = undefined; break }
+      cur = parent
+    }
+    if (fn && fn.body && ts.isBlock(fn.body) && fn.parameters.every(p => p.questionToken || p.initializer)) {
+      const isTopDecl = ts.isFunctionDeclaration(fn) && ts.isSourceFile(fn.parent) && Boolean(fn.name)
+      const isTopConst = !isTopDecl && ts.isVariableDeclaration(fn.parent)
+        && ts.isIdentifier(fn.parent.name)
+        && ts.isVariableDeclarationList(fn.parent.parent)
+        && ts.isVariableStatement(fn.parent.parent.parent)
+        && ts.isSourceFile(fn.parent.parent.parent.parent)
+      const fnName = isTopDecl ? (fn as ts.FunctionDeclaration).name!.text
+        : isTopConst ? ((fn.parent as ts.VariableDeclaration).name as ts.Identifier).text : undefined
+      const isIife = !fnName && ts.isParenthesizedExpression(fn.parent)
+        && ts.isCallExpression(fn.parent.parent) && fn.parent.parent.expression === fn.parent
+        && ts.isExpressionStatement(fn.parent.parent.parent)
+        && ts.isSourceFile(fn.parent.parent.parent.parent)
+      if (isIife) {
+        renders.push(candidate)
+        wrapperFn = fn
+        wrapperCallStmt = fn.parent.parent.parent as ts.Statement
+      } else if (fnName) {
+        const invoked = tree.statements.find(stmt => ts.isExpressionStatement(stmt)
+          && ts.isCallExpression(unwrap(stmt.expression))
+          && ts.isIdentifier((unwrap(stmt.expression) as ts.CallExpression).expression)
+          && ((unwrap(stmt.expression) as ts.CallExpression).expression as ts.Identifier).text === fnName)
+        if (invoked) {
+          renders.push(candidate)
+          wrapperFn = fn
+          wrapperCallStmt = invoked
+        }
+      }
+    }
+  }
+  if (!wrapperFn) {
+    for (const node of wrappedRenders)
+      result.diagnostics.push('Conditional or wrapped React render at line ' + line(node) + ' requires manual setup')
+  }
   const isStrictTag = (tag: ts.JsxTagNameExpression): boolean => {
     if (ts.isIdentifier(tag)) {
       const binding = imports.get(tag.text)
@@ -330,10 +391,26 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
   const elementChildren = (element: ts.JsxElement): JsxChild[] =>
     element.children.filter((child): child is JsxChild => ts.isJsxElement(child)
       || ts.isJsxSelfClosingElement(child) || ts.isJsxFragment(child) || ts.isJsxExpression(child))
-  type JsxAnalysis = { chain: Array<ts.JsxElement | ts.JsxSelfClosingElement>,
-    leaf?: ts.JsxElement | ts.JsxSelfClosingElement } | 'invalid'
+  const isThirdPartyUtility = (node: JsxChild): node is ts.JsxElement | ts.JsxSelfClosingElement => {
+    if (!ts.isJsxSelfClosingElement(node) && !ts.isJsxElement(node)) return false
+    if (ts.isJsxElement(node)) {
+      if (elementChildren(node).length > 0) return false
+      if (node.children.some(child => ts.isJsxText(child) && child.text.trim().length > 0)) return false
+    }
+    const tag = ts.isJsxElement(node) ? node.openingElement.tagName : node.tagName
+    if (isStrictTag(tag)) return false
+    const name = tagName(node)
+    if (!name || ROUTER_TAGS.has(name)) return false
+    const binding = imports.get(name)
+    return binding !== undefined && originOf(binding.item.source) === 'third-party'
+  }
+  type ChainNode = {
+    element: ts.JsxElement | ts.JsxSelfClosingElement
+    siblings: Array<{ placement: 'before' | 'after', element: ts.JsxElement | ts.JsxSelfClosingElement }>
+  }
+  type JsxAnalysis = { chain: ChainNode[], leaf?: ts.JsxElement | ts.JsxSelfClosingElement } | 'invalid'
   const analyzeJsx = (element: ts.JsxElement | ts.JsxSelfClosingElement): JsxAnalysis => {
-    const chain: Array<ts.JsxElement | ts.JsxSelfClosingElement> = []
+    const chain: ChainNode[] = []
     let current: ts.JsxElement | ts.JsxSelfClosingElement = element
     for (;;) {
       if (!tagName(current)) return 'invalid'
@@ -346,13 +423,32 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
       if (elements.length === 0 && expressions.length === 1) {
         const inner = unwrap(expressions[0]!.expression!)
         if (ts.isJsxElement(inner) || ts.isJsxSelfClosingElement(inner)) {
-          chain.push(current); current = inner; continue
+          chain.push({ element: current, siblings: [] }); current = inner; continue
         }
         return 'invalid'
       }
-      if (elements.length !== 1 || expressions.length !== 0) return 'invalid'
-      chain.push(current)
-      const next = elements[0]!
+      if (expressions.length !== 0) return 'invalid'
+      const siblings: Array<{ placement: 'before' | 'after', element: ts.JsxElement | ts.JsxSelfClosingElement }> = []
+      let next: JsxChild | undefined
+      if (elements.length === 1) {
+        next = elements[0]!
+      } else {
+        const mainIndexes: number[] = []
+        for (let i = 0; i < elements.length; i++) {
+          if (!isThirdPartyUtility(elements[i]!)) mainIndexes.push(i)
+        }
+        if (mainIndexes.length !== 1) return 'invalid'
+        const mainIdx = mainIndexes[0]!
+        next = elements[mainIdx]!
+        for (let i = 0; i < elements.length; i++) {
+          if (i === mainIdx) continue
+          siblings.push({
+            placement: i < mainIdx ? 'before' : 'after',
+            element: elements[i]! as ts.JsxElement | ts.JsxSelfClosingElement,
+          })
+        }
+      }
+      chain.push({ element: current, siblings })
       if (ts.isJsxFragment(next)) {
         const fragKids = next.children.filter((kid): kid is ts.JsxElement | ts.JsxSelfClosingElement =>
           ts.isJsxElement(kid) || ts.isJsxSelfClosingElement(kid))
@@ -419,30 +515,7 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     return result
   }
   const { chain, leaf } = analyzed
-  for (const element of chain) {
-    const tag = ts.isJsxElement(element) ? element.openingElement.tagName : element.tagName
-    const name = tagName(element)!
-    if (isStrictTag(tag)) {
-      result.draft.layers.push({ kind: 'strict', position: element.end })
-      continue
-    }
-    const attributes = ts.isJsxElement(element) ? element.openingElement.attributes : element.attributes
-    const tagBinding = imports.get(name)
-    const tagDeps: Dependencies = tagBinding
-      ? { sources: new Set([tagBinding.item.source]), imports: new Set([name]),
-        declarations: new Set(), unknown: false }
-      : unknown()
-    const isRouter = ROUTER_TAGS.has(name) && tagBinding !== undefined
-      && ['react-router-dom', 'react-router'].includes(tagBinding.item.source)
-    if (isRouter) {
-      const styleKind = name === 'RouterProvider' ? 'data' : 'declarative'
-      if (styleKind === 'data') result.draft.dataRouter = true
-      result.draft.layers.push({ kind: 'router', style: styleKind, name, imports: [name], position: element.end })
-      result.registrations.push({ kind: 'router', source: tagBinding.item.source,
-        imported: tagBinding.imported, origin: 'third-party', location: { file, line: line(element) } })
-      continue
-    }
-    // 属性表达式逐个求依赖；spread 或不可求值表达式标 unresolved。
+  const analyzeAttributes = (attributes: ts.JsxAttributes) => {
     let deps = empty()
     let unresolvable = false
     const props: LayerProp[] = []
@@ -462,12 +535,60 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
       unresolvable = true
       break
     }
+    return { deps, unresolvable, props }
+  }
+  for (const entry of chain) {
+    const { element, siblings: rawSiblings } = entry
+    const tag = ts.isJsxElement(element) ? element.openingElement.tagName : element.tagName
+    const name = tagName(element)!
+    const replaySiblings: ReplaySibling[] = []
+    let siblingUnresolvable = false
+    for (const sib of rawSiblings) {
+      const sibName = tagName(sib.element)!
+      const sibAttrs = ts.isJsxElement(sib.element) ? sib.element.openingElement.attributes : sib.element.attributes
+      const sibAnalyzed = analyzeAttributes(sibAttrs)
+      if (sibAnalyzed.unresolvable) {
+        siblingUnresolvable = true
+        result.diagnostics.push('Sibling utility ' + sibName + ' at line ' + line(sib.element)
+          + ' cannot be resolved; manual setup required')
+      } else {
+        replaySiblings.push({
+          placement: sib.placement, name: sibName, props: sibAnalyzed.props,
+          imports: [sibName, ...sibAnalyzed.deps.imports], declarations: [...sibAnalyzed.deps.declarations],
+        })
+      }
+    }
+    const siblingsProp = replaySiblings.length ? { siblings: replaySiblings } : {}
+    if (isStrictTag(tag)) {
+      result.draft.layers.push({ kind: 'strict', position: element.end, ...siblingsProp })
+      continue
+    }
+    const attributes = ts.isJsxElement(element) ? element.openingElement.attributes : element.attributes
+    const tagBinding = imports.get(name)
+    const tagDeps: Dependencies = tagBinding
+      ? { sources: new Set([tagBinding.item.source]), imports: new Set([name]),
+        declarations: new Set(), unknown: false }
+      : unknown()
+    const isRouter = ROUTER_TAGS.has(name) && tagBinding !== undefined
+      && ['react-router-dom', 'react-router'].includes(tagBinding.item.source)
+    if (isRouter) {
+      const styleKind = name === 'RouterProvider' ? 'data' : 'declarative'
+      if (styleKind === 'data') result.draft.dataRouter = true
+      result.draft.layers.push({ kind: 'router', style: styleKind, name, imports: [name],
+        position: element.end, ...siblingsProp })
+      result.registrations.push({ kind: 'router', source: tagBinding.item.source,
+        imported: tagBinding.imported, origin: 'third-party', location: { file, line: line(element) } })
+      continue
+    }
+    // 属性表达式逐个求依赖；spread 或不可求值表达式标 unresolved。
+    const { deps, unresolvable, props } = analyzeAttributes(attributes)
     const all = merge(tagDeps, deps)
-    if (unresolvable || !tagBinding) all.unknown = true
+    if (unresolvable || siblingUnresolvable || !tagBinding) all.unknown = true
     const origin = classify(all)
     result.draft.layers.push({ kind: 'provider', name, source: tagBinding?.item.source ?? '',
       ...(tagBinding ? { imported: tagBinding.imported } : {}),
-      props, imports: [...all.imports], declarations: [...all.declarations], position: element.end, origin })
+      props, imports: [...all.imports], declarations: [...all.declarations],
+      position: element.end, origin, ...siblingsProp })
     result.registrations.push({ kind: 'provider', source: tagBinding?.item.source ?? '',
       ...(tagBinding ? { imported: tagBinding.imported } : {}), origin,
       location: { file, line: line(element) } })
@@ -497,10 +618,13 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
         location: { file, line: line(leaf) } })
     }
   }
-  // 生成器需要的业务常量声明源码（props 表达式依赖的顶层 const）。
+  // 生成器需要的业务常量声明源码（props 表达式及 sibling 依赖的顶层 const）。
   for (const layer of result.draft.layers) {
-    if (layer.kind !== 'provider') continue
-    for (const name of layer.declarations) {
+    const names = [
+      ...(layer.kind === 'provider' ? layer.declarations : []),
+      ...(layer.siblings ?? []).flatMap(sib => sib.declarations),
+    ]
+    for (const name of names) {
       if (result.draft.declarations.some(value => value.name === name)) continue
       const declaration = constants.get(name)
       const statement = declaration?.parent?.parent
@@ -516,7 +640,7 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
   for (const statement of tree.statements) {
     const declaration = ts.isImportDeclaration(statement) || ts.isVariableStatement(statement)
       || ts.isFunctionDeclaration(statement) || ts.isExportDeclaration(statement)
-    if (declaration) continue
+    if (declaration || statement === wrapperCallStmt) continue
     if (ts.isExpressionStatement(statement)) {
       const call = ts.isCallExpression(statement.expression) ? statement.expression : undefined
       if (call && renders.includes(call)) continue

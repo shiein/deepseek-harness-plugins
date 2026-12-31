@@ -143,11 +143,20 @@ test('invalid workspace YAML and installed package metadata fail explicitly with
   await assert.rejects(detectApps(root), ProjectReadError)
 })
 
-test('bounded scans expose incompleteness and empty workspaces do not invent applications', async t => {
+test('bounded scans expose incompleteness and prioritize source dirs ahead of docs and tests', async t => {
   const { root, put } = await fixture(t)
   assert.deepEqual(await detectApps(root), [])
   await put('a/file.js', '')
   await put('b/file.ts', '')
   const scan = await scanProjectFiles(root, 2)
   assert.equal(scan.limited, true)
+
+  const { root: big, put: putBig } = await fixture(t)
+  for (let i = 0; i < 30; i++) await putBig(`docs/doc-${i}.md`, 'x')
+  for (let i = 0; i < 30; i++) await putBig(`__tests__/spec-${i}.test.ts`, 'x')
+  await putBig('src/App.vue', '<template />')
+  const prioritized = await scanProjectFiles(big, 12)
+  assert.equal(prioritized.limited, true)
+  assert.ok(prioritized.files.some(f => f.endsWith('src/App.vue')),
+    'src/App.vue should be discovered before deferred docs/tests exhaust budget')
 })

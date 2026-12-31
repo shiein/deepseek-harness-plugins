@@ -103,8 +103,10 @@ createRoot(document.getElementById('root')).render(<RouterProvider router={route
   const built = await buildGeneratedSetup(root, 'src/main.jsx', '18')
   assert.ok(!('reason' in built), 'RouterProvider leaf still yields a router-context setup')
   if (!('reason' in built)) {
-    assert.match(built.source, /__e\(__MemoryRouter, \{ initialEntries: __pending \}, el\)/)
-    assert.doesNotMatch(built.source, /import .*RouterProvider/)
+    assert.match(built.source, /__RouterPkg\.createMemoryRouter/)
+    assert.match(built.source, /__RouterPkg\.RouterProvider/)
+    assert.match(built.source, /__RouterPkg\.MemoryRouter/)
+    assert.doesNotMatch(built.source, /import \{[^}]*RouterProvider/)
   }
   await put('src/main.jsx', `import { createRoot } from 'react-dom/client'
 import { HashRouter } from 'react-router-dom'
@@ -305,4 +307,27 @@ createRoot(document.getElementById('root')).render(
   assert.match(draft, /from 'react-router'/)
   assert.match(draft, /const color = 'green'/)
   assert.doesNotMatch(draft, /: string|dangerous|react-router-dom/)
+})
+
+test('top-level wrapper function and third-party sibling utilities replay cleanly in React entry', async t => {
+  const { root, put } = await fixture(t)
+  await put('src/main.tsx', `import { createRoot } from 'react-dom/client'
+import { ThemeProvider, CssBaseline, Toaster } from 'test-ui'
+import App from './App'
+const theme = { mode: 'light' }
+function bootstrap() {
+  createRoot(document.getElementById('root')!).render(
+    <ThemeProvider theme={theme}>
+      <CssBaseline />
+      <App />
+      <Toaster position="top-right" />
+    </ThemeProvider>
+  )
+}
+bootstrap()`)
+  const result = await parseEntryRegistrations(root, 'src/main.tsx')
+  assert.equal(result.draft.leaf, 'App')
+  assert.deepEqual(result.diagnostics, [])
+  const draft = generateSetupDraft(result)
+  assert.match(draft, /__e\(ThemeProvider, \{ "theme": theme \}, __e\(CssBaseline, null\), el, __e\(Toaster,/)
 })
