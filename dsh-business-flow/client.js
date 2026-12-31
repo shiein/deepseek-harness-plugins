@@ -237,7 +237,9 @@ window.__ModuleLoader__.load({
       mmUndo: 'Undo last update',
       mmDeleteMap: 'Clear current map',
       mmDeleteProject: 'Delete all module data',
-      mmSearchHint: 'Filter modules, pages, or features…',
+      mmSearchHint: 'Filter nodes…',
+      mmClearSearch: 'Clear filter',
+      mmMoreActions: 'More actions',
       mmTreeTitle: 'Business modules & features',
       mmSelectNode: 'Select a module, page, or feature to inspect its files and evidence.',
       mmEmptyTitle: 'No module map for this project yet',
@@ -293,7 +295,7 @@ window.__ModuleLoader__.load({
       mmFilterDeclarations: 'declarations {n}', mmFilterManifests: 'manifests {n}',
       mmSearchEmpty: 'No matching modules, pages, or features.',
       mmOpenPreviewShort: 'Preview',
-      mmQuickTip: 'Click card to inspect · Click +/− to expand layer by layer · Double-click module to focus',
+      mmQuickTip: 'Click to inspect · +/− to expand · Double-click module to focus',
     };
     const ZH = {
       legendDecision: '判断', legendEnd: '结束', expand: '展开内部流程', back: '返回上一级',
@@ -455,7 +457,9 @@ window.__ModuleLoader__.load({
       mmUndo: '撤销上次更新',
       mmDeleteMap: '清除当前地图',
       mmDeleteProject: '删除本项目模块数据',
-      mmSearchHint: '搜索模块、页面或功能…',
+      mmSearchHint: '搜索节点…',
+      mmClearSearch: '清空搜索',
+      mmMoreActions: '更多操作',
       mmTreeTitle: '业务模块与功能',
       mmSelectNode: '点击左侧模块、页面或功能查看详情、相关文件与证据状态。',
       mmEmptyTitle: '当前项目尚未生成模块地图',
@@ -511,16 +515,16 @@ window.__ModuleLoader__.load({
       mmFilterDeclarations: '声明 {n}', mmFilterManifests: '清单 {n}',
       mmSearchEmpty: '未找到匹配的模块、页面或功能。',
       mmOpenPreviewShort: '预览',
-      mmQuickTip: '单击节点看文件 · 点 +/− 逐层展开 · 双击模块聚焦子树',
+      mmQuickTip: '单击看详情 · 点 +/− 展开 · 双击模块聚焦',
     };
 
     /** Raw kind colours: CSS token defaults and Mermaid export (which cannot read CSS variables). */
     const KIND_HEX = {
-      entry: '#2f9e6e',
-      process: '#2f6fed', decision: '#bb650b', end: '#00878e',
-      data: '#b98000',
-      permission: '#d64545',
-      external: '#7a5af8',
+      entry: '#1e8e5e',
+      process: '#2563eb', decision: '#c26a11', end: '#0e8388',
+      data: '#b07a14',
+      permission: '#cf3f44',
+      external: '#6e56cf',
     };
     /** Kind colours as theme tokens (defined on .bf-page), so a theme can retint them. */
     const KIND_COLOR = Object.fromEntries(Object.entries(KIND_HEX).map(([kind, hex]) => [kind, `var(--bf-${kind}, ${hex})`]));
@@ -535,50 +539,62 @@ window.__ModuleLoader__.load({
     // Browser cache key of versions before the Host history file; only read to migrate it.
     const STORAGE_KEY = 'bizflow.history.v1';
 
-    const ACCENT = 'var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #2f6fed))';
+    const ACCENT = 'var(--dsw-alias-state-business-primary, var(--dsw-alias-brand-primary, #2563eb))';
     const CSS = `
       /* Breakpoints follow the panel's own width (DSH sidebars take part of the window), not the viewport. */
       .bf-page { container: bfpage / inline-size; --bf-accent: ${ACCENT};
-        --bf-entry: ${KIND_HEX.entry}; --bf-process: ${KIND_HEX.process}; --bf-data: ${KIND_HEX.data};
+        --bf-entry: ${KIND_HEX.entry}; --bf-process: ${KIND_HEX.process}; --bf-decision: ${KIND_HEX.decision};
+        --bf-end: ${KIND_HEX.end}; --bf-data: ${KIND_HEX.data};
         --bf-permission: ${KIND_HEX.permission}; --bf-external: ${KIND_HEX.external}; --bf-write: #c4560d;
-        --bf-ink: var(--dsw-alias-label-primary, #1f2328); --bf-edge-flow: var(--dsw-alias-label-tertiary, #8b949e); position: relative; display: flex; flex-direction: column;
+        --bf-ink: var(--dsw-alias-label-primary, #1f2328); --bf-edge-flow: var(--dsw-alias-label-tertiary, #8b949e);
+        --bf-ease: cubic-bezier(0.22, 1, 0.36, 1); position: relative; display: flex; flex-direction: column;
         height: 100%; min-height: 0; overflow: hidden; box-sizing: border-box;
         background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328);
-        font-size: 13px; line-height: 1.45; font-family: inherit; -webkit-font-smoothing: antialiased; }
+        font-size: 13px; line-height: 1.5; font-family: inherit; -webkit-font-smoothing: antialiased;
+        text-rendering: optimizeLegibility; }
       .bf-page *, .bf-page *::before, .bf-page *::after { box-sizing: border-box; }
       .bf-head { position: relative; flex: none; display: flex; flex-wrap: nowrap; gap: 10px;
         align-items: center; min-height: var(--dshp-header-h); padding: 8px 16px;
+        background: var(--dsw-alias-bg-base, #fff);
         border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
       html[data-platform=darwin] .bf-head { min-height: max(var(--dshp-header-h), var(--dsh-frame-top-clearance, 0px));
         padding-left: max(16px, calc(var(--dsh-frame-leading-clearance, 0px) + 8px)); }
-      .bf-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 650;
-        font-size: 14px; white-space: nowrap; flex: none; }
-      .bf-brand-icon { width: 26px; height: 26px; border-radius: 8px; display: inline-flex;
+      .bf-brand { display: inline-flex; align-items: center; gap: 8px; font-weight: 600;
+        font-size: 14px; letter-spacing: -0.01em; white-space: nowrap; flex: none; }
+      .bf-brand-icon { width: 28px; height: 28px; border-radius: 8px; display: inline-flex;
         align-items: center; justify-content: center; color: var(--bf-accent);
-        background: color-mix(in srgb, var(--bf-accent) 12%, transparent); }
-      .bf-project { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-      .bf-chip { display: inline-block; max-width: 40ch; min-width: 0; padding: 3px 9px;
-        border-radius: 999px; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+        background: color-mix(in srgb, var(--bf-accent) 10%, transparent);
+        border: 1px solid color-mix(in srgb, var(--bf-accent) 18%, transparent); }
+      .bf-head-sep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-project { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+      .bf-chip { display: inline-flex; align-items: center; height: 28px; max-width: 38ch; min-width: 0; padding: 0 10px;
+        border-radius: 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-layer-1, #fafbfc); color: var(--dsw-alias-label-secondary, #57606a); }
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.09));
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-spacer { flex: 1; }
-      .bf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border-radius: 8px;
-        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14)); background: transparent;
-        color: var(--dsw-alias-label-primary, #1f2328); padding: 5px 11px; font-family: inherit;
+      .bf-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 32px; border-radius: 8px;
+        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14)); background: var(--dsw-alias-bg-base, #fff);
+        color: var(--dsw-alias-label-primary, #1f2328); padding: 0 12px; font-family: inherit;
         font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
-        transition: border-color .12s, background .12s, opacity .12s; }
-      .bf-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
+        box-shadow: 0 1px 2px rgba(0,0,0,.03);
+        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease), color .14s var(--bf-ease), transform .1s var(--bf-ease), opacity .14s; }
+      .bf-btn:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04));
+        border-color: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2328) 24%, transparent); }
+      .bf-btn:active:not(:disabled) { transform: scale(0.98); }
       .bf-btn:focus-visible, .bf-zoom button:focus-visible, .bf-icon-btn:focus-visible, .bf-view:focus-visible {
         outline: 2px solid var(--bf-accent); outline-offset: 1px; }
-      .bf-btn:disabled { opacity: .45; cursor: default; }
+      .bf-btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
       .bf-btn-primary { background: var(--dsw-alias-button-primary-fill, #1f2328); border-color: transparent;
-        color: var(--dsw-alias-label-primary-foreground, #fff); }
-      .bf-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #1f2328); }
-      .bf-btn-ghost { border-color: transparent; color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-btn-ghost:hover:not(:disabled) { color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-btn-block { width: 100%; }
-      .bf-btn-ask { align-self: stretch; padding: 0 18px; min-width: 116px; }
+        color: var(--dsw-alias-label-primary-foreground, #fff);
+        box-shadow: inset 0 1px 0 rgba(255,255,255,.14), 0 1px 2px rgba(0,0,0,.08); }
+      .bf-btn-primary:hover:not(:disabled) { background: var(--dsw-alias-button-primary-hover, #32383f); border-color: transparent; }
+      .bf-btn-ghost { background: transparent; border-color: transparent; box-shadow: none;
+        color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-btn-ghost:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05));
+        border-color: transparent; color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-btn-block { width: 100%; height: 34px; }
+      .bf-btn-ask { align-self: stretch; height: auto; padding: 0 18px; min-width: 112px; border-radius: 10px; font-weight: 550; }
       .bf-run { display: flex; align-items: center; gap: 8px; min-width: 116px; justify-content: flex-end; }
       .bf-run-block { justify-content: space-between; }
       .bf-run-time { font-size: 12px; color: var(--dsw-alias-label-secondary, #57606a); font-variant-numeric: tabular-nums;
@@ -623,29 +639,34 @@ window.__ModuleLoader__.load({
         padding: 2px 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 11px; min-width: 0; }
       .bf-graph-title { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328);
         flex: 0 1 auto; min-width: 3em; max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bf-views { display: inline-flex; flex: none; gap: 2px; padding: 2px; border-radius: 8px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); background: var(--dsw-alias-bg-layer-1, #fafbfc); }
-      .bf-view { height: 22px; padding: 0 8px; border: 0; border-radius: 6px; cursor: pointer; background: transparent;
-        font: inherit; font-size: 11.5px; white-space: nowrap; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-views { display: inline-flex; flex: none; gap: 2px; padding: 2px; height: 28px; align-items: center; border-radius: 8px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.09)); background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
+      .bf-view { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 9px; border: 0; border-radius: 6px;
+        cursor: pointer; background: transparent; font: inherit; font-size: 11.5px; font-weight: 500; white-space: nowrap;
+        color: var(--dsw-alias-label-secondary, #57606a); transition: background .14s var(--bf-ease), color .14s var(--bf-ease); }
       .bf-view:hover:not(:disabled) { color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-view.is-on { background: var(--dsw-alias-bg-base, #fff); color: var(--bf-accent); font-weight: 600;
-        box-shadow: 0 0 0 1px var(--dsw-alias-border-l1, rgba(0,0,0,.08)), 0 1px 2px rgba(0,0,0,.08); }
+      .bf-view.is-on { background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600;
+        box-shadow: 0 0 0 1px var(--dsw-alias-border-l1, rgba(0,0,0,.08)), 0 1px 2px rgba(0,0,0,.06); }
       .bf-view:disabled { cursor: default; opacity: .4; }
-      .bf-legend { display: flex; flex-wrap: nowrap; gap: 10px; align-items: center; flex: 0 1 auto; min-width: 0;
+      .bf-legend { display: flex; flex-wrap: nowrap; gap: 12px; align-items: center; flex: 0 1 auto; min-width: 0;
         overflow: hidden; }
-      .bf-legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; white-space: nowrap; }
+      .bf-legend-item { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; white-space: nowrap;
+        color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-legend-col { flex-direction: column; align-items: stretch; gap: 6px; margin-top: 2px; }
       .bf-legend-row { display: flex; align-items: center; gap: 7px; font-size: 12px; }
       .bf-legend-count { margin-left: auto; font-variant-numeric: tabular-nums;
         color: var(--dsw-alias-label-tertiary, #8b949e); }
-      .bf-count { white-space: nowrap; font-variant-numeric: tabular-nums; color: var(--dsw-alias-label-tertiary, #8b949e); }
-      .bf-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border-radius: 8px; flex: none;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); background: var(--dsw-alias-bg-layer-1, #fafbfc); }
-      .bf-zoom button { width: 24px; height: 22px; border-radius: 6px; cursor: pointer; border: 0;
-        background: transparent; color: inherit; font-size: 13px; line-height: 1; }
-      .bf-zoom button:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05));
+      .bf-count { white-space: nowrap; font-variant-numeric: tabular-nums; font-size: 11.5px;
+        color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-zoom { display: inline-flex; align-items: center; gap: 2px; padding: 2px; height: 28px; border-radius: 8px; flex: none;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.09)); background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
+      .bf-zoom button { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 22px;
+        border-radius: 6px; cursor: pointer; border: 0; background: transparent; color: var(--dsw-alias-label-secondary, #57606a);
+        font-size: 13px; line-height: 1; transition: background .12s, color .12s; }
+      .bf-zoom button:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.06));
         color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-zoom span { min-width: 38px; text-align: center; font-variant-numeric: tabular-nums; }
+      .bf-zoom span { min-width: 40px; text-align: center; font-size: 11.5px; font-weight: 500;
+        color: var(--dsw-alias-label-secondary, #57606a); font-variant-numeric: tabular-nums; }
       .bf-export { position: relative; display: inline-flex; }
       .bf-diff { position: absolute; left: 28px; top: 52px; z-index: 5; width: 260px; max-height: 60%; overflow-y: auto;
         display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px;
@@ -663,16 +684,17 @@ window.__ModuleLoader__.load({
       .bf-notice { position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 6; padding: 6px 12px;
         border-radius: 8px; font-size: 12px; color: var(--dsw-alias-label-primary-foreground, #fff);
         background: var(--dsw-alias-button-primary-fill, #1f2328); pointer-events: none; }
-      .bf-canvas { position: relative; flex: 1; min-height: 0; overflow: auto; margin: 0 16px 14px; padding: 12px;
-        border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
-        background-color: var(--dsw-alias-bg-layer-1, #fafbfc);
-        background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-label-tertiary, #8b949e) 28%, transparent) 1px, transparent 1px);
-        background-size: 18px 18px; }
+      .bf-canvas { position: relative; flex: 1; min-height: 0; overflow: auto; margin: 0 16px 12px; padding: 12px;
+        border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background-color: var(--dsw-alias-bg-layer-1, #f6f8fa);
+        background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-label-tertiary, #8b949e) 18%, transparent) 1px, transparent 1px);
+        background-size: 20px 20px; }
       .bf-canvas.is-empty { display: flex; overflow: hidden; }
       .bf-canvas::-webkit-scrollbar { width: 8px; height: 8px; }
       .bf-canvas::-webkit-scrollbar-thumb { background: var(--dsw-alias-scrollbar-bg-l1, rgba(0,0,0,.18)); border-radius: 99px; }
       .bf-stage { position: relative; width: max-content; min-width: 100%; display: flex; justify-content: center; }
       .bf-svg { display: block; }
+      .bf-svg text { user-select: none; -webkit-user-select: none; }
       .bf-empty { flex: 1; display: flex; flex-direction: column; gap: 10px; align-items: center;
         justify-content: center; text-align: center; color: var(--dsw-alias-label-secondary, #57606a); padding: 0 48px; }
       .bf-empty-icon { width: 48px; height: 48px; border-radius: 14px; display: inline-flex; align-items: center;
@@ -682,20 +704,23 @@ window.__ModuleLoader__.load({
       .bf-empty-steps { list-style: none; margin: 6px 0 0; padding: 0; display: flex; gap: 18px; font-size: 11.5px; }
       .bf-empty-steps li { display: inline-flex; align-items: center; gap: 6px; }
       .bf-empty-steps li.on { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
-      .bf-side { width: 340px; flex: none; display: flex; flex-direction: column; gap: 10px; min-height: 0;
-        padding: 12px 14px 14px; overflow-y: auto;
+      .bf-side { width: 356px; flex: none; display: flex; flex-direction: column; gap: 12px; min-height: 0;
+        padding: 12px 16px 14px; overflow-y: auto;
+        background: color-mix(in srgb, var(--dsw-alias-bg-layer-1, #f6f8fa) 55%, var(--dsw-alias-bg-base, #fff));
         border-left: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
       .bf-card { flex: none; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
-        border-radius: 11px; background: var(--dsw-alias-bg-layer-1, #fafbfc);
-        padding: 11px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+        border-radius: 12px; background: var(--dsw-alias-bg-base, #fff);
+        padding: 13px 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0;
+        box-shadow: 0 1px 2px rgba(0,0,0,.03); }
       .bf-card-grow { flex: 1 1 auto; min-height: 160px; }
       .bf-node-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
-      .bf-node-name { font-size: 14px; font-weight: 650; line-height: 1.35; overflow-wrap: anywhere; }
-      .bf-node-tools { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-      .bf-kind { display: inline-flex; align-items: center; flex: none; font-size: 10.5px; font-weight: 600;
-        border-radius: 999px; padding: 2px 8px; color: #fff; }
-      .bf-summary { color: var(--dsw-alias-label-secondary, #57606a); line-height: 1.6; font-size: 12px; }
-      .bf-section-label { font-size: 11px; font-weight: 600; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-node-name { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; line-height: 1.35; overflow-wrap: anywhere; }
+      .bf-node-tools { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+      .bf-kind { display: inline-flex; align-items: center; flex: none; font-size: 11px; font-weight: 550;
+        border-radius: 6px; padding: 2px 8px; color: #fff; }
+      .bf-summary { color: var(--dsw-alias-label-secondary, #57606a); line-height: 1.6; font-size: 12.5px; }
+      .bf-section-label { display: flex; align-items: center; justify-content: space-between; gap: 6px;
+        font-size: 11.5px; font-weight: 600; color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-files { display: flex; flex-direction: column; gap: 3px; padding-top: 8px;
         border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); max-height: 150px; overflow-y: auto; }
       .bf-file { width: 100%; text-align: left; border: 0; background: transparent; padding: 0 4px; margin: 0 -4px;
@@ -755,7 +780,7 @@ window.__ModuleLoader__.load({
       .bf-pop-foot { display: flex; justify-content: space-between; align-items: center;
         gap: 8px; padding: 8px 10px; border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
         font-size: 10.5px; color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-btn-sm { padding: 3px 9px; font-size: 11.5px; border-radius: 7px; }
+      .bf-btn-sm { height: 28px; padding: 0 10px; font-size: 11.5px; border-radius: 7px; }
       .bf-btn.is-on { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05)); color: var(--dsw-alias-label-primary, #1f2328); }
       .bf-btn-danger { background: var(--dsw-alias-state-error-primary, #cf222e); border-color: transparent; color: #fff; }
       .bf-btn-danger:hover:not(:disabled) { filter: brightness(1.06); background: var(--dsw-alias-state-error-primary, #cf222e); }
@@ -867,115 +892,188 @@ window.__ModuleLoader__.load({
         .bf-chip { max-width: 22ch; }
       }
       /* Module map */
-      .bf-mm-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
-        border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-layer-1, #fafbfc); font-size: 12px; font-weight: 500;
-        color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer; white-space: nowrap; user-select: none; }
-      .bf-mm-toggle.is-on { border-color: color-mix(in srgb, var(--bf-accent) 50%, transparent);
-        background: color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-base, #fff)); color: var(--bf-accent); }
-      .bf-mm-toggle input { margin: 0; accent-color: var(--bf-accent); cursor: pointer; }
+      .bf-mm-toggle { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
+        border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); font-size: 12px; font-weight: 500;
+        color: var(--dsw-alias-label-secondary, #57606a); cursor: pointer; white-space: nowrap; user-select: none;
+        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease), color .14s var(--bf-ease); }
+      .bf-mm-toggle:hover { color: var(--dsw-alias-label-primary, #1f2328);
+        background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04));
+        border-color: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2328) 24%, transparent); }
+      .bf-mm-toggle.is-on { border-color: color-mix(in srgb, var(--bf-accent) 42%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-base, #fff));
+        color: var(--bf-accent); font-weight: 550; }
+      .bf-mm-toggle input { margin: 0; width: 13px; height: 13px; accent-color: var(--bf-accent); cursor: pointer; }
       .bf-mm-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-      .bf-mm-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
-        padding: 0 16px 8px; font-size: 12px; }
-      .bf-mm-select { height: 26px; max-width: 220px; padding: 0 8px; border-radius: 7px; font: inherit; font-size: 12px;
+      .bf-mm-command { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 16px 8px; }
+      .bf-mm-cmd-input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px;
         border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-layer-1, #fafbfc); color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-mm-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-        margin: 0 16px 8px; padding: 8px 12px; border-radius: 9px; font-size: 12px;
-        border: 1px solid color-mix(in srgb, var(--bf-accent) 30%, transparent);
-        background: color-mix(in srgb, var(--bf-accent) 6%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
-      .bf-mm-banner.is-upgrade { border-color: color-mix(in srgb, var(--bf-data) 42%, transparent);
-        background: color-mix(in srgb, var(--bf-data) 8%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
-      .bf-mm-prog-card { flex: none; display: flex; flex-direction: column; gap: 8px;
-        margin: 0 16px 10px; padding: 11px 14px; border-radius: 11px;
-        border: 1px solid color-mix(in srgb, var(--bf-accent) 32%, transparent);
-        background: color-mix(in srgb, var(--bf-accent) 5%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
-      .bf-mm-prog-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-      .bf-mm-prog-title { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-mm-prog-track { height: 6px; border-radius: 999px; overflow: hidden;
+        background: var(--dsw-specific-input-major, var(--dsw-alias-bg-layer-1, #f6f8fa));
+        color: var(--dsw-alias-label-primary, #1f2328); font: inherit; font-size: 12.5px;
+        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease); }
+      .bf-mm-cmd-input::placeholder { color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-cmd-input:focus { outline: 2px solid color-mix(in srgb, var(--bf-accent) 24%, transparent);
+        outline-offset: -1px; border-color: var(--bf-accent); background: var(--dsw-alias-bg-base, #fff); }
+      .bf-mm-cmd-btn { height: 36px; padding: 0 16px; border-radius: 10px; font-weight: 550; }
+      .bf-mm-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+        padding: 0 16px 8px; font-size: 12px; }
+      .bf-mm-select { height: 28px; max-width: 210px; padding: 0 10px; border-radius: 8px; font: inherit; font-size: 12px;
+        font-weight: 500; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer;
+        box-shadow: 0 1px 2px rgba(0,0,0,.03); }
+      .bf-mm-pill-meta { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
+        border-radius: 6px; font-size: 11px; font-variant-numeric: tabular-nums;
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-secondary, #57606a);
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.07)); white-space: nowrap; }
+      .bf-mm-pill-meta.is-mono { font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
+      .bf-mm-pill-meta.is-clean { color: var(--dsw-alias-state-success-primary, #1e8e5e);
+        background: color-mix(in srgb, var(--bf-entry) 8%, transparent);
+        border-color: color-mix(in srgb, var(--bf-entry) 20%, transparent); }
+      .bf-mm-more { position: relative; display: inline-flex; }
+      .bf-mm-more .bf-menu { min-width: 168px; }
+      .bf-mm-more .bf-menu button { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; padding: 0 10px;
+        border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-primary, #1f2328);
+        font: inherit; font-size: 12px; cursor: pointer; text-align: left; white-space: nowrap; }
+      .bf-mm-more .bf-menu button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05)); }
+      .bf-mm-more .bf-menu button.bf-text-danger { color: var(--dsw-alias-state-error-primary, #cf222e); }
+      .bf-mm-more .bf-menu button.bf-text-danger:hover:not(:disabled) {
+        background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #cf222e) 9%, transparent); }
+      .bf-mm-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+        margin: 0 16px 8px; padding: 9px 14px; border-radius: 10px; font-size: 12px;
+        border: 1px solid color-mix(in srgb, var(--bf-accent) 26%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 5%, var(--dsw-alias-bg-layer-1, #f6f8fa)); }
+      .bf-mm-banner.is-upgrade { border-color: color-mix(in srgb, var(--bf-data) 36%, transparent);
+        background: color-mix(in srgb, var(--bf-data) 7%, var(--dsw-alias-bg-layer-1, #f6f8fa)); }
+      .bf-mm-prog-card { flex: none; display: flex; flex-direction: column; gap: 10px;
+        margin: 0 16px 10px; padding: 12px 16px; border-radius: 12px;
+        border: 1px solid color-mix(in srgb, var(--bf-accent) 26%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 4%, var(--dsw-alias-bg-base, #fff));
+        box-shadow: 0 2px 8px rgba(0,0,0,.04); }
+      .bf-mm-prog-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .bf-mm-prog-title { font-size: 13px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-prog-track { height: 5px; border-radius: 999px; overflow: hidden;
         background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.08)); }
       .bf-mm-prog-fill { height: 100%; border-radius: 999px; background: var(--bf-accent);
-        transition: width .28s var(--dshp-ease-out); min-width: 6%; }
+        transition: width .3s var(--bf-ease); min-width: 6%; }
       .bf-mm-prog-fill.is-indet { width: 32%; animation: bf-slide 1.15s ease-in-out infinite; }
-      .bf-mm-prog-steps { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px;
+      .bf-mm-prog-steps { display: flex; flex-wrap: wrap; gap: 16px; font-size: 11.5px;
         color: var(--dsw-alias-label-tertiary, #8b949e); }
-      .bf-mm-prog-step { display: inline-flex; align-items: center; gap: 5px; }
-      .bf-mm-prog-step i { width: 16px; height: 16px; border-radius: 50%; font-style: normal; font-size: 10px;
-        line-height: 16px; text-align: center; background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.07));
+      .bf-mm-prog-step { display: inline-flex; align-items: center; gap: 6px; }
+      .bf-mm-prog-step i { width: 17px; height: 17px; border-radius: 50%; font-style: normal; font-size: 10px; font-weight: 600;
+        line-height: 17px; text-align: center; background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.07));
         color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-mm-prog-step.is-done { color: var(--dsw-alias-state-success-primary, #2f9e6e); }
-      .bf-mm-prog-step.is-done i { background: color-mix(in srgb, var(--bf-entry) 18%, transparent);
-        color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+      .bf-mm-prog-step.is-done { color: var(--dsw-alias-state-success-primary, #1e8e5e); }
+      .bf-mm-prog-step.is-done i { background: color-mix(in srgb, var(--bf-entry) 15%, transparent);
+        color: var(--dsw-alias-state-success-primary, #1e8e5e); }
       .bf-mm-prog-step.is-active { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
       .bf-mm-prog-step.is-active i { background: var(--bf-accent); color: #fff; }
       .bf-mm-prog-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px;
         color: var(--dsw-alias-label-secondary, #57606a); font-variant-numeric: tabular-nums; }
       .bf-mm-stage-wrap { flex: 1; min-height: 0; display: flex; min-width: 0; }
-      .bf-mm-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
-      .bf-mm-toolbar { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-        padding: 2px 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 11px; min-width: 0; }
-      .bf-mm-crumbs { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; min-width: 0;
-        overflow: hidden; font-size: 12px; }
-      .bf-mm-crumb { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; cursor: pointer;
+      .bf-mm-main { container: bfmm / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+      .bf-mm-toolbar { flex: none; display: flex; flex-wrap: nowrap; gap: 8px; align-items: center;
+        padding: 0 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 11.5px; min-width: 0; }
+      .bf-mm-tsep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1, rgba(0,0,0,.09)); }
+      .bf-mm-crumbs { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px;
+        max-width: 340px; min-width: 0; overflow: hidden; font-size: 12px; border-radius: 8px;
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-mm-crumb { border: 0; background: transparent; padding: 2px 6px; border-radius: 5px; cursor: pointer;
         font: inherit; color: var(--dsw-alias-label-secondary, #57606a); max-width: 150px;
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bf-mm-crumb:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05));
         color: var(--dsw-alias-label-primary, #1f2328); }
       .bf-mm-crumb.is-here { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; cursor: default; }
-      .bf-mm-crumb-sep { color: var(--dsw-alias-label-tertiary, #8b949e); user-select: none; }
-      .bf-mm-search-inline { width: 170px; max-width: 220px; height: 26px; padding: 0 9px; border-radius: 7px;
-        font: inherit; font-size: 11.5px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-mm-search-inline:focus { outline: 2px solid color-mix(in srgb, var(--bf-accent) 28%, transparent);
-        outline-offset: -1px; border-color: var(--bf-accent); }
+      .bf-mm-crumb-sep { color: var(--dsw-alias-label-tertiary, #8b949e); user-select: none; font-size: 11px; }
+      .bf-mm-search { display: inline-flex; align-items: center; gap: 6px; height: 28px; width: 184px; max-width: 220px;
+        padding: 0 8px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1));
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-tertiary, #8b949e);
+        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease); }
+      .bf-mm-search:focus-within { border-color: var(--bf-accent); background: var(--dsw-alias-bg-base, #fff);
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--bf-accent) 18%, transparent); }
+      .bf-mm-search input { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent;
+        font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-search input::placeholder { color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-search-clear { border: 0; background: transparent; padding: 0 2px; cursor: pointer; font-size: 13px;
+        line-height: 1; color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-search-clear:hover { color: var(--dsw-alias-label-primary, #1f2328); }
       .bf-mm-graph-host { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
-      .bf-mm-graph-host.is-native { background: var(--dsw-alias-bg-base, #fff); padding-top: 8px; }
+      .bf-mm-graph-host.is-native { background: var(--dsw-alias-bg-base, #fff); padding-top: 10px; }
       .bf-mm-graph-host.is-page-max { position: fixed; inset: 0; z-index: 60; background: var(--dsw-alias-bg-base, #fff); padding-top: 10px; }
-      .bf-mm-tip { position: absolute; left: 28px; bottom: 24px; z-index: 4; padding: 4px 10px; border-radius: 999px;
-        font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a); pointer-events: none;
-        background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 86%, transparent);
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); backdrop-filter: blur(6px); }
-      .bf-mm-outline { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 16px 14px;
-        border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
-        background: var(--dsw-alias-bg-layer-1, #fafbfc); overflow: hidden; }
-      .bf-mm-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
-      .bf-mm-row { display: flex; align-items: center; gap: 7px; width: 100%; border: 0; border-radius: 8px;
-        padding: 6px 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .bf-mm-tip { position: absolute; left: 28px; bottom: 22px; z-index: 4; padding: 5px 11px; border-radius: 8px;
+        font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b949e); pointer-events: none;
+        background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 88%, transparent);
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); backdrop-filter: blur(8px); }
+      .bf-mm-outline { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 16px 12px;
+        border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); overflow: hidden; }
+      .bf-mm-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 2px; }
+      .bf-mm-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; border: 0; border-radius: 8px;
+        padding: 5px 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+        transition: background .12s var(--bf-ease); }
       .bf-mm-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
-      .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 12%, transparent); font-weight: 600; }
+      .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 10%, transparent); font-weight: 600; }
       .bf-mm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
       .bf-mm-row-count { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b949e); font-variant-numeric: tabular-nums; flex: none; }
-      .bf-mm-tag { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
-        background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.06)); color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-tag { flex: none; padding: 1px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 550;
+        background: var(--dsw-alias-bg-layer-1, rgba(0,0,0,.05)); color: var(--dsw-alias-label-secondary, #57606a);
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.06)); }
       .bf-mm-tag.is-warn { color: var(--dsw-alias-state-warn-primary, #9a6700);
-        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d4a72c) 14%, transparent); }
-      .bf-mm-uncovered { flex: none; padding: 6px 16px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a); }
+        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d4a72c) 12%, transparent);
+        border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d4a72c) 24%, transparent); }
+      .bf-mm-tag.is-ok { color: var(--dsw-alias-state-success-primary, #1e8e5e);
+        background: color-mix(in srgb, var(--bf-entry) 10%, transparent);
+        border-color: color-mix(in srgb, var(--bf-entry) 20%, transparent); }
+      .bf-mm-uncovered { flex: none; padding: 7px 16px 9px; font-size: 11.5px; font-variant-numeric: tabular-nums;
+        color: var(--dsw-alias-label-tertiary, #8b949e);
+        border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.06)); }
+      .bf-mm-uncovered summary:hover { color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-mm-side-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-      .bf-mm-children-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
-      .bf-mm-file-group { display: flex; flex-direction: column; gap: 5px; }
-      .bf-mm-file-group-head { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-tertiary, #8b949e);
-        text-transform: uppercase; letter-spacing: .02em; margin-top: 2px; }
-      .bf-mm-file-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px;
-        background: var(--dsw-alias-bg-base, #fff); border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-mm-children-list { display: flex; flex-direction: column; gap: 3px; max-height: 196px; overflow-y: auto; }
+      .bf-mm-file-group { display: flex; flex-direction: column; gap: 6px; }
+      .bf-mm-file-group + .bf-mm-file-group { margin-top: 4px; }
+      .bf-mm-file-group-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600;
+        color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-file-group-count { font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+        color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-file-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 9px;
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa);
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.07));
+        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease); }
+      .bf-mm-file-row:hover { border-color: var(--dsw-alias-border-l2, rgba(0,0,0,.15));
+        background: var(--dsw-alias-bg-base, #fff); }
       .bf-mm-file-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
-      .bf-mm-file-actions { display: flex; align-items: center; gap: 6px; flex: none; }
-      .bf-mm-meta { font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 12px/1.6 monospace; margin-top: 6px; }
+      .bf-mm-file-dir { font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+        font-size: 10.5px; color: var(--dsw-alias-label-tertiary, #8b949e);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bf-mm-file-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+      .bf-mm-meta { font-size: 11.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); margin-top: 1px; }
+      .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 11.5px/1.6 var(--ds-font-family-code, ui-monospace, monospace); margin-top: 6px; }
       .bf-mm-bar details, .bf-mm-banner details { max-width: 100%; }
       .bf-mm-wrap summary { cursor: pointer; }
-      .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; display: flex; flex-direction: column; gap: 6px; }
+      .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; display: flex; flex-direction: column; gap: 8px; }
       .bf-mm-wrap .bf-dialog { width: min(520px, 100%); }
-      .bf-mm-wrap .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
-      .bf-mm-edge { transition: opacity var(--dshp-dur) ease; }
+      .bf-mm-wrap .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; padding: 0; font-size: 12px; font-weight: 550;
+        color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+      .bf-mm-wrap .bf-mm-file-row .bf-file:hover { color: var(--bf-accent); background: transparent; }
+      .bf-mm-edge { transition: opacity var(--dshp-dur) ease, stroke .16s ease; }
       .bf-mm-pill { cursor: pointer; }
-      .bf-mm-pill:hover rect { filter: brightness(0.95); }
-      @container bfpage (max-width: 720px) {
-        .bf-ask { flex-wrap: wrap; }
-        .bf-ask .bf-input { flex-basis: 100%; order: 3; }
-        .bf-mm-tip { display: none; }
-        .bf-mm-search-inline { width: 130px; }
+      .bf-mm-pill rect { transition: fill .14s var(--bf-ease), stroke .14s var(--bf-ease); }
+      .bf-mm-pill:hover rect { stroke: var(--bf-accent); fill: color-mix(in srgb, var(--bf-accent) 10%, var(--dsw-alias-bg-base, #fff)); }
+      .bf-mm-pill:hover text { fill: var(--bf-accent); }
+      .bf-mm-kind-soft { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550;
+        border-radius: 6px; padding: 2px 8px; border: 1px solid transparent; }
+      @container bfmm (max-width: 1120px) {
+        .bf-mm-toolbar .bf-legend { display: none; }
       }
-      @container bfpage (max-width: 900px) { .bf-mm-stage-wrap .bf-side { width: 280px; } }
+      @container bfmm (max-width: 760px) {
+        .bf-mm-toolbar { flex-wrap: wrap; overflow: visible; }
+        .bf-mm-search { width: 136px; }
+      }
+      @container bfpage (max-width: 820px) {
+        .bf-mm-tip { display: none; }
+        .bf-mm-command { flex-wrap: wrap; }
+      }
+      @container bfpage (max-width: 960px) { .bf-mm-stage-wrap .bf-side { width: 300px; } }
     `;
 
     async function api(path, options) {
@@ -1426,6 +1524,14 @@ window.__ModuleLoader__.load({
       chevron: 'M6 4l4 4-4 4',
       search: 'M7 12a5 5 0 1 0 0-10 5 5 0 0 0 0 10z M10.6 10.6 14 14',
       download: 'M8 2.5v8 M4.8 7.6 8 10.8l3.2-3.2 M3 13.5h10',
+      more: 'M3.5 8h.01 M8 8h.01 M12.5 8h.01',
+      undo: 'M4 6.5h5.5a3.5 3.5 0 1 1 0 7H7 M6.5 4L4 6.5 6.5 9',
+      preview: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z M1.5 6.5h13',
+      focus: 'M5.5 2.5h-3v3 M10.5 2.5h3v3 M5.5 13.5h-3v-3 M10.5 13.5h3v-3 M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
+      copy: 'M5.5 5.5h7v8h-7z M3.5 10.5h-1v-8h7v1',
+      check: 'M3.2 8.4l3 3L12.8 4.8',
+      graph: 'M2.5 6.2h3.6v3.6H2.5z M10 2.5h3.5v3.5H10z M10 10h3.5v3.5H10z M6.1 8h2 M8.1 4.2v7.6 M8.1 4.2H10 M8.1 11.8H10',
+      list: 'M3 4.5h1.5 M6.5 4.5H13 M3 8h1.5 M6.5 8H13 M3 11.5h1.5 M6.5 11.5H13',
     };
 
     // ------------------------------------------------------------------------------------------
@@ -2216,20 +2322,20 @@ window.__ModuleLoader__.load({
     }
 
     const MM_HEX = {
-      root: '#2f6fed',
-      module: '#2f6fed',
-      middleware: '#7a5af8',
-      page: '#2f9e6e',
-      feature: '#00878e',
-      api_summary: '#b98000',
+      root: '#2563eb',
+      module: '#2563eb',
+      middleware: '#6e56cf',
+      page: '#1e8e5e',
+      feature: '#0e8388',
+      api_summary: '#b07a14',
     };
     const MM_COLOR = {
-      root: 'var(--bf-accent, #2f6fed)',
-      module: 'var(--bf-process, #2f6fed)',
-      middleware: 'var(--bf-external, #7a5af8)',
-      page: 'var(--bf-entry, #2f9e6e)',
-      feature: 'var(--bf-end, #00878e)',
-      api_summary: 'var(--bf-data, #b98000)',
+      root: 'var(--bf-accent, #2563eb)',
+      module: 'var(--bf-process, #2563eb)',
+      middleware: 'var(--bf-external, #6e56cf)',
+      page: 'var(--bf-entry, #1e8e5e)',
+      feature: 'var(--bf-end, #0e8388)',
+      api_summary: 'var(--bf-data, #b07a14)',
     };
     const MM_TEXT = Object.fromEntries(
       Object.keys(MM_COLOR).map((kind) => [kind, `color-mix(in srgb, ${MM_COLOR[kind]} 78%, var(--bf-ink))`]),
@@ -2243,12 +2349,18 @@ window.__ModuleLoader__.load({
       api_summary: 'M3 4.2c0-.9 2.2-1.6 5-1.6s5 .7 5 1.6v7.6c0 .9-2.2 1.6-5 1.6s-5-.7-5-1.6z M3 4.2c0 .9 2.2 1.6 5 1.6s5-.7 5-1.6 M3 8c0 .9 2.2 1.6 5 1.6s5-.7 5-1.6',
     };
 
-    const MM_NODE_W = 216;
-    const MM_NODE_H = 68;
-    const MM_RANK_GAP = 80;
+    const MM_NODE_W = 240;
+    const MM_NODE_H = 74;
+    const MM_RANK_GAP = 88;
     const MM_SIBLING_GAP = 14;
     const MM_GROUP_GAP = 22;
-    const MM_PAD = 28;
+    const MM_PAD = 32;
+
+    function splitFilePath(file) {
+      const text = String(file || '');
+      const idx = Math.max(text.lastIndexOf('/'), text.lastIndexOf('\\'));
+      return idx < 0 ? { dir: '', base: text } : { dir: text.slice(0, idx), base: text.slice(idx + 1) };
+    }
 
     /** Compute a tidy left-to-right hierarchical tree layout for visible module-map nodes. */
     function layoutModuleTree(rootNode, getChildren, isExpanded) {
@@ -2402,9 +2514,9 @@ window.__ModuleLoader__.load({
           d,
           fill: 'none',
           stroke,
-          strokeWidth: on ? 2.1 : 1.4,
+          strokeWidth: on ? 2 : 1.35,
           strokeLinecap: 'round',
-          opacity: hasEmphasis && !on ? 0.22 : on ? 0.95 : 0.58,
+          opacity: hasEmphasis && !on ? 0.18 : on ? 0.92 : 0.46,
         });
       });
 
@@ -2424,12 +2536,14 @@ window.__ModuleLoader__.load({
         const matched = query !== '' && matchedIds.has(node.id);
         const dim = hasEmphasis && !litNodes.has(node.id);
         const labelText = nodeLabel(node);
-        const subText = node.summary || moduleNodeKindLabel(node, t);
-        const metaParts = [moduleNodeKindLabel(node, t)];
-        if (!isSyntheticRoot && kids.length > 0) metaParts.push(t('mmChildCount', { n: kids.length }));
+        const kindTag = moduleNodeKindLabel(node, t);
+        const tagW = Math.max(30, Math.ceil(textWidth(kindTag, 9.5) + 12));
+        const subText = node.summary || kindTag;
+        const countParts = [];
+        if (!isSyntheticRoot && kids.length > 0) countParts.push(t('mmChildCount', { n: kids.length }));
         const fCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount;
-        if (!isSyntheticRoot && fCount > 0) metaParts.push(t('mmFileCount', { n: fCount }));
-        const caption = metaParts.join(' · ');
+        if (!isSyntheticRoot && fCount > 0) countParts.push(t('mmFileCount', { n: fCount }));
+        const metaText = isSyntheticRoot ? kindTag : countParts.join(' · ');
         const pillText = isExpanded ? '−' : `+${kids.length}`;
         const pillW = isExpanded ? 20 : Math.max(24, 12 + String(kids.length).length * 7);
 
@@ -2450,7 +2564,7 @@ window.__ModuleLoader__.load({
           },
           tabIndex: isSyntheticRoot ? -1 : 0,
           role: isSyntheticRoot ? undefined : 'button',
-          'aria-label': isSyntheticRoot ? labelText : `${labelText}, ${caption}`,
+          'aria-label': isSyntheticRoot ? labelText : `${labelText}, ${kindTag}${metaText ? `, ${metaText}` : ''}`,
           'aria-pressed': isSyntheticRoot ? undefined : selected,
           onKeyDown: (event) => {
             if (isSyntheticRoot) return;
@@ -2476,40 +2590,51 @@ window.__ModuleLoader__.load({
             stroke: ACCENT, strokeWidth: 2,
           }) : null,
           selected || matched ? h('rect', {
-            x: -4, y: -4, width: W + 8, height: H + 8, rx: 15, fill: 'none',
-            stroke: selected ? ACCENT : color, strokeOpacity: 0.28, strokeWidth: 4,
+            x: -3.5, y: -3.5, width: W + 7, height: H + 7, rx: 15, fill: 'none',
+            stroke: selected ? ACCENT : color, strokeOpacity: 0.24, strokeWidth: 3.5,
           }) : null,
           h('rect', {
             width: W, height: H, rx: 12,
             fill: isRoot
-              ? 'color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-layer-2, #fff))'
+              ? 'color-mix(in srgb, var(--bf-accent) 6%, var(--dsw-alias-bg-layer-2, #fff))'
               : 'var(--dsw-alias-bg-layer-2, #fff)',
-            stroke: selected ? ACCENT : hovered || matched || isRoot ? color
-              : 'var(--dsw-alias-border-l2, rgba(0,0,0,.14))',
-            strokeWidth: selected || isRoot ? 1.8 : 1.2,
+            stroke: selected ? ACCENT : hovered || matched ? color
+              : isRoot ? 'color-mix(in srgb, var(--bf-accent) 42%, var(--dsw-alias-border-l2, rgba(0,0,0,.14)))'
+              : 'var(--dsw-alias-border-l2, rgba(0,0,0,.13))',
+            strokeWidth: selected ? 1.7 : isRoot ? 1.35 : 1,
             filter: 'url(#bf-mm-soft)',
           }),
-          h('rect', { x: 11, y: 12, width: 26, height: 26, rx: 8, fill: color, fillOpacity: isRoot ? 0.18 : 0.13 }),
+          h('rect', {
+            x: 5, y: 15, width: 3, height: H - 30, rx: 1.5,
+            fill: color, fillOpacity: selected || hovered || isRoot ? 0.9 : 0.55,
+          }),
+          h('rect', { x: 15, y: 14, width: 28, height: 28, rx: 8, fill: color, fillOpacity: isRoot ? 0.14 : 0.1 }),
           h('path', {
-            d: MM_GLYPH[vkind], transform: 'translate(16,17)', fill: 'none', stroke: color,
-            strokeWidth: 1.45, strokeLinecap: 'round', strokeLinejoin: 'round',
+            d: MM_GLYPH[vkind], transform: 'translate(21,20)', fill: 'none', stroke: color,
+            strokeWidth: 1.5, strokeLinecap: 'round', strokeLinejoin: 'round',
           }),
           h('text', {
-            x: 46, y: 24, fontSize: 12.5, fontWeight: 650,
+            x: 51, y: 26, fontSize: 13, fontWeight: 600,
             fill: 'var(--dsw-alias-label-primary, #1f2328)',
-          }, fitText(labelText, 12.5, W - (node.needsVerification ? 72 : 58))),
+          }, fitText(labelText, 13, W - 64 - tagW)),
+          !isSyntheticRoot ? h('g', { transform: `translate(${W - tagW - 10},13)` },
+            h('rect', { width: tagW, height: 17, rx: 5, fill: color, fillOpacity: 0.1 }),
+            h('text', {
+              x: tagW / 2, y: 11.8, fontSize: 9.5, fontWeight: 550, textAnchor: 'middle',
+              fill: textColor,
+            }, kindTag)) : null,
           node.needsVerification ? h('circle', {
-            cx: W - 14, cy: 18, r: 4,
+            cx: W - tagW - 17, cy: 21.5, r: 3.5,
             fill: 'var(--dsw-alias-state-warn-primary, #d4a72c)',
           }, h('title', null, t('mmNeedsVerification'))) : null,
           h('text', {
-            x: 46, y: 40, fontSize: 10.5,
+            x: 51, y: 44.5, fontSize: 11,
             fill: 'var(--dsw-alias-label-secondary, #57606a)',
-          }, fitText(subText, 10.5, W - 58)),
-          h('text', {
-            x: 46, y: 56, fontSize: 9.5, fontWeight: 600,
-            fill: textColor,
-          }, fitText(caption, 9.5, W - 64)),
+          }, fitText(subText, 11, W - 64)),
+          metaText ? h('text', {
+            x: 51, y: 61.5, fontSize: 10, fontWeight: 500,
+            fill: isSyntheticRoot ? textColor : 'var(--dsw-alias-label-tertiary, #8b949e)',
+          }, fitText(metaText, 10, W - 68)) : null,
           hasKids ? h('g', {
             className: 'bf-mm-pill',
             transform: `translate(${W - 6},${H / 2 - 10})`,
@@ -2522,12 +2647,14 @@ window.__ModuleLoader__.load({
           },
             h('rect', {
               width: pillW, height: 20, rx: 10,
-              fill: isExpanded ? 'var(--dsw-alias-bg-base, #fff)' : color,
-              stroke: color, strokeWidth: 1.2,
+              fill: 'var(--dsw-alias-bg-base, #fff)',
+              stroke: selected || hovered ? color : 'var(--dsw-alias-border-l2, rgba(0,0,0,.18))',
+              strokeWidth: 1.15,
+              filter: 'url(#bf-mm-soft)',
             }),
             h('text', {
-              x: pillW / 2, y: 13.5, fontSize: 10, fontWeight: 700, textAnchor: 'middle',
-              fill: isExpanded ? textColor : '#fff',
+              x: pillW / 2, y: 13.5, fontSize: 10, fontWeight: 600, textAnchor: 'middle',
+              fill: selected || hovered ? textColor : 'var(--dsw-alias-label-secondary, #57606a)',
             }, pillText)) : null);
       });
 
@@ -2540,8 +2667,8 @@ window.__ModuleLoader__.load({
         onClick: () => onSelect(null),
       },
         h('defs', null,
-          h('filter', { id: 'bf-mm-soft', x: '-20%', y: '-30%', width: '140%', height: '170%' },
-            h('feDropShadow', { dx: 0, dy: 1, stdDeviation: 1.8, floodOpacity: 0.1 }))),
+          h('filter', { id: 'bf-mm-soft', x: '-16%', y: '-24%', width: '132%', height: '156%' },
+            h('feDropShadow', { dx: 0, dy: 1.5, stdDeviation: 2.2, floodOpacity: 0.065 }))),
         h('g', null, edgeLayer, nodeLayer));
     }
 
@@ -2601,7 +2728,7 @@ window.__ModuleLoader__.load({
       return topModules.length <= 6 ? topModules.map((n) => n.id) : [];
     }
 
-    function ModuleMapWorkspace({ projectPath, modeCheckbox, t }) {
+    function ModuleMapWorkspace({ projectPath, t }) {
       const cacheKey = 'mm:' + JSON.stringify(projectPath);
       const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
       const [instruction, setInstruction] = useState('');
@@ -2630,6 +2757,7 @@ window.__ModuleLoader__.load({
       const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
       const [fullscreen, setFullscreen] = useState('');
       const [exportOpen, setExportOpen] = useState(false);
+      const [moreOpen, setMoreOpen] = useState(false);
       const [notice, setNotice] = useState('');
       const [panning, setPanning] = useState(false);
 
@@ -2681,11 +2809,11 @@ window.__ModuleLoader__.load({
       }, [notice]);
 
       useEffect(() => {
-        if (!exportOpen) return undefined;
-        const close = () => setExportOpen(false);
+        if (!exportOpen && !moreOpen) return undefined;
+        const close = () => { setExportOpen(false); setMoreOpen(false); };
         window.addEventListener('click', close);
         return () => window.removeEventListener('click', close);
-      }, [exportOpen]);
+      }, [exportOpen, moreOpen]);
 
       useEffect(() => {
         const onChange = () => {
@@ -2702,12 +2830,13 @@ window.__ModuleLoader__.load({
           if (event.key !== 'Escape') return;
           if (dialog) return;
           if (exportOpen) { setExportOpen(false); return; }
+          if (moreOpen) { setMoreOpen(false); return; }
           if (fullscreen === 'page') { setFullscreen(''); setZoomTouched(false); return; }
           if (selectedNodeId) setSelectedNodeId(null);
         };
         window.addEventListener('keydown', onKey);
         return () => window.removeEventListener('keydown', onKey);
-      }, [dialog, exportOpen, fullscreen, selectedNodeId]);
+      }, [dialog, exportOpen, moreOpen, fullscreen, selectedNodeId]);
 
       async function run(key, task) {
         if (!projectPath || action.current) return;
@@ -3240,7 +3369,16 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bf-node-head' },
             h('div', { className: 'bf-node-name' }, nodeLabel(selectedNode)),
             h('span', { className: 'bf-node-tools' },
-              h('span', { className: 'bf-kind', style: { background: MM_COLOR[selectedVKind] } }, moduleNodeKindLabel(selectedNode, t)),
+              h('span', {
+                className: 'bf-mm-kind-soft',
+                style: {
+                  color: MM_TEXT[selectedVKind],
+                  background: `color-mix(in srgb, ${MM_COLOR[selectedVKind]} 12%, transparent)`,
+                  borderColor: `color-mix(in srgb, ${MM_COLOR[selectedVKind]} 24%, transparent)`,
+                },
+              },
+                h('i', { className: 'bf-dot', style: { background: MM_COLOR[selectedVKind] } }),
+                moduleNodeKindLabel(selectedNode, t)),
               h('button', {
                 className: 'bf-icon-btn', title: t('deselect'), 'aria-label': t('deselect'),
                 onClick: () => setSelectedNodeId(null),
@@ -3252,14 +3390,16 @@ window.__ModuleLoader__.load({
               disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
               title: previewSupported ? t('mmPreview') : t('mmOffline'),
               onClick: () => handlePreviewPage(selectedNode),
-            }, !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
-              stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
+            },
+              h(Icon, { d: ICON.preview, size: 14 }),
+              !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
+                stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
             : null,
-          h('div', { className: 'bf-mm-side-actions' },
+          (selectedChildren.length > 0 || selectedNode.apiRefs?.length > 0) ? h('div', { className: 'bf-mm-side-actions' },
             selectedChildren.length > 0 ? h('button', {
               className: 'bf-btn bf-btn-sm',
               onClick: () => handleFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id),
-            }, focusNodeId === selectedNode.id ? t('mmExitFocus') : t('mmFocusNode')) : null,
+            }, h(Icon, { d: ICON.focus, size: 13 }), focusNodeId === selectedNode.id ? t('mmExitFocus') : t('mmFocusNode')) : null,
             selectedChildren.length > 0 && selectedNode.id !== activeRoot.id ? h('button', {
               className: 'bf-btn bf-btn-sm',
               onClick: () => toggleExpand(selectedNode.id),
@@ -3267,12 +3407,14 @@ window.__ModuleLoader__.load({
             selectedNode.apiRefs?.length > 0 ? h('button', {
               className: 'bf-btn bf-btn-sm',
               onClick: () => handleSelectNode(selectedNode.apiRefs[0]),
-            }, t('mmApiRefs')) : null),
+            }, t('mmApiRefs')) : null) : null,
           selectedNode.alsoUsedIn?.length > 0
             ? h('div', { className: 'bf-summary' }, `${t('mmAlsoUsedIn')}: ${selectedNode.alsoUsedIn.join(', ')}`)
             : null,
           selectedChildren.length > 0 ? h('div', { className: 'bf-files' },
-            h('div', { className: 'bf-section-label' }, `${t('mmSubNodes')} (${selectedChildren.length})`),
+            h('div', { className: 'bf-section-label' },
+              h('span', null, t('mmSubNodes')),
+              h('span', { className: 'bf-count' }, String(selectedChildren.length))),
             h('div', { className: 'bf-mm-children-list' },
               selectedChildren.map((child) => h('button', {
                 key: child.id,
@@ -3286,11 +3428,19 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'bf-mm-row-name' }, nodeLabel(child)),
                 h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(child, t)))))) : null),
         h('div', { className: 'bf-card bf-card-grow' },
-          h('div', { className: 'bf-section-label' }, `${t('mmFilesSection')} (${currentFiles?.total ?? '…'})`),
+          h('div', { className: 'bf-section-label' },
+            h('span', null, t('mmFilesSection')),
+            h('span', { className: 'bf-count' }, String(currentFiles?.total ?? '…'))),
           groupedFiles.map(([groupLabel, groupItems]) => h('div', { key: groupLabel, className: 'bf-mm-file-group' },
-            h('div', { className: 'bf-mm-file-group-head' }, `${groupLabel} · ${groupItems.length}`),
+            h('div', { className: 'bf-mm-file-group-head' },
+              h('span', null, groupLabel),
+              h('span', { className: 'bf-mm-file-group-count' }, `· ${groupItems.length}`)),
             groupItems.map((item) => {
               const loc = item.line ? `${item.file}:${item.line}` : item.file;
+              const { dir, base } = splitFilePath(item.file);
+              const baseLoc = item.line ? `${base}:${item.line}` : base;
+              const isStale = stale(item);
+              const statusCls = isStale || item.status === 'missing' ? ' is-warn' : item.status === 'located' ? ' is-ok' : '';
               return h('div', { key: item.id || loc, className: 'bf-mm-file-row' },
                 h('div', { className: 'bf-mm-file-head' },
                   h('button', {
@@ -3298,15 +3448,17 @@ window.__ModuleLoader__.load({
                     disabled: item.status === 'missing' || item.status === 'unchecked',
                     title: `${t('openFile')}\n${loc}`,
                     onClick: () => openFile(item.file),
-                  }, loc),
+                  }, baseLoc),
                   h('span', { className: 'bf-mm-file-actions' },
-                    h('span', { className: 'bf-mm-tag' }, stale(item) ? t('mmStale') :
+                    h('span', { className: `bf-mm-tag${statusCls}` }, isStale ? t('mmStale') :
                       t(({ located: 'mmLocated', missing: 'mmMissing' })[item.status] || 'mmUnverified')),
                     h('button', {
-                      className: 'bf-btn bf-btn-sm bf-btn-ghost',
-                      title: t('mmCopyLoc'),
+                      className: 'bf-icon-btn',
+                      title: copiedLoc === loc ? t('mmCopiedLoc') : t('mmCopyLoc'),
+                      'aria-label': t('mmCopyLoc'),
                       onClick: () => copyLocation(item.file, item.line),
-                    }, copiedLoc === loc ? t('mmCopiedLoc') : t('mmCopy')))),
+                    }, h(Icon, { d: copiedLoc === loc ? ICON.check : ICON.copy, size: 13 })))),
+                dir ? h('div', { className: 'bf-mm-file-dir', title: item.file }, dir) : null,
                 item.symbol || item.service || item.responsibility
                   ? h('span', { className: 'bf-mm-meta' },
                     [item.symbol, item.service, item.responsibility].filter(Boolean).join(' · '))
@@ -3328,25 +3480,29 @@ window.__ModuleLoader__.load({
           primary: !dialog.destructive, onConfirm: () => { setDialog(null); dialog.confirm(); },
           onCancel: () => setDialog(null),
         }) : null,
-        h('div', { className: 'bf-ask' },
-          modeCheckbox,
-          h('textarea', {
-            className: 'bf-input',
-            rows: 2,
-            value: instruction, disabled: Boolean(mmBusy), maxLength: 4000,
+        h('div', { className: 'bf-mm-command' },
+          h('input', {
+            type: 'text',
+            className: 'bf-mm-cmd-input',
+            value: instruction,
+            disabled: Boolean(mmBusy),
+            maxLength: 4000,
             placeholder: t('mmInstructionHint'),
             onChange: (event) => setInstruction(event.target.value),
+            onKeyDown: (event) => {
+              if (event.key === 'Enter' && mmBusy === '' && projectPath !== '') plan('generate');
+            },
           }),
           isLongJob
             ? h('button', {
-              className: 'bf-btn bf-btn-primary bf-btn-ask',
+              className: 'bf-btn bf-btn-primary bf-mm-cmd-btn',
               disabled: true,
             }, `${t(mmBusy === 'update' ? 'mmUpdating' : 'mmGenerating')} ${elapsed}s`)
             : h('button', {
-              className: 'bf-btn bf-btn-primary bf-btn-ask',
+              className: 'bf-btn bf-btn-primary bf-mm-cmd-btn',
               disabled: mmBusy !== '' || projectPath === '',
               onClick: () => plan('generate'),
-            }, t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
+            }, h(Icon, { d: ICON.refresh, size: 13 }), t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
         isLongJob ? h(ModuleProgressCard, {
           progress: liveProgress, elapsed, onCancel: () => action.current?.abort(), t,
         }) : null,
@@ -3367,33 +3523,43 @@ window.__ModuleLoader__.load({
               ? h('option', { value: '' }, t('mmDefaultMap'))
               : maps.map((item) => h('option', { key: item.mapId, value: item.mapId },
                 item.corrupt ? t('mmCorrupt') : item.instruction?.slice(0, 48) || t('mmDefaultMap')))),
-          snapshot ? h('span', { className: 'bf-count' }, t('mmVersion', { v: snapshot.version })) : null,
+          snapshot ? h('span', { className: 'bf-mm-pill-meta' }, t('mmVersion', { v: snapshot.version })) : null,
+          snapshot ? h('span', { className: 'bf-mm-pill-meta is-mono' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
+          checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
+            ? h('span', { className: 'bf-mm-pill-meta is-clean' }, t('mmClean')) : null,
+          h('span', { className: 'bf-spacer' }),
           h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '' || projectPath === '' || snapshot === null,
             onClick: handleCheckUpdates,
-          }, mmBusy === 'check' ? t('mmChecking') : t('mmCheckUpdates')),
+          }, h(Icon, { d: ICON.refresh, size: 12 }), mmBusy === 'check' ? t('mmChecking') : t('mmCheckUpdates')),
           snapshot?.canUndo ? h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '',
             onClick: () => handleDelete('undo'),
-          }, t('mmUndo')) : null,
+          }, h(Icon, { d: ICON.undo, size: 12 }), t('mmUndo')) : null,
           mmBusy && !isLongJob ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
             t('mmBusy') + ' · ' + t('cancel')) : null,
-          snapshot ? h('span', { className: 'bf-count' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
-          checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
-            ? h('span', { className: 'bf-count' }, t('mmClean')) : null,
-          h('span', { className: 'bf-spacer' }),
-          activeMapId ? h('button', {
-            className: 'bf-btn bf-btn-sm bf-btn-ghost',
-            disabled: mmBusy !== '',
-            onClick: () => handleDelete('map'),
-          }, t('mmDeleteMap')) : null,
-          maps.length ? h('button', {
-            className: 'bf-btn bf-btn-sm bf-btn-ghost bf-text-danger',
-            disabled: mmBusy !== '',
-            onClick: () => handleDelete('project'),
-          }, t('mmDeleteProject')) : null),
+          (activeMapId || maps.length > 0) ? h('span', { className: 'bf-mm-more' },
+            h('button', {
+              className: 'bf-btn bf-btn-sm bf-btn-ghost',
+              title: t('mmMoreActions'),
+              'aria-label': t('mmMoreActions'),
+              'aria-haspopup': 'menu',
+              'aria-expanded': moreOpen,
+              disabled: mmBusy !== '',
+              onClick: (event) => { event.stopPropagation(); setMoreOpen((open) => !open); },
+            }, h(Icon, { d: ICON.more, size: 14 })),
+            moreOpen ? h('div', { className: 'bf-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
+              activeMapId ? h('button', {
+                role: 'menuitem',
+                onClick: () => { setMoreOpen(false); handleDelete('map'); },
+              }, h(Icon, { d: ICON.trash, size: 13 }), t('mmDeleteMap')) : null,
+              maps.length > 0 ? h('button', {
+                role: 'menuitem',
+                className: 'bf-text-danger',
+                onClick: () => { setMoreOpen(false); handleDelete('project'); },
+              }, h(Icon, { d: ICON.trash, size: 13 }), t('mmDeleteProject')) : null) : null) : null),
         mmError || previewError ? h('div', { className: 'bf-error', role: 'alert' },
           h('div', { className: 'bf-error-main' },
             h('span', { className: 'bf-error-text' }, mmError || previewError),
@@ -3443,7 +3609,8 @@ window.__ModuleLoader__.load({
                       key: mode, role: 'tab', 'aria-selected': viewMode === mode,
                       className: `bf-view${viewMode === mode ? ' is-on' : ''}`,
                       onClick: () => setViewMode(mode),
-                    }, t(mode === 'graph' ? 'mmViewGraph' : 'mmViewList')))),
+                    }, h(Icon, { d: mode === 'graph' ? ICON.graph : ICON.list, size: 12 }), t(mode === 'graph' ? 'mmViewGraph' : 'mmViewList')))),
+                  viewMode === 'graph' ? h('span', { className: 'bf-mm-tsep', 'aria-hidden': true }) : null,
                   viewMode === 'graph' ? h('div', { className: 'bf-views' },
                     [
                       [1, t('mmDepth1')],
@@ -3466,13 +3633,22 @@ window.__ModuleLoader__.load({
                         className: `bf-mm-crumb${idx === breadcrumbs.length - 1 ? ' is-here' : ''}`,
                         onClick: () => { if (idx < breadcrumbs.length - 1) handleFocusNode(crumb.id); },
                       }, nodeLabel(crumb))))) : null,
-                  h('input', {
-                    type: 'search',
-                    className: 'bf-mm-search-inline',
-                    value: search,
-                    placeholder: t('mmSearchHint'),
-                    onChange: (event) => setSearch(event.target.value),
-                  }),
+                  h('div', { className: 'bf-mm-search' },
+                    h(Icon, { d: ICON.search, size: 12 }),
+                    h('input', {
+                      type: 'text',
+                      value: search,
+                      placeholder: t('mmSearchHint'),
+                      'aria-label': t('mmSearchHint'),
+                      onChange: (event) => setSearch(event.target.value),
+                    }),
+                    search ? h('button', {
+                      type: 'button',
+                      className: 'bf-mm-search-clear',
+                      title: t('mmClearSearch'),
+                      'aria-label': t('mmClearSearch'),
+                      onClick: () => setSearch(''),
+                    }, '×') : null),
                   h('span', { className: 'bf-spacer' }),
                   viewMode === 'graph' ? h('div', { className: 'bf-legend' },
                     [
@@ -4204,7 +4380,9 @@ window.__ModuleLoader__.load({
               t('pageTitle')),
             h('span', { className: 'bf-project' },
               h('span', { className: 'bf-chip', title: projectPath }, projectPath === '' ? t('noProject') : shortPath(projectPath)),
-              h('button', { className: 'bf-btn bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick'))),
+              h('button', { className: 'bf-btn bf-btn-sm bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick'))),
+            h('span', { className: 'bf-head-sep', 'aria-hidden': true }),
+            modeCheckbox,
             h('span', { className: 'bf-spacer' }),
             mmEnabled ? null : h('div', { className: 'bf-steps' },
               [t('step1'), t('step2'), t('step3'), t('step4')].map((label, index) => h('span', {
@@ -4223,11 +4401,10 @@ window.__ModuleLoader__.load({
               : null)),
           h('div', { className: 'bf-body' },
             mmEnabled
-              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, modeCheckbox, t })
+              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, t })
               : h(React.Fragment, null,
                 h('div', { className: 'bf-main' },
                   h('div', { className: 'bf-ask' },
-                    modeCheckbox,
                     h('textarea', {
                   className: 'bf-input', value: business, rows: 2,
                   placeholder: t('businessHint'),
