@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Business Flow Analyst",
-    "description": "Analyze a local project's data business flow with the configured model, draw it as a topology graph, and turn node requirements into precise session prompts."
+    "description": "Analyze business flows or map modules, pages, features and files. Save maps locally, update changed files and open pages with Page Preview."
   }
 }

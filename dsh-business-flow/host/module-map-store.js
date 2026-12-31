@@ -1,0 +1,216 @@
+/**
+ * Each map has one publication point. Current data, undo data and the optional paused
+ * generation must change together, even if a rename fails. The menu is derived from
+ * these files, so a second index write cannot turn a successful commit into an error.
+ */
+import * as disk from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import {
+  MAP_ID_RE, assertValidMapId, baselineFingerprint, moduleMapError, projectRootHash,
+  storageKeyFor, validateMapSnapshot,
+} from './module-map-schema.js';
+
+export function defaultModulesBaseDir(env = process.env) {
+  return join(env.DSH_HOME || join(homedir(), '.dsh'), 'business-flow', 'modules');
+}
+
+const corrupt = (message) => moduleMapError('corrupt_snapshot', message, 500);
+const conflict = () => moduleMapError('version_conflict', 'Module map changed. Check for updates again.', 409);
+
+export function createModuleMapStore(deps = {}) {
+  const baseDir = deps.baseDir ?? defaultModulesBaseDir();
+  const fs = { ...disk, ...deps.fs };
+  const now = deps.now ?? Date.now;
+  const resolveProjectDir = (root) => join(baseDir, projectRootHash(root));
+
+  function pathsForMap(root, id) {
+    const mapId = assertValidMapId(id);
+    const projectDir = resolveProjectDir(root);
+    const mapDir = join(projectDir, mapId);
+    return { projectDir, mapDir, mapId, snapshotFile: join(mapDir, 'snapshot.json') };
+  }
+
+  function resolveStoragePaths(root, instruction = '') {
+    const key = storageKeyFor(root, instruction);
+    return { ...key, ...pathsForMap(root, key.mapId) };
+  }
+
+  async function checkEntry(path, directory) {
+    try {
+      const info = await fs.lstat(path);
+      if (directory ? !info.isDirectory() : !info.isFile()) throw corrupt('Unexpected file type in map storage: ' + path);
+      return true;
+    } catch (error) {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    }
+  }
+
+  function verify(snapshot, root, id) {
+    const result = validateMapSnapshot(snapshot);
+    if (!result.valid) throw corrupt('Invalid module map: ' + result.errors.slice(0, 3).join(', '));
+    if (snapshot.realRoot !== root || snapshot.mapId !== id || storageKeyFor(root, snapshot.instruction).mapId !== id) {
+      throw corrupt('Map identity does not match its storage slot');
+    }
+    return snapshot;
+  }
+
+  async function read(root, id) {
+    const paths = pathsForMap(root, id);
+    const empty = { formatVersion: 1, current: null, previous: null, draft: null };
+    if (!await checkEntry(paths.projectDir, true) || !await checkEntry(paths.mapDir, true)
+      || !await checkEntry(paths.snapshotFile, false)) return empty;
+    let data;
+    try {
+      data = JSON.parse(await fs.readFile(paths.snapshotFile, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return empty;
+      throw corrupt('Cannot read module map ' + id + (error.code ? ' (' + error.code + ')' : ' (invalid JSON)'));
+    }
+    if (data?.formatVersion !== 1 || (!data.current && !data.draft)) throw corrupt('Unrecognized module map: ' + id);
+    if (data.current !== null) verify(data.current, root, id);
+    if (data.previous !== null) verify(data.previous, root, id);
+    if (data.draft !== null && (data.draft?.formatVersion !== 1 ||
+        data.draft.realRoot !== root || data.draft.mapId !== id ||
+        !Array.isArray(data.draft.rows) || !Number.isInteger(data.draft.next) ||
+        storageKeyFor(root, data.draft.instruction).mapId !== id)) throw corrupt('Invalid module map draft: ' + id);
+    return data;
+  }
+
+  async function publish(root, id, data, signal) {
+    const { mapDir, snapshotFile } = pathsForMap(root, id);
+    await fs.mkdir(mapDir, { recursive: true, mode: 0o700 });
+    await checkEntry(mapDir, true);
+    const tmp = snapshotFile + '.' + randomUUID() + '.tmp';
+    try {
+      await fs.writeFile(tmp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx', signal });
+      signal?.throwIfAborted();
+      await fs.rename(tmp, snapshotFile);
+    } catch (error) {
+      await fs.rm(tmp, { force: true });
+      throw error;
+    }
+  }
+
+  // Project deletes and map publications use the same short critical section.
+  // Scanning and LLM calls always happen outside this lock.
+  async function locked(root, callback) {
+    const projectDir = resolveProjectDir(root);
+    await fs.mkdir(projectDir, { recursive: true, mode: 0o700 });
+    await checkEntry(projectDir, true);
+    const lock = join(projectDir, '.lock');
+    try {
+      await fs.writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      throw moduleMapError('lock_busy', 'Map storage is busy. Check the owner of ' + lock + ' if this persists.', 409);
+    }
+    try {
+      return await callback(projectDir);
+    } finally {
+      await fs.unlink(lock);
+    }
+  }
+
+  async function mapIds(projectDir) {
+    if (!await checkEntry(projectDir, true)) return [];
+    const entries = await fs.readdir(projectDir, { withFileTypes: true });
+    return entries.filter((entry) => entry.isDirectory() && MAP_ID_RE.test(entry.name)).map(entry => entry.name);
+  }
+
+  async function removeMap(root, id) {
+    const { snapshotFile, mapDir } = pathsForMap(root, id);
+    if (!await checkEntry(mapDir, true) || !await checkEntry(snapshotFile, false)) return false;
+    await fs.unlink(snapshotFile);
+    try {
+      await fs.rmdir(mapDir);
+    } catch (error) {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error;
+    }
+    return true;
+  }
+
+  return {
+    baseDir, resolveStoragePaths, resolveProjectDir,
+    async listMaps(root) {
+      const maps = [];
+      for (const id of await mapIds(resolveProjectDir(root))) {
+        try {
+          const { current, draft, updatedAt } = await read(root, id);
+          if (!current && !draft) continue;
+          maps.push({
+            mapId: id, instruction: current?.instruction ?? draft?.instruction ?? '',
+            version: current?.version ?? 0, generatedAt: current?.generatedAt ?? '',
+            updatedAt, scanState: current?.baseline.scanState, nodeCount: current?.nodes.length ?? 0,
+            hasDraft: Boolean(draft), corrupt: false,
+          });
+        } catch (error) {
+          if (error.code !== 'corrupt_snapshot') throw error;
+          maps.push({ mapId: id, instruction: '', version: 0, updatedAt: '', corrupt: true, error: error.code });
+        }
+      }
+      maps.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+      return { maps, lastUsedMapId: maps.find(m => !m.corrupt && m.version)?.mapId ?? maps[0]?.mapId ?? null };
+    },
+    async readSnapshot(root, id) {
+      const { current, previous } = await read(root, id);
+      return current && { ...current, canUndo: Boolean(previous) };
+    },
+    async readBackup(root, id) { return (await read(root, id)).previous; },
+    async readDraft(root, id) { return (await read(root, id)).draft; },
+    async commitSnapshot(root, id, snapshot, options = {}) {
+      return locked(root, async () => {
+        const { current } = await read(root, id);
+        if (options.expectedVersion !== undefined && options.expectedVersion !== (current?.version ?? 0)) throw conflict();
+        if (options.expectedFingerprint !== undefined && current &&
+            options.expectedFingerprint !== baselineFingerprint(current.baseline)) throw conflict();
+        if (options.instruction !== undefined && snapshot.instruction !== options.instruction) throw conflict();
+        if (snapshot.version !== (current?.version ?? 0) + 1) throw conflict();
+        verify(snapshot, root, id);
+        const { canUndo, ...next } = snapshot;
+        await publish(root, id, { formatVersion: 1, current: next, previous: current,
+          draft: null, updatedAt: new Date(now()).toISOString() }, options.signal);
+        return { ...next, canUndo: Boolean(current) };
+      });
+    },
+    async saveDraft(root, id, draft, signal) {
+      return locked(root, async () => {
+        const data = await read(root, id);
+        if (draft.baseVersion !== undefined && (draft.baseVersion ?? 0) !== (data.current?.version ?? 0)) throw conflict();
+        const updatedAt = new Date(now()).toISOString();
+        const stored = { ...draft, formatVersion: 1, realRoot: root, mapId: id, updatedAt };
+        await publish(root, id, { ...data, draft: stored, updatedAt: data.updatedAt ?? updatedAt }, signal);
+        return stored;
+      });
+    },
+    async undoSnapshot(root, id, options = {}) {
+      return locked(root, async () => {
+        const { current, previous } = await read(root, id);
+        if (!current || !previous) throw moduleMapError('map_not_found', 'No previous map to restore', 404);
+        if (options.expectedVersion !== undefined && options.expectedVersion !== current.version) throw conflict();
+        const updatedAt = new Date(now()).toISOString();
+        const restored = { ...previous, version: current.version + 1, restoredAt: updatedAt };
+        await publish(root, id, { formatVersion: 1, current: restored, previous: null, draft: null, updatedAt });
+        return { ...restored, canUndo: false };
+      });
+    },
+    async deleteMap(root, id, options = {}) {
+      assertValidMapId(id);
+      return locked(root, async () => {
+        if (options.expectedVersion !== undefined && (await read(root, id)).current?.version !== options.expectedVersion) {
+          throw conflict();
+        }
+        return { removed: await removeMap(root, id), mapId: id };
+      });
+    },
+    async deleteProjectMaps(root) {
+      return locked(root, async dir => {
+        let removedCount = 0;
+        for (const id of await mapIds(dir)) if (await removeMap(root, id)) removedCount++;
+        return { removed: removedCount > 0, removedCount };
+      });
+    },
+  };
+}

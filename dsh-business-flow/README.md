@@ -5,6 +5,12 @@
 把这项业务的**数据业务流程**画成拓扑图；再选中图上的某个节点写下粗略需求，插件会把它改写成一段
 可以直接交给 Agent 执行的**精准实现 prompt**，并能一键在该项目里新建会话。
 
+## 按模块梳理整个系统
+
+勾选后先读本地地图。首次生成时可以写「按业务能力划分，实时预览、录像回放、设备管理分开，视频网关单列」。确认范围后，模型会按模块归纳主要页面、功能和中间件，将有实现证据的后端 API 合并展示。选中节点可查看相关文件，已核实的页面可用 Page Preview 打开。
+
+地图按项目和指令分开保存。打开、回到窗口或手动检查时，会提示本地 Git、SVN 更新和未跟踪文件的变化。确认增量更新才提交变化线索。可以撤销上次更新，或单独清除地图。详见[检查范围、调用费用与预览条件](docs/module-map-contract.md)。
+
 ## 功能
 
 - **业务逻辑图**默认展示入口、动作、判断和结束。判断节点用菱形表示，连线标出条件、动作和目标状态，支持有条件的回环。选中节点可查看操作角色、状态变化和各分支去向。图最多显示 40 个节点、80 条连线，超限时提示结果有截断。
@@ -37,7 +43,7 @@
 - **服务自检**：面板会显示默认模型是否已配置以及 provider / model 名称；未配置时给出提示。
 - 中英双语界面。
 
-## 工作方式
+## 流程模式的工作方式
 
 1. Host 端先在本地预扫描项目：跳过 `node_modules`、`.git`、`dist`、`build`、`target`、`.venv`
    等目录，按文件名挑出 controller / service / route / mapper / schema / migration / auth / config
@@ -76,6 +82,7 @@
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| POST | `/modules/*` | [模块地图的读取、检查、生成与清理](docs/module-map-contract.md#host-路由) |
 | GET | `/ping` | 默认模型是否已配置，以及 provider / model |
 | POST | `/analyze` | `{projectPath, business, sessionId?}` → 拓扑图 |
 | POST | `/draft` | `{projectPath, business, node, graph, requirement, sessionId?}` → `{prompt}` |
@@ -86,6 +93,8 @@
 | POST | `/history/clear` | 清空历史 |
 
 ## 数据位置
+
+- 模块地图和上一版、草稿保存在 `$DSH_HOME/business-flow/modules/`，默认使用 `~/.dsh/business-flow/modules/`。
 
 - 历史记录：`$DSH_HOME/business-flow/history.json`（默认 `~/.dsh/business-flow/history.json`；原子写入；文件损坏时会拒绝写入，避免覆盖丢失）
 - 改名前（`bizflow`）的 `~/.dsh/bizflow/history.json` 会在首次读取历史时移动到新位置；新文件已存在时不会覆盖

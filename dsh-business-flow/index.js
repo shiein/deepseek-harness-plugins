@@ -16,6 +16,7 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { isLoopbackRequest } from './host/loopback.js';
+import { createModuleMapRoutes } from './host/module-map-router.js';
 
 /** Hard dependency: the browser HTTP carrier that serves the Web GUI this page renders in. */
 export const inject = ['webServer'];
@@ -1268,7 +1269,7 @@ async function readJsonBody(request, limit = MAX_BODY_BYTES) {
   }
 }
 
-export function apply(ctx) {
+export function apply(ctx, options = {}) {
   /** sessionId → live analysis Session, oldest use first. */
   const liveSessions = new Map();
   // One route per path: the carrier keys exact routes by path, so methods are
@@ -1283,6 +1284,14 @@ export function apply(ctx) {
     ['/history/delete', ['POST'], async (body) => handleHistoryDelete(body)],
     ['/history/clear', ['POST'], async () => handleHistoryDelete({ all: true })],
     ['/open-file', ['POST'], async (body) => handleOpenFile(body)],
+    ...createModuleMapRoutes(ctx, {
+      resolveProjectPath,
+      realRootOf: realpath,
+      openFile: handleOpenFile,
+      isSecretFile,
+      redactSecrets,
+      ...options?.moduleMapDeps,
+    }),
   ];
 
   ctx.effect(() => {
@@ -1314,8 +1323,10 @@ export function apply(ctx) {
             writeJson(response, 200, { ok: true, ...payload });
           } catch (error) {
             const status = error && error.status ? error.status : 500;
+            const code = suffix.startsWith('/modules/') && typeof error?.code === 'string' && error.code
+              ? error.code : 'internal';
             const message = error instanceof Error ? error.message : String(error);
-            writeJson(response, status, { ok: false, error: { code: 'internal', message } });
+            writeJson(response, status, { ok: false, error: { code, message } });
           }
         },
         }));

@@ -220,6 +220,62 @@ window.__ModuleLoader__.load({
       step2: 'Business',
       step3: 'Flow',
       step4: 'Refine',
+      // Module map mode
+      mmToggle: 'Map whole system by module',
+      mmToggleHint: 'Switch to the independent system module tree view (reads local cache first, 0 model calls)',
+      mmInstructionHint: 'Optional grouping instruction, e.g. "Group by business capability, split live view and playback, list gateway separately, ignore demo apps"',
+      mmMapSelect: 'Project maps',
+      mmDefaultMap: 'Default map',
+      mmCheckUpdates: 'Check updates',
+      mmChecking: 'Checking…',
+      mmGenerate: 'Generate module map',
+      mmGenerating: 'Generating…',
+      mmUpdate: 'Incremental update',
+      mmUpdating: 'Updating…',
+      mmViewDiff: 'View changes',
+      mmLater: 'Later',
+      mmUndo: 'Undo last update',
+      mmDeleteMap: 'Clear current map',
+      mmDeleteProject: 'Delete all module data',
+      mmSearchHint: 'Filter modules, pages, or features…',
+      mmTreeTitle: 'Business modules & features',
+      mmSelectNode: 'Select a module, page, or feature to inspect its files and evidence.',
+      mmEmptyTitle: 'No module map for this project yet',
+      mmEmptyHint: 'Pick a project and click Generate to build a local module tree. Toggling, browsing, and local checks make 0 model calls.',
+      mmNoProjectHint: 'Choose a project directory first to view or generate its module map.',
+      mmVersion: 'Local v{v}',
+      mmChangesSummary: 'Found {n} file changes',
+      mmKindModule: 'Module',
+      mmKindPage: 'Page',
+      mmKindFeature: 'Feature',
+      mmKindApiSummary: 'Summary',
+      mmTagMiddleware: 'Middleware',
+      mmPreview: 'Preview with Page Preview',
+      mmPreviewUnavailable: 'Page Preview unavailable',
+      mmCopyLoc: 'Copy file:line',
+      mmCopiedLoc: 'Copied',
+      mmAlsoUsedIn: 'Also used in',
+      mmApiRefs: 'Related backend APIs',
+      mmUncovered: 'Unclassified & uncovered scope',
+      mmExcluded: 'Excluded scope',
+      mmFilesSection: 'Related files',
+      mmLoadMoreFiles: 'Load more files',
+      mmNeedsVerification: 'Needs verification',
+      mmEstimate: 'Send redacted clues for {n} files to {model} in {batches} batches, about {chars} input characters.',
+      mmConfirm: 'Confirm', mmContinue: 'Continue analysis', mmRebuild: 'Rebuild this map',
+      mmDeleteConfirm: 'Delete module data for “{name}”, including drafts and the previous version? Flow history is kept.',
+      mmUndoConfirm: 'Restore the previous version of “{name}” and its file fingerprints?',
+      mmLocalOnly: 'Apply file changes locally without calling a model.',
+      mmImpact: 'Affected modules include {list}', mmRemaining: 'After this run {n} batches will await confirmation.',
+      mmPartial: 'Partial scan. Unconfirmed deletions are ignored.', mmClean: 'Local files checked · No changes',
+      mmConflict: 'Repository changed. Create a separate map with a new instruction.',
+      mmPreviewFail: 'Preview could not start. Check Page Preview and the file version.',
+      mmPanelTimeout: 'Target session did not mount in time.', mmCorrupt: 'Unreadable map',
+      mmCopy: 'Copy', mmStale: 'Changed', mmDraft: 'Saved progress · Continue when ready',
+      mmLocal: 'Local files', mmMissing: 'Missing', mmUnverified: 'Unverified', mmLocated: 'Located',
+      mmRole_page_entry: 'Page entry', mmRole_service: 'Service', mmRole_gateway: 'Gateway', mmRole_route: 'Route',
+      mmRole_task: 'Task', mmRole_api: 'Backend API', mmRole_config: 'Configuration', mmRole_other: 'Related file',
+      mmApiName: 'Backend APIs', mmBusy: 'Preparing…', mmOffline: 'No compatible Page Preview plugin. You can still open the file.',
     };
     const ZH = {
       legendDecision: '判断', legendEnd: '结束', expand: '展开内部流程', back: '返回上一级',
@@ -364,6 +420,62 @@ window.__ModuleLoader__.load({
       step2: '业务',
       step3: '流程',
       step4: '细化',
+      // 系统模块地图模式
+      mmToggle: '按模块梳理整个系统',
+      mmToggleHint: '切换到独立的系统模块树视图（先读本地缓存，不调用模型）',
+      mmInstructionHint: '可选划分指令（可留空），例如「按业务能力分组，分开实时预览和录像回放，网关单列，忽略演示工程」',
+      mmMapSelect: '本项目地图',
+      mmDefaultMap: '默认地图',
+      mmCheckUpdates: '检查更新',
+      mmChecking: '检查中…',
+      mmGenerate: '生成模块地图',
+      mmGenerating: '生成中…',
+      mmUpdate: '增量更新',
+      mmUpdating: '更新中…',
+      mmViewDiff: '查看差异',
+      mmLater: '稍后',
+      mmUndo: '撤销上次更新',
+      mmDeleteMap: '清除当前地图',
+      mmDeleteProject: '删除本项目模块数据',
+      mmSearchHint: '搜索模块、页面或功能…',
+      mmTreeTitle: '业务模块与功能',
+      mmSelectNode: '点击左侧模块、页面或功能查看详情、相关文件与证据状态。',
+      mmEmptyTitle: '当前项目尚未生成模块地图',
+      mmEmptyHint: '选择项目后点击“生成模块地图”开始梳理。勾选、看旧图、搜索和本地检查均不调用模型。',
+      mmNoProjectHint: '请先选择项目目录，再查看或生成系统模块地图。',
+      mmVersion: '本地版本 {v}',
+      mmChangesSummary: '发现 {n} 个文件变化',
+      mmKindModule: '模块',
+      mmKindPage: '页面',
+      mmKindFeature: '功能',
+      mmKindApiSummary: '汇总',
+      mmTagMiddleware: '中间件',
+      mmPreview: '用 Page Preview 预览',
+      mmPreviewUnavailable: 'Page Preview 不可用',
+      mmCopyLoc: '复制 file:line',
+      mmCopiedLoc: '已复制',
+      mmAlsoUsedIn: '也用于',
+      mmApiRefs: '关联后端 API',
+      mmUncovered: '未归类与未覆盖范围',
+      mmExcluded: '排除范围',
+      mmFilesSection: '相关文件',
+      mmLoadMoreFiles: '加载更多文件',
+      mmNeedsVerification: '待核实',
+      mmEstimate: '本次向 {model} 发送 {n} 个文件的脱敏线索，分 {batches} 批，预计输入约 {chars} 字符。',
+      mmConfirm: '确认', mmContinue: '继续分析', mmRebuild: '重建当前地图',
+      mmDeleteConfirm: '删除「{name}」的模块数据、草稿和上一版？流程历史会保留。',
+      mmUndoConfirm: '将「{name}」及文件指纹一同恢复到上一版？',
+      mmLocalOnly: '本次仅在本地应用文件变更，不调用模型。',
+      mmImpact: '可能影响 {list}', mmRemaining: '本次结束后还剩 {n} 批，需再次确认。',
+      mmPartial: '扫描范围不完整，未确认的删除不会生效。', mmClean: '已检查本地文件，暂无变化',
+      mmConflict: '仓库身份已变化，请使用新指令单独建图。',
+      mmPreviewFail: '预览未启动，请检查 Page Preview 状态和文件版本。',
+      mmPanelTimeout: '等待目标会话挂载超时。', mmCorrupt: '地图无法读取',
+      mmCopy: '复制', mmStale: '有变更', mmDraft: '进度已保存在本地，可继续分析',
+      mmLocal: '按本地文件检查', mmMissing: '缺失', mmUnverified: '待核实', mmLocated: '已定位',
+      mmRole_page_entry: '页面入口', mmRole_service: '服务', mmRole_gateway: '网关', mmRole_route: '路由',
+      mmRole_task: '任务', mmRole_api: '后端接口', mmRole_config: '配置', mmRole_other: '相关文件',
+      mmApiName: '后端 API 接口', mmBusy: '准备中…', mmOffline: '未连接兼容的 Page Preview，仍可打开文件。',
     };
 
     /** Raw kind colours: CSS token defaults and Mermaid export (which cannot read CSS variables). */
@@ -718,6 +830,67 @@ window.__ModuleLoader__.load({
         .bf-side { width: 260px; }
         .bf-chip { max-width: 22ch; }
       }
+      /* Module map */
+      .bf-mm-toggle { display: inline-flex; align-items: center; gap: 6px; padding: 0 10px;
+        border-radius: 9px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-layer-1, #fafbfc); font-size: 12px; font-weight: 500;
+        color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer; white-space: nowrap; user-select: none; }
+      .bf-mm-toggle.is-on { border-color: color-mix(in srgb, var(--bf-accent) 50%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-base, #fff)); color: var(--bf-accent); }
+      .bf-mm-toggle input { margin: 0; accent-color: var(--bf-accent); cursor: pointer; }
+      .bf-mm-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+      .bf-mm-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+        padding: 0 16px 8px; font-size: 12px; }
+      .bf-mm-select { height: 28px; max-width: 240px; padding: 0 8px; border-radius: 7px; font: inherit; font-size: 12px;
+        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-layer-1, #fafbfc); color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+        margin: 0 16px 8px; padding: 8px 12px; border-radius: 9px; font-size: 12px;
+        border: 1px solid color-mix(in srgb, var(--bf-accent) 32%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 7%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
+      .bf-mm-split { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 16px 14px; }
+      .bf-mm-tree-pane { flex: 1; min-width: 240px; min-height: 0; display: flex; flex-direction: column;
+        border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background: var(--dsw-alias-bg-layer-1, #fafbfc); overflow: hidden; }
+      .bf-mm-tree-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+        border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-mm-search { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; font: inherit; font-size: 12px;
+        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+      .bf-mm-row { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 7px;
+        padding: 6px 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .bf-mm-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
+      .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 12%, transparent); font-weight: 600; }
+      .bf-mm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
+      .bf-mm-tag { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600;
+        background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.06)); color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-tag.is-warn { color: var(--dsw-alias-state-warn-primary, #9a6700);
+        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d4a72c) 14%, transparent); }
+      .bf-mm-uncovered { flex: none; padding: 8px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a);
+        border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-mm-detail { width: 380px; flex: none; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
+        padding: 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background: var(--dsw-alias-bg-layer-1, #fafbfc); }
+      .bf-mm-file-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px;
+        background: var(--dsw-alias-bg-base, #fff); border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
+      .bf-mm-file-row { flex-wrap: wrap; }
+      .bf-mm-meta { flex: 1 0 100%; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 12px/1.6 monospace; margin-top: 6px; }
+      .bf-mm-bar details, .bf-mm-banner details { max-width: 100%; }
+      .bf-mm-wrap summary { cursor: pointer; }
+      .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; }
+      .bf-mm-wrap .bf-dialog { width: min(510px, 100%); }
+      .bf-mm-wrap .bf-mm-file-row .bf-file { overflow-wrap: anywhere; white-space: normal; text-align: left; }
+      @container bfpage (max-width: 670px) {
+        .bf-ask { flex-wrap: wrap; }
+        .bf-ask .bf-input { flex-basis: 100%; order: 3; }
+        .bf-mm-split { flex-direction: column; overflow-y: auto; }
+        .bf-mm-split .bf-mm-tree-pane { min-height: 160px; }
+        .bf-mm-split .bf-mm-detail { width: auto; min-height: 140px; flex: 1; }
+      }
+      .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; }
+      @container bfpage (max-width: 900px) { .bf-mm-detail { width: 290px; } }
     `;
 
     async function api(path, options) {
@@ -742,7 +915,10 @@ window.__ModuleLoader__.load({
         payload = null;
       }
       if (!response.ok || !payload || payload.ok !== true) {
-        throw Object.assign(new Error(payload?.error?.message ?? `HTTP ${response.status}`), { status: response.status });
+        throw Object.assign(
+          new Error(payload?.error?.message ?? `HTTP ${response.status}`),
+          { status: response.status, code: payload?.error?.code ?? '' },
+        );
       }
       return payload;
     }
@@ -1734,7 +1910,7 @@ window.__ModuleLoader__.load({
         }));
     }
 
-    function ConfirmDialog({ title, body, confirmLabel, cancelLabel, busy, exiting, onConfirm, onCancel }) {
+    function ConfirmDialog({ title, body, confirmLabel, cancelLabel, busy, exiting, onConfirm, onCancel, primary }) {
       const cancelRef = useRef(null);
       useEffect(() => {
         cancelRef.current?.focus?.();
@@ -1757,7 +1933,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bf-dialog-body' }, body),
           h('div', { className: 'bf-dialog-foot' },
             h('button', { className: 'bf-btn', ref: cancelRef, onClick: onCancel, disabled: busy }, cancelLabel),
-            h('button', { className: 'bf-btn bf-btn-danger', onClick: onConfirm, disabled: busy }, confirmLabel))));
+            h('button', { className: primary ? 'bf-btn bf-btn-primary' : 'bf-btn bf-btn-danger', onClick: onConfirm, disabled: busy }, confirmLabel))));
     }
 
     function HistoryDrawer({ entries, loading, error, currentId, currentProject, onPick, onAskDelete, onClose, onCompare, comparable, exiting, t }) {
@@ -1878,8 +2054,500 @@ window.__ModuleLoader__.load({
       return [PAGE_STATE.get(key), set];
     }
 
+    // ------------------------------------------------------------------------------------------
+    // Keep the navigation alive when the global panel yields to the target conversation.
+    // Any other navigation cancels the open, including a pending approval.
+    const previewBridge = {
+      scope: null,
+      active: null,
+      async open(project, target, alive, t) {
+        const scope = this.scope;
+        if (!scope || !target) throw new Error(t('mmPreviewUnavailable'));
+        this.active?.abort();
+        const controller = new AbortController();
+        this.active = controller;
+        const { signal } = controller;
+        const mounted = scope.sidebarRight.mounted;
+        let off;
+        let timer;
+        let session;
+        try {
+          const view = await scope.workspaces.create({ path: project });
+          if (!alive() || signal.aborted) return;
+          const id = view?.id ?? view?.workspaceId;
+          if (!id) throw new Error(t('mmPreviewUnavailable'));
+          session = await scope.uiWorkspace.connectWorkspace(id);
+          if (!alive() || signal.aborted || !session) return;
+          const ready = new Promise((resolve, reject) => {
+            timer = setTimeout(() => reject(new Error(t('mmPanelTimeout'))), 15000);
+            signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            let attached = false;
+            const changed = () => {
+              const current = mounted.getSnapshot();
+              if (current === session) { attached = true; resolve(); }
+              else if (attached || current) controller.abort();
+            };
+            off = mounted.subscribe(changed);
+            scope.uiWorkspace.openSession(session);
+            changed();
+          });
+          await ready;
+          clearTimeout(timer);
+          signal.throwIfAborted();
+          const result = await scope.remote.pagePreview.openMappedPage(session, {
+            expectedRealRoot: project, file: target.file, sha256: target.sha256,
+          }, signal);
+          signal.throwIfAborted();
+          if (!result.ok || result.value.status !== 'ok') {
+            const status = result.value?.status ?? 'error';
+            const detail = result.value?.diagnostics?.[0]?.message ?? result.error?.message;
+            throw new Error([t('mmPreviewFail'), status, detail].filter(Boolean).join(' · '));
+          }
+        } catch (error) {
+          if (signal.aborted) return;
+          if (session && mounted.getSnapshot() === session) scope.layout.selectPanel('business-flow');
+          throw error;
+        } finally {
+          clearTimeout(timer);
+          off?.();
+          if (this.active === controller) this.active = null;
+        }
+      },
+    };
+
+    function moduleNodeKindLabel(node, t) {
+      if (node.tags?.includes('middleware')) return t('mmTagMiddleware');
+      return t({ module: 'mmKindModule', page: 'mmKindPage', feature: 'mmKindFeature', api_summary: 'mmKindApiSummary' }[node.kind]);
+    }
+
+    function ModuleMapWorkspace({ projectPath, modeCheckbox, t }) {
+      const cacheKey = 'mm:' + JSON.stringify(projectPath);
+      const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
+      const [instruction, setInstruction] = useState('');
+      const [maps, setMaps] = useState([]);
+      const [snapshot, setSnapshot] = useState(null);
+      const [draftAction, setDraftAction] = useState('');
+      const [selectedNodeId, setSelectedNodeId] = usePersisted(cacheKey + ':node', null);
+      const [expandedIds, setExpandedIds] = usePersisted(cacheKey + ':expanded', []);
+      const [search, setSearch] = usePersisted(cacheKey + ':search', '');
+      const [scrollTop, setScrollTop] = usePersisted(cacheKey + ':scroll', 0);
+      const [checkResult, setCheckResult] = useState(null);
+      const [nodeFiles, setNodeFiles] = useState(null);
+      const [mmBusy, setMmBusy] = useState('');
+      const [mmError, setMmError] = useState('');
+      const [previewError, setPreviewError] = usePersisted(cacheKey + ':previewError', '');
+      const [previewSupported] = usePersisted('mmPreviewSupported', false);
+      const [dialog, setDialog] = useState(null);
+      const [copiedLoc, setCopiedLoc] = useState('');
+      const treeRef = useRef(null);
+      const alive = useRef(true);
+      const action = useRef(null);
+      const checking = useRef(null);
+      const fetching = useRef(null);
+      const clearError = () => { setMmError(''); setPreviewError(''); };
+      const showError = error => { if (error.name !== 'AbortError') setMmError(error.message); };
+      const post = (path, body, signal) => api('/modules/' + path, {
+        method: 'POST', body: { projectPath, ...body }, signal,
+      });
+
+      async function run(key, task) {
+        if (!projectPath || action.current) return;
+        checking.current?.abort();
+        const controller = new AbortController();
+        action.current = controller;
+        setMmBusy(key);
+        clearError();
+        try { await task(controller.signal); }
+        catch (error) { if (!controller.signal.aborted) showError(error); }
+        finally {
+          if (action.current === controller) { setMmBusy(''); action.current = null; }
+        }
+      }
+
+      async function load(signal, preferred) {
+        const listed = await post('list', {}, signal);
+        signal.throwIfAborted();
+        const mapId = listed.maps.find(m => m.mapId === preferred)?.mapId ?? listed.lastUsedMapId ?? '';
+        const info = listed.maps.find(m => m.mapId === mapId);
+        setMaps(listed.maps);
+        setActiveMapId(mapId);
+        setSnapshot(null);
+        setCheckResult(null);
+        setNodeFiles(null);
+        setDraftAction('');
+        setInstruction(info?.instruction ?? '');
+        if (!mapId) return;
+        const payload = await post('get', { mapId }, signal);
+        signal.throwIfAborted();
+        const map = payload.map;
+        setDraftAction(payload.draftAction ?? '');
+        setSnapshot(map);
+        if (!map?.nodes.some(n => n.id === selectedNodeId)) {
+          setSelectedNodeId(null);
+          setExpandedIds(map?.nodes.filter(n => !n.parentId).slice(0, 12).map(n => n.id) ?? []);
+          setScrollTop(0);
+        }
+      }
+
+      useEffect(() => {
+        alive.current = true;
+        const lastError = PAGE_STATE.get(cacheKey + ':previewError');
+        run('load', signal => load(signal, activeMapId));
+        if (lastError) setPreviewError(lastError);
+        return () => {
+          alive.current = false;
+          action.current?.abort();
+          action.current = null;
+          checking.current?.abort();
+          fetching.current?.abort();
+        };
+      }, []);
+
+      function handleCheckUpdates() {
+        if (!snapshot || action.current || dialog) return;
+        checking.current?.abort();
+        const controller = new AbortController();
+        checking.current = controller;
+        const signal = controller.signal;
+        post('check', { mapId: snapshot.mapId, mode: 'full' }, signal).then(result => {
+          signal.throwIfAborted();
+          if (result.version !== snapshot.version) return run('load', s => load(s, snapshot.mapId));
+          setCheckResult(result.report);
+        }).catch(error => { if (!signal.aborted) showError(error); });
+      }
+
+      useEffect(() => {
+        if (!snapshot) return undefined;
+        if (treeRef.current) treeRef.current.scrollTop = scrollTop;
+        const first = setTimeout(handleCheckUpdates, 0);
+        let timer;
+        const focus = () => { clearTimeout(timer); timer = setTimeout(handleCheckUpdates, 600); };
+        window.addEventListener('focus', focus);
+        return () => {
+          clearTimeout(first);
+          clearTimeout(timer);
+          window.removeEventListener('focus', focus);
+          checking.current?.abort();
+        };
+      }, [snapshot]);
+
+      const plan = kind => run('plan', async signal => {
+        const args = kind === 'update' ? { mapId: activeMapId, expectedVersion: snapshot.version } : { instruction };
+        const payload = await post('plan', { action: kind, ...args }, signal);
+        signal.throwIfAborted();
+        const p = payload.plan;
+        setDialog({
+          title: t(p.resume ? 'mmContinue' : kind === 'update' ? 'mmUpdate' : p.version ? 'mmRebuild' : 'mmGenerate'),
+          body: h(React.Fragment, null,
+            h('div', null, p.model ? t('mmEstimate', {
+              model: p.model.provider + '/' + p.model.model, n: p.candidates, batches: p.estimatedBatches, chars: p.estimatedChars,
+            }) : t('mmLocalOnly')),
+            p.remainingBatches ? h('div', null, t('mmRemaining', { n: p.remainingBatches })) : null,
+            p.affected.length ? h('div', null, t('mmImpact', { list: p.affected.join('、') })) : null,
+            p.scanState !== 'complete' ? h('div', null, t('mmPartial')) : null,
+            h('div', { className: 'bf-mm-paths' }, [...p.local, ...p.files].join('\n'))),
+          confirm: () => run(kind, async request => {
+            const result = await post(kind, { ...args, confirmedScope: p.scope }, request);
+            request.throwIfAborted();
+            await load(request, p.mapId);
+            if (result.status === 'paused_budget') setDraftAction(kind);
+          }),
+        });
+      });
+
+      function handleDelete(scope) {
+        const undo = scope === 'undo';
+        setDialog({
+          destructive: !undo, title: t(undo ? 'mmUndo' : scope === 'map' ? 'mmDeleteMap' : 'mmDeleteProject'),
+          body: t(undo ? 'mmUndoConfirm' : 'mmDeleteConfirm', { name: scope === 'project' ? projectPath :
+            maps.find(m => m.mapId === activeMapId)?.instruction || t('mmDefaultMap') }),
+          confirm: () => run(scope, async signal => {
+            await post(undo ? 'undo' : 'delete', {
+              scope, ...(scope === 'project' ? {} : { mapId: activeMapId, expectedVersion: snapshot?.version }),
+            }, signal);
+            signal.throwIfAborted();
+            await load(signal, activeMapId);
+          }),
+        });
+      }
+
+      function loadNodeFiles(nodeId, offset = 0) {
+        fetching.current?.abort();
+        const controller = new AbortController();
+        fetching.current = controller;
+        const { signal } = controller;
+        post('node-files', { mapId: activeMapId, nodeId, offset, limit: 50, expectedVersion: snapshot.version }, signal)
+          .then(payload => {
+            signal.throwIfAborted();
+            setNodeFiles(prev => ({ ...payload, items: offset ? [...prev.items, ...payload.items] : payload.items }));
+          }).catch(error => { if (!signal.aborted) showError(error); });
+      }
+
+      useEffect(() => {
+        setNodeFiles(null);
+        if (snapshot && selectedNodeId) loadNodeFiles(selectedNodeId);
+        return () => fetching.current?.abort();
+      }, [snapshot, selectedNodeId]);
+
+      function handleSelectNode(id) {
+        setSelectedNodeId(id);
+        setExpandedIds(prev => prev.includes(id) ? prev : [...prev, id]);
+      }
+      const openFile = file => post('open-file', {
+        file, mapId: snapshot.mapId, nodeId: selectedNodeId, expectedVersion: snapshot.version,
+      }).catch(showError);
+      const copyLocation = async (file, line) => {
+        const text = line ? file + ':' + line : file;
+        try {
+          await navigator.clipboard.writeText(text);
+          setCopiedLoc(text);
+          setTimeout(() => setCopiedLoc(''), 1500);
+        } catch (error) { showError(error); }
+      };
+      const handlePreviewPage = node => {
+        clearError();
+        previewBridge.open(snapshot.realRoot, node.previewTarget, () => alive.current, t)
+          .catch(error => setPreviewError(error.message));
+      };
+
+      const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds]);
+      const toggleExpand = useCallback((id) => {
+        setExpandedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+      }, []);
+
+      const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
+      const selectedNode = useMemo(() => nodes.find((n) => n.id === selectedNodeId) ?? null, [nodes, selectedNodeId]);
+      const nodeLabel = node => node.kind === 'api_summary' ? t('mmApiName') : node.name;
+      const query = search.trim().toLowerCase();
+      const childrenByParent = useMemo(() => {
+        const grouped = new Map();
+        for (const node of nodes) {
+          const parentKey = node.parentId ?? '__root__';
+          if (!grouped.has(parentKey)) grouped.set(parentKey, []);
+          grouped.get(parentKey).push(node);
+        }
+        return grouped;
+      }, [nodes]);
+
+      const renderTreeNodes = (parentKey, depth) => {
+        const list = childrenByParent.get(parentKey) ?? [];
+        const rows = [];
+        for (const node of list) {
+          const children = childrenByParent.get(node.id) ?? [];
+          const matchesSelf = query === ''
+            || nodeLabel(node).toLowerCase().includes(query)
+            || (node.summary || '').toLowerCase().includes(query);
+          const childRows = renderTreeNodes(node.id, depth + 1);
+          if (query !== '' && !matchesSelf && childRows.length === 0) continue;
+          const isExpanded = query !== '' || expandedSet.has(node.id);
+          rows.push(h('button', {
+            key: node.id,
+            type: 'button',
+            className: `bf-mm-row${selectedNodeId === node.id ? ' is-selected' : ''}`,
+            style: { paddingLeft: `${8 + depth * 16}px` },
+            onClick: () => handleSelectNode(node.id),
+          },
+            children.length > 0
+              ? h('span', {
+                onClick: (event) => { event.stopPropagation(); toggleExpand(node.id); },
+                style: { width: 14, textAlign: 'center', flex: 'none' },
+              }, isExpanded ? '▾' : '▸')
+              : h('span', { style: { width: 14, flex: 'none' } }),
+            h('span', { className: 'bf-mm-row-name', title: node.summary || nodeLabel(node) }, nodeLabel(node)),
+            node.needsVerification ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
+            h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(node, t))));
+          if (isExpanded && childRows.length > 0) rows.push(...childRows);
+        }
+        return rows;
+      };
+
+      const changeCount = checkResult
+        ? (checkResult.added?.length ?? 0) + (checkResult.modified?.length ?? 0)
+          + (checkResult.deleted?.length ?? 0) + (checkResult.renamed?.length ?? 0)
+        : 0;
+      const diff = checkResult ? [
+        ...checkResult.added.map(path => '+ ' + path), ...checkResult.modified.map(path => '~ ' + path),
+        ...checkResult.deleted.map(path => '− ' + path), ...checkResult.renamed.map(r => r.from + ' → ' + r.to),
+      ] : [];
+      const changedNodes = nodes.filter(n => checkResult?.affectedNodeIds.includes(n.id));
+      const impact = changedNodes.filter(n => !n.parentId).map(n => n.name);
+      const stale = item => checkResult && (checkResult.deleted.includes(item.file) ||
+        checkResult.modified.includes(item.file) || checkResult.renamed.some(r => r.from === item.file));
+      const unchangedInstruction = snapshot?.instruction === instruction.trim();
+      const currentFiles = nodeFiles && selectedNode && nodeFiles.nodeId === selectedNode.id ? nodeFiles : null;
+
+      return h('div', { className: 'bf-mm-wrap' },
+        dialog ? h(ConfirmDialog, {
+          title: dialog.title, body: dialog.body, cancelLabel: t('cancel'), confirmLabel: t('mmConfirm'),
+          primary: !dialog.destructive, onConfirm: () => { setDialog(null); dialog.confirm(); },
+          onCancel: () => setDialog(null),
+        }) : null,
+        h('div', { className: 'bf-ask' },
+          modeCheckbox,
+          h('textarea', {
+            className: 'bf-input',
+            rows: 2,
+            value: instruction, disabled: Boolean(mmBusy), maxLength: 4000,
+            placeholder: t('mmInstructionHint'),
+            onChange: (event) => setInstruction(event.target.value),
+          }),
+          h('button', {
+            className: 'bf-btn bf-btn-primary bf-btn-ask',
+            disabled: mmBusy !== '' || projectPath === '',
+            onClick: () => plan('generate'),
+          }, mmBusy === 'generate' ? t('mmGenerating') : t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
+        h('div', { className: 'bf-mm-bar' },
+          h('select', {
+            className: 'bf-mm-select',
+            'aria-label': t('mmMapSelect'),
+            value: activeMapId,
+            disabled: projectPath === '' || mmBusy !== '',
+            onChange: (event) => {
+              const nextId = event.target.value;
+              setSearch('');
+              run('load', signal => load(signal, nextId));
+            },
+          },
+            maps.length === 0
+              ? h('option', { value: '' }, t('mmDefaultMap'))
+              : maps.map((item) => h('option', { key: item.mapId, value: item.mapId },
+                item.corrupt ? t('mmCorrupt') : item.instruction?.slice(0, 48) || t('mmDefaultMap')))),
+          snapshot ? h('span', { className: 'bf-count' }, t('mmVersion', { v: snapshot.version })) : null,
+          h('button', {
+            className: 'bf-btn bf-btn-sm',
+            disabled: mmBusy !== '' || projectPath === '' || snapshot === null,
+            onClick: handleCheckUpdates,
+          }, mmBusy === 'check' ? t('mmChecking') : t('mmCheckUpdates')),
+          snapshot?.canUndo ? h('button', {
+            className: 'bf-btn bf-btn-sm',
+            disabled: mmBusy !== '',
+            onClick: () => handleDelete('undo'),
+          }, t('mmUndo')) : null,
+          mmBusy ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
+            t('mmBusy') + ' · ' + t('cancel')) : null,
+          snapshot ? h('span', { className: 'bf-count' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
+          checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
+            ? h('span', { className: 'bf-count' }, t('mmClean')) : null,
+          h('span', { className: 'bf-spacer' }),
+          activeMapId ? h('button', {
+            className: 'bf-btn bf-btn-sm bf-btn-ghost',
+            disabled: mmBusy !== '',
+            onClick: () => handleDelete('map'),
+          }, t('mmDeleteMap')) : null,
+          maps.length ? h('button', {
+            className: 'bf-btn bf-btn-sm bf-btn-ghost bf-text-danger',
+            disabled: mmBusy !== '',
+            onClick: () => handleDelete('project'),
+          }, t('mmDeleteProject')) : null),
+        mmError || previewError ? h('div', { className: 'bf-error', role: 'alert' },
+          h('div', { className: 'bf-error-main' },
+            h('span', { className: 'bf-error-text' }, mmError || previewError),
+            h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: clearError }, '×')),
+          ) : null,
+        draftAction && instruction.trim() === maps.find(m => m.mapId === activeMapId)?.instruction
+          ? h('div', { className: 'bf-mm-banner' }, t('mmDraft'),
+            h('button', { className: 'bf-btn bf-btn-sm', disabled: !!mmBusy, onClick: () => plan(draftAction) },
+              t('mmContinue'))) : null,
+        checkResult?.identityConflict || (checkResult && checkResult.scanState !== 'complete')
+          ? h('div', { className: 'bf-mm-banner' }, t(checkResult.identityConflict ? 'mmConflict' : 'mmPartial')) : null,
+        checkResult && !checkResult.dismissed && changeCount > 0 ? h('div', { className: 'bf-mm-banner', role: 'status' },
+          h('span', null, t('mmChangesSummary', { n: changeCount })),
+          impact.length ? h('span', null, t('mmImpact', { list: impact.slice(0, 5).join('、') })) : null,
+          h('details', null, h('summary', null, t('mmViewDiff')), h('div', { className: 'bf-mm-paths' }, diff.join('\n'))),
+          h('span', { className: 'bf-spacer' }),
+          h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy || !unchangedInstruction || checkResult.identityConflict, onClick: () => plan('update') },
+            mmBusy === 'update' ? t('mmUpdating') : t('mmUpdate')),
+          h('button', { className: 'bf-btn bf-btn-sm', onClick: () => setCheckResult({ ...checkResult, dismissed: true }) }, t('mmLater'))) : null,
+        snapshot === null
+          ? h('div', { className: 'bf-canvas is-empty' },
+            h('div', { className: 'bf-empty' },
+              h('div', { className: 'bf-empty-title' }, projectPath === '' ? t('noProject') : t('mmEmptyTitle')),
+              h('div', { className: 'bf-empty-hint' }, projectPath === '' ? t('mmNoProjectHint') : t('mmEmptyHint'))))
+          : h('div', { className: 'bf-mm-split' },
+            h('div', { className: 'bf-mm-tree-pane' },
+              h('div', { className: 'bf-mm-tree-head' },
+                h('span', { className: 'bf-section-label' }, t('mmTreeTitle')),
+                h('input', {
+                  type: 'search',
+                  className: 'bf-mm-search',
+                  value: search,
+                  placeholder: t('mmSearchHint'),
+                  onChange: (event) => setSearch(event.target.value),
+                })),
+              h('div', {
+                className: 'bf-mm-tree-list',
+                ref: treeRef,
+                onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+              }, renderTreeNodes('__root__', 0)),
+              snapshot.coverage && (snapshot.coverage.uncovered?.length > 0 || snapshot.coverage.excluded?.length > 0)
+                ? h('details', { className: 'bf-mm-uncovered' },
+                  h('summary', null, t('mmUncovered') + ' · ' + snapshot.coverage.uncovered.length),
+                  h('div', { className: 'bf-mm-paths' }, snapshot.coverage.uncovered
+                    .map(item => item.path + ' · ' + item.reason).join('\n')))
+                : null),
+            h('aside', { className: 'bf-mm-detail' },
+              selectedNode === null
+                ? h('div', { className: 'bf-summary' }, t('mmSelectNode'))
+                : [
+                  h('div', { key: 'head', className: 'bf-node-head' },
+                    h('div', { className: 'bf-node-name' }, nodeLabel(selectedNode)),
+                    h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(selectedNode, t))),
+                  selectedNode.summary ? h('div', { key: 'sum', className: 'bf-summary' }, selectedNode.summary) : null,
+                  selectedNode.kind === 'page'
+                    ? h('button', {
+                      key: 'preview',
+                      className: 'bf-btn bf-btn-primary bf-btn-block',
+                      disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
+                      title: previewSupported ? t('mmPreview') : t('mmOffline'),
+                      onClick: () => handlePreviewPage(selectedNode),
+                    }, !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
+                      stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
+                    : null,
+                  ...(childrenByParent.get(selectedNode.id) ?? []).map(child =>
+                    h('button', { key: child.id, className: 'bf-mm-row', onClick: () => handleSelectNode(child.id) },
+                      h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(child, t)), child.name)),
+                  selectedNode.alsoUsedIn?.length > 0
+                    ? h('div', { key: 'also', className: 'bf-summary' },
+                      `${t('mmAlsoUsedIn')}: ${selectedNode.alsoUsedIn.join(', ')}`)
+                    : null,
+                  selectedNode.apiRefs?.length > 0
+                    ? h('button', { key: 'apis', className: 'bf-btn bf-btn-sm', onClick: () => handleSelectNode(selectedNode.apiRefs[0]) }, t('mmApiRefs'))
+                    : null,
+                  h('div', { key: 'files-head', className: 'bf-section-label' },
+                    `${t('mmFilesSection')} (${currentFiles?.total ?? '…'})`),
+                  ...(currentFiles?.items ?? []).map((item) => {
+                    const loc = item.line ? `${item.file}:${item.line}` : item.file;
+                    return h('div', { key: item.id || loc, className: 'bf-mm-file-row' },
+                      h('button', {
+                        className: 'bf-file',
+                        disabled: item.status === 'missing' || item.status === 'unchecked',
+                        title: `${t('openFile')}\n${loc}`,
+                        onClick: () => openFile(item.file),
+                      }, loc),
+                      h('span', { className: 'bf-mm-tag' }, stale(item) ? t('mmStale') :
+                        t(({ located: 'mmLocated', missing: 'mmMissing' })[item.status] || 'mmUnverified')),
+                      h('button', {
+                        className: 'bf-btn bf-btn-sm bf-btn-ghost',
+                        title: t('mmCopyLoc'),
+                        onClick: () => copyLocation(item.file, item.line),
+                      }, copiedLoc === loc ? t('mmCopiedLoc') : t('mmCopy')),
+                      h('span', { className: 'bf-mm-meta' },
+                        [t('mmRole_' + item.role), item.symbol, item.domain, item.service, item.responsibility].filter(Boolean).join(' · ')));
+                  }),
+                  currentFiles?.hasMore
+                    ? h('button', {
+                      key: 'more',
+                      className: 'bf-btn bf-btn-sm',
+                      disabled: mmBusy !== '',
+                      onClick: () => loadNodeFiles(selectedNode.id, currentFiles.items.length),
+                    }, t('mmLoadMoreFiles'))
+                    : null,
+                ])));
+    }
+
     function Page(ctx, t) {
       return function BusinessFlowPage() {
+        const [mmEnabled, setMmEnabled] = usePersisted('mmEnabled', false);
         const [projectPath, setProjectPath] = usePersisted('projectPath', '');
         const [business, setBusiness] = usePersisted('business', '');
         const [graph, setGraph] = usePersisted('graph', null);
@@ -2069,7 +2737,7 @@ window.__ModuleLoader__.load({
           const observer = new ResizeObserver(measure);
           observer.observe(el);
           return () => observer.disconnect();
-        }, [graph === null]);
+        }, [graph === null, mmEnabled]);
 
         // Fit the whole graph into the visible canvas (both axes); a very large graph stops at 50%
         // and scrolls inside the canvas instead of shrinking into unreadable boxes.
@@ -2146,7 +2814,7 @@ window.__ModuleLoader__.load({
           };
           el.addEventListener('wheel', onWheel, { passive: false });
           return () => el.removeEventListener('wheel', onWheel);
-        }, [graph === null]);
+        }, [graph === null, mmEnabled]);
 
         // Drag the empty canvas (or the drawing's background) to pan; nodes keep their click.
         const panRef = useRef(null);
@@ -2498,6 +3166,17 @@ window.__ModuleLoader__.load({
               ? { title: t('confirmDeleteProjectTitle'), body: t('confirmDeleteProjectBody', { name: shownConfirm.projectPath, n: shownConfirm.count }) }
               : { title: t('confirmClearTitle'), body: t('confirmClearBody', { n: shownConfirm.count }) };
 
+        const modeCheckbox = h('label', {
+          className: `bf-mm-toggle${mmEnabled ? ' is-on' : ''}`,
+          title: t('mmToggleHint'),
+        },
+          h('input', {
+            type: 'checkbox',
+            checked: mmEnabled,
+            onChange: (event) => setMmEnabled(event.target.checked),
+          }),
+          h('span', null, t('mmToggle')));
+
         return h('div', { className: `bf-page${fullscreen === 'page' ? ' is-max' : ''}` },
           h('style', null, sharedPanelCss('.bf-page') + CSS),
           h('div', { className: 'bf-head', 'data-window-drag': true },
@@ -2514,25 +3193,29 @@ window.__ModuleLoader__.load({
               h('span', { className: 'bf-chip', title: projectPath }, projectPath === '' ? t('noProject') : shortPath(projectPath)),
               h('button', { className: 'bf-btn bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick'))),
             h('span', { className: 'bf-spacer' }),
-            h('div', { className: 'bf-steps' },
+            mmEnabled ? null : h('div', { className: 'bf-steps' },
               [t('step1'), t('step2'), t('step3'), t('step4')].map((label, index) => h('span', {
                 key: label, className: `bf-step${step > index ? ' on' : ''}`,
               }, h('i', null, String(index + 1)), label))),
-            status.state === '' ? null : h('span', {
+            mmEnabled || status.state === '' ? null : h('span', {
               className: `bf-status is-${status.state}`, title: status.text, role: status.state === 'ok' ? undefined : 'status',
             },
               h('i', { className: 'bf-dot' }),
               h('span', { className: 'bf-status-text' }, status.text)),
-            h('button', {
+            mmEnabled ? null : h('button', {
               className: `bf-btn bf-btn-ghost${historyOpen ? ' is-on' : ''}`,
               onClick: (event) => { event.stopPropagation(); setHistoryOpen((open) => !open); },
             }, h(Icon, { d: ICON.history }), t('history'), history.length > 0
               ? h('span', { className: 'bf-badge' }, history.length > 999 ? '999+' : String(history.length))
               : null)),
           h('div', { className: 'bf-body' },
-            h('div', { className: 'bf-main' },
-              h('div', { className: 'bf-ask' },
-                h('textarea', {
+            mmEnabled
+              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, modeCheckbox, t })
+              : h(React.Fragment, null,
+                h('div', { className: 'bf-main' },
+                  h('div', { className: 'bf-ask' },
+                    modeCheckbox,
+                    h('textarea', {
                   className: 'bf-input', value: business, rows: 2,
                   placeholder: t('businessHint'),
                   onChange: (e) => setBusiness(e.target.value),
@@ -2673,8 +3356,8 @@ window.__ModuleLoader__.load({
                       onClick: () => { if (fullscreen === 'native') document.exitFullscreen?.(); setFullscreen(''); },
                     }, t('refineInPanel')))
                   : null)),
-            sidePanel),
-          drawerPresence.value ? h(HistoryDrawer, {
+                sidePanel)),
+          !mmEnabled && drawerPresence.value ? h(HistoryDrawer, {
             exiting: drawerPresence.exiting,
             entries: history,
             loading: historyLoading,
@@ -2770,6 +3453,17 @@ window.__ModuleLoader__.load({
           }, 'business-flow locales');
         }
 
+
+        ctx.inject?.(['remote', 'remote.pagePreview', 'uiWorkspace', 'workspaces', 'layout', 'sidebarRight'], scope => {
+          if (typeof scope.remote.pagePreview.openMappedPage !== 'function') return;
+          previewBridge.scope = scope;
+          setPageState('mmPreviewSupported', true);
+          scope.effect(() => () => {
+            previewBridge.active?.abort();
+            previewBridge.scope = null;
+            setPageState('mmPreviewSupported', false);
+          });
+        });
 
         ctx.slots.inject('sidebar.panellist', () =>
           ctx.slots.register(

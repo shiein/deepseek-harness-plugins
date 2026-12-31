@@ -1,0 +1,936 @@
+/**
+ * System Module Map — local discovery, change detection, and evidence verification.
+ *
+ * Strictly read-only: never executes project scripts, never installs dependencies,
+ * never runs `git pull`/`fetch`/`svn update`, and enforces project-root & secret boundaries.
+ * Discovery evidence excerpts exist only in memory for the current Host planning request;
+ * durable baselines contain paths, roles, sizes, mtimes and full-content SHA-256 fingerprints only.
+ */
+
+import { createHash } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
+import { lstat, readdir, realpath, stat } from 'node:fs/promises';
+import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+
+import {
+  baselineFingerprint,
+  DEFAULT_NODE_FILES_LIMIT,
+  MAX_NODE_FILES_LIMIT,
+  moduleMapError,
+} from './module-map-schema.js';
+
+const MAX_SCAN_FILES = 12_000;
+const MAX_SCAN_DEPTH = 12;
+const MAX_SCAN_TOTAL_BYTES = 128 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024;
+const HASH_CAPTURE_BYTES = 64 * 1024;
+
+const MAX_EXCERPT_CHARS = 1_500;
+const MAX_EXCERPT_LINES = 22;
+const SCAN_CONCURRENCY = 8;
+const VERIFY_CONCURRENCY = 6;
+const VERIFY_TEXT_BYTES = 512 * 1024;
+
+const SKIP_DIRS = new Set([
+  'node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'target', 'vendor',
+  '.next', '.nuxt', 'coverage', '__pycache__', '.venv', 'venv', '.idea', '.vscode',
+  '.gradle', 'Pods', 'DerivedData', '.turbo', '.cache', 'bin', 'obj',
+]);
+
+const MANIFEST_NAMES = new Set([
+  'package.json', 'pom.xml', 'go.mod', 'CMakeLists.txt', 'Cargo.toml', 'build.gradle',
+  'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'composer.json', 'pyproject.toml',
+]);
+
+const SOURCEish_RE = /\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|java|kt|kts|go|py|rb|php|cs|rs|c|cc|cpp|cxx|h|hh|hpp|proto|thrift|sql|ya?ml|toml|xml|json|conf|ini|properties|sh|bat|ps1|html?|dart|swift|razor|jsp|aspx?)$/i;
+const SECRET_FALLBACK_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
+const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})\b/g;
+const QUOTED_SECRET_RE = /((?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)(["'`])[^"'`\n]{4,}\2/gi;
+const CONFIG_SECRET_RE = /^(\s*-?\s*["']?[\w.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)\S.*$/gim;
+const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
+}
+
+function defaultSecretPath(path) {
+  return SECRET_FALLBACK_RE.test(path.split(sep).join('/'));
+}
+
+function defaultRedact(text) {
+  return String(text)
+    .replace(PRIVATE_KEY_RE, '***')
+    .replace(URL_PASSWORD_RE, '$1***@')
+    .replace(TOKEN_SHAPE_RE, '***')
+    .replace(QUOTED_SECRET_RE, '$1"***"')
+    .replace(CONFIG_SECRET_RE, '$1***');
+}
+
+function posixPath(path) {
+  return path.split(sep).join('/');
+}
+
+function sha256Text(text) {
+  return createHash('sha256').update(text, 'utf8').digest('hex');
+}
+
+async function canonicalRootOf(realRoot) {
+  if (typeof realRoot !== 'string' || realRoot.trim() === '') {
+    throw moduleMapError('invalid_project', 'canonical project realRoot is required', 400);
+  }
+  try {
+    const root = await realpath(realRoot);
+    const info = await stat(root);
+    if (!info.isDirectory()) throw new Error('not a directory');
+    return root;
+  } catch (error) {
+    throw moduleMapError('invalid_project', `cannot resolve project real root: ${error?.message ?? String(error)}`, 400);
+  }
+}
+
+async function mapLimit(items, limit, worker) {
+  const output = new Array(items.length);
+  let next = 0;
+  async function run() {
+    while (next < items.length) {
+      const index = next++;
+      output[index] = await worker(items[index], index);
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, run));
+  return output;
+}
+
+async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileBytes = MAX_SINGLE_FILE_BYTES) {
+  const before = await stat(path);
+  if (!before.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
+  if (before.size > maxFileBytes) {
+    const error = new Error(`file exceeds ${maxFileBytes} bytes`);
+    error.code = 'ETOOLARGE';
+    error.size = before.size;
+    throw error;
+  }
+  const hash = createHash('sha256');
+  const captured = [];
+  let capturedBytes = 0;
+  let size = 0;
+  await new Promise((resolvePromise, rejectPromise) => {
+    const stream = createReadStream(path);
+    stream.on('error', rejectPromise);
+    stream.on('data', (chunk) => {
+      size += chunk.length;
+      hash.update(chunk);
+      if (capturedBytes < captureBytes) {
+        const part = chunk.subarray(0, captureBytes - capturedBytes);
+        captured.push(Buffer.from(part));
+        capturedBytes += part.length;
+      }
+    });
+    stream.on('end', resolvePromise);
+  });
+  const after = await stat(path);
+  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || size !== before.size) {
+    const error = new Error('file changed while it was being fingerprinted');
+    error.code = 'ESTALE';
+    throw error;
+  }
+  return {
+    sha256: hash.digest('hex'),
+    size,
+    mtimeMs: after.mtimeMs,
+    sample: Buffer.concat(captured).toString('utf8'),
+  };
+}
+
+async function readTextCapture(path, limit = VERIFY_TEXT_BYTES) {
+  const chunks = [];
+  for await (const chunk of createReadStream(path, { end: limit })) chunks.push(chunk);
+  const bytes = Buffer.concat(chunks);
+  return { text: bytes.subarray(0, limit).toString('utf8'), truncated: bytes.length > limit };
+}
+
+function safeRelative(root, file) {
+  if (typeof file !== 'string' || file.trim() === '') return undefined;
+  if (isAbsolute(file) || /^[A-Za-z]:/.test(file) || file.includes('\\') || file.split('/').includes('..')) return undefined;
+  const full = resolve(root, file);
+  if (full !== root && !full.startsWith(`${root}${sep}`)) return undefined;
+  return full;
+}
+
+function insideRoot(root, path) {
+  return path === root || path.startsWith(`${root}${sep}`);
+}
+
+function classifyRole(rel, sample = '') {
+  const path = rel.toLowerCase();
+  const name = basename(path);
+  const text = sample.slice(0, 24000).toLowerCase();
+  if (/(^|\/)(gateway|proxy|ingress|nginx|envoy|kong|zuul)([-_.\/]|$)/.test(path)
+    || /\b(grpc-gateway|api gateway|reverseproxy|reverse proxy|nginx|envoy|kong)\b/.test(text)) return 'gateway';
+  if (/(^|\/)(jobs?|tasks?|schedulers?|cron|workers?|consumers?|listeners?|queues?)([-_.\/]|$)/.test(path)
+    || /\b(@scheduled|cron\(|setinterval\(|kafka consumer|message listener|worker_main)\b/.test(text)) return 'task';
+  if (/(^|\/)(routes?|router|routers|navigation|menu)([-_.\/]|$)/.test(name)
+    || /\b(createRouter|createWebHistory|<Route\b|path\s*:\s*['"]|route\()\b/i.test(sample)) return 'route';
+  if (/(^|\/)(pages|views|screens)\//.test(path) && !/(^|\/)components?\//.test(path) && SOURCEish_RE.test(name)) return 'page_entry';
+  if (/\.(?:proto|thrift)$/.test(name) || /(?:controller|resource|endpoint|handler|api)[-_.\/]/.test(path)
+    || /\b(@(?:Get|Post|Put|Delete|Patch|RequestMapping)|app\.(?:get|post|put|delete|patch)|router\.(?:get|post|put|delete|patch)|http\.Handle)\b/.test(sample)) return 'api';
+  if (/(?:service|repository|dao|mapper|usecase|interactor|provider|client)[-_.\/]/.test(path)
+    || /\b(class\s+\w+Service|interface\s+\w+Service|func\s+\w+Service|def\s+\w+service)\b/i.test(sample)) return 'service';
+  if (MANIFEST_NAMES.has(basename(rel)) || /\.(?:ya?ml|toml|xml|json|conf|ini|properties)$/i.test(name)
+    || /(^|\/)(config|configs|settings)([-_.\/]|$)/.test(path)) return 'config';
+  return 'other';
+}
+
+function appKindFromManifest(file, text) {
+  const lower = `${file}\n${text}`.toLowerCase();
+  if (/gateway|proxy|ingress|nginx|envoy|kong|zuul/.test(lower)) return 'middleware';
+  if (/vue|react|svelte|angular|next\"|nuxt|vite\"|pages\//.test(lower)) return 'frontend';
+  if (/express|koa|fastify|nestjs|spring|go\.mod|cargo\.toml|pom\.xml|grpc|thrift/.test(lower)) return 'backend';
+  if (basename(file) === 'pom.xml' || basename(file) === 'go.mod' || basename(file) === 'Cargo.toml') return 'backend';
+  if (basename(file) === 'CMakeLists.txt') return 'service';
+  return 'unknown';
+}
+
+function appRootFor(rel, apps) {
+  let best = '.';
+  for (const app of apps) {
+    if (app.root === '.') continue;
+    if ((rel === app.root || rel.startsWith(`${app.root}/`)) && (best === '.' || app.root.length > best.length)) best = app.root;
+  }
+  return best;
+}
+
+function extractRoute(sample) {
+  const patterns = [
+    /\bpath\s*:\s*['"]([^'"]+)['"]/,
+    /<Route\b[^>]*\bpath\s*=\s*['"]([^'"]+)['"]/i,
+    /\b(?:Route|route)\s*\(\s*['"]([^'"]+)['"]/,
+    /@(?:Get|Post|Put|Delete|Patch|RequestMapping)\s*\(\s*['"]([^'"]+)['"]/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(sample);
+    if (match?.[1]) return match[1].slice(0, 240);
+  }
+  return undefined;
+}
+
+function extractRegistered(sample) {
+  const patterns = [
+    /\bname\s*:\s*['"]([A-Za-z0-9_.-]{2,120})['"]/,
+    /export\s+default\s+(?:async\s+)?(?:function|class)?\s*([A-Za-z_$][\w$]{1,120})/,
+    /export\s+(?:async\s+)?(?:function|class|const)\s+([A-Za-z_$][\w$]{1,120})/,
+    /(?:class|interface|func|def)\s+([A-Za-z_$][\w$]{1,120})/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(sample);
+    if (match?.[1]) return match[1];
+  }
+  return undefined;
+}
+
+function lineOfMatch(text, index) {
+  if (index < 0) return undefined;
+  return text.slice(0, index).split('\n').length;
+}
+
+// Only fingerprints survive a scan. Prioritize changed groups on a long menu or
+// router where the first screenful often stays identical for months.
+function excerptFor(sample, role, redact, metadata, previous) {
+  const lines = defaultRedact(redact(String(sample)))
+    .replace(/\bBearer\s+[\w.~+/=-]+/gi, 'Bearer ***').split('\n');
+  const groups = [];
+  const width = 10;
+  for (let i = 0; i < lines.length && groups.length < 512; i += width) {
+    groups.push(sha256Text(lines.slice(i, i + width).join('\n')).slice(0, 16));
+  }
+  metadata.groups = groups;
+  if (previous?.groups && previous.sha256 !== metadata.sha256) {
+    const changed = [];
+    for (let i = 0; i < groups.length; i++) {
+      if (previous.groups[i] !== groups[i]) changed.push(i);
+    }
+    if (changed.length) {
+      const selected = [...new Set([changed[0], changed.at(-1)])];
+      return selected.map(group => {
+        const offset = group * width;
+        return lines.slice(offset, offset + width).map((line, i) => (offset + i + 1) + '| ' + line)
+          .join('\n').slice(0, Math.floor(1200 / selected.length));
+      }).join('\n');
+    }
+  }
+  const needles = {
+    page_entry: ['export default', 'definecomponent', '<template', 'function ', 'class '],
+    route: ['path:', 'createrouter', '<route', 'routes', 'route('],
+    service: ['service', 'repository', 'class ', 'interface ', 'func ', 'def '],
+    gateway: ['gateway', 'proxy', 'nginx', 'envoy', 'kong', 'upstream'],
+    task: ['scheduled', 'cron', 'consumer', 'worker', 'job', 'task'],
+    api: ['@get', '@post', 'router.', 'app.', 'service ', 'rpc ', 'http.handle'],
+    config: ['server', 'port', 'name', 'dependencies', 'upstream', 'database'],
+    other: [],
+  }[role] ?? [];
+  let hit = -1;
+  for (let index = 0; index < lines.length; index += 1) {
+    const lower = lines[index].toLowerCase();
+    if (needles.some((needle) => lower.includes(needle))) {
+      hit = index;
+      break;
+    }
+  }
+  const start = hit === -1 ? 0 : Math.max(0, hit - 5);
+  const chosen = lines.slice(start, start + MAX_EXCERPT_LINES);
+  const numbered = chosen.map((line, index) => `${start + index + 1}| ${line}`).join('\n');
+  return numbered.slice(0, MAX_EXCERPT_CHARS).trim();
+}
+
+function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
+  // A configuration file supplies structure, never literal settings or connection strings.
+  if (/\.(?:json|ya?ml|toml|ini|conf|xml|properties)$/i.test(file)) {
+    const keys = sample.match(/\b(?:name|dependencies|scripts|routes?|proxy|server|listen|upstream|gateway|services?|jobs?|tasks?|schedulers?|consumers?|plugins?)\b/gi) ?? [];
+    return { file, appRoot, role, excerpt: [...new Set(keys)].join(' ') };
+  }
+  const route = extractRoute(sample);
+  const registered = extractRegistered(sample);
+  let line;
+  if (registered) {
+    const at = sample.indexOf(registered);
+    line = lineOfMatch(sample, at);
+  }
+  if (line === undefined && route) {
+    const at = sample.indexOf(route);
+    line = lineOfMatch(sample, at);
+  }
+  return {
+    file,
+    appRoot,
+    role,
+    excerpt: excerptFor(sample, role, redact, metadata, previous),
+    ...(line === undefined ? {} : { line }),
+    ...(registered === undefined ? {} : { symbol: registered }),
+    ...(route === undefined ? {} : { route }),
+    ...(registered === undefined ? {} : { registered }),
+  };
+}
+
+async function enumerateProject(root, signal, limits = {}) {
+  const files = [];
+  const uncovered = [];
+  let scanState = 'complete';
+  const queue = [{ dir: root, relDir: '', depth: 0 }];
+  for (let cursor = 0; cursor < queue.length; cursor += 1) {
+    throwIfAborted(signal);
+    const item = queue[cursor];
+    let entries;
+    try {
+      if (await realpath(item.dir) !== item.dir) throw new Error("Directory changed");
+      entries = await readdir(item.dir, { withFileTypes: true });
+    } catch (error) {
+      uncovered.push({ path: item.relDir || '.', reason: `directory_unreadable:${error?.code ?? 'unknown'}` });
+      scanState = 'skipped';
+      continue;
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      const full = join(item.dir, entry.name);
+      const rel = posixPath(join(item.relDir, entry.name));
+      if (entry.isSymbolicLink()) {
+        uncovered.push({ path: rel, reason: 'symlink_not_followed' });
+        continue;
+      }
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) {
+          uncovered.push({ path: rel, reason: 'excluded_directory' });
+          continue;
+        }
+        if (entry.name.startsWith('.') && entry.name !== '.config') {
+          uncovered.push({ path: rel, reason: 'hidden_directory_skipped' });
+          continue;
+        }
+        if (item.depth >= limits.maxDepth) {
+          uncovered.push({ path: rel, reason: 'max_depth_exceeded' });
+          scanState = 'truncated';
+          continue;
+        }
+        queue.push({ dir: full, relDir: rel, depth: item.depth + 1 });
+        continue;
+      }
+      if (/[\\\x00-\x1f]/.test(rel)) {
+        uncovered.push({ path: rel, reason: 'unsupported_path' });
+        continue;
+      }
+      if (!entry.isFile()) {
+        uncovered.push({ path: rel, reason: 'non_regular_file_skipped' });
+        continue;
+      }
+      if (!defaultSecretPath(rel) && (!SOURCEish_RE.test(rel) && !MANIFEST_NAMES.has(entry.name)
+        || /(?:^|\/)(?:package-lock|npm-shrinkwrap|composer\.lock|pnpm-lock|yarn\.lock)|\.min\.[jc]s$/i.test(rel))) continue;
+      if (files.length >= limits.maxFiles) {
+        uncovered.push({ path: rel, reason: 'max_files_exceeded' });
+        scanState = 'truncated';
+        continue;
+      }
+      files.push({ full, rel });
+    }
+  }
+  return { files, uncovered, scanState };
+}
+
+function defaultExecReadonly(cmd, args, opts = {}) {
+  return new Promise((resolvePromise, rejectPromise) => {
+    execFile(cmd, args, {
+      timeout: opts.timeout ?? 1500,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    }, (error, stdout) => {
+      if (error) rejectPromise(error);
+      else resolvePromise(String(stdout));
+    });
+  });
+}
+
+async function detectRepoIdentity(root, execReadonly) {
+  const run = execReadonly ?? defaultExecReadonly;
+  try {
+    const gitDirText = await run('git', ['-C', root, 'rev-parse', '--git-common-dir'], { timeout: 1200 });
+    const rawGitDir = gitDirText.trim().split('\n')[0] ?? '';
+    if (rawGitDir !== '') {
+      const gitDir = await realpath(resolve(root, rawGitDir));
+      const identity = await stat(gitDir);
+      let label;
+      try {
+        const head = (await run('git', ['-C', root, 'rev-parse', '--short=12', 'HEAD'], { timeout: 1200 })).trim();
+        const branch = (await run('git', ['-C', root, 'branch', '--show-current'], { timeout: 1200 })).trim();
+        label = `${branch || 'detached'}@${head}`;
+      } catch { label = undefined; }
+      return { vcs: 'git', id: sha256Text([gitDir, identity.dev, identity.ino].join('|')).slice(0, 24), ...(label === undefined ? {} : { label }) };
+    }
+  } catch { /* no git CLI or not a git worktree: discovery remains file-based */ }
+  try {
+    const uuid = (await run('svn', ['info', '--show-item', 'repos-uuid', root], { timeout: 1200 })).trim();
+    if (uuid !== '') {
+      let label;
+      try {
+        const revision = (await run('svn', ['info', '--show-item', 'revision', root], { timeout: 1200 })).trim();
+        if (revision !== '') label = `r${revision}`;
+      } catch { label = undefined; }
+      return { vcs: 'svn', id: uuid, ...(label === undefined ? {} : { label }) };
+    }
+  } catch { /* no svn CLI or not an svn working copy */ }
+  return { vcs: 'none', id: 'unknown' };
+}
+
+function compareScanState(current, next) {
+  if (current === next) return current;
+  if (current === 'skipped' || next === 'skipped') return 'skipped';
+  return 'truncated';
+}
+
+function sanitizeAppId(root) {
+  const base = root === '.' ? 'app' : basename(root).toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'app';
+  return base.slice(0, 80);
+}
+
+function buildApps(fileRecords) {
+  const manifests = fileRecords.filter((item) => MANIFEST_NAMES.has(basename(item.rel)));
+  const byRoot = new Map();
+  for (const item of manifests) {
+    const root = posixPath(dirname(item.rel)) === '.' ? '.' : posixPath(dirname(item.rel));
+    const kind = appKindFromManifest(item.rel, item.sample ?? '');
+    const previous = byRoot.get(root);
+    if (!previous || (previous.kind === 'unknown' && kind !== 'unknown')) {
+      byRoot.set(root, { id: sanitizeAppId(root), root, kind, manifest: item.rel });
+    }
+  }
+  if (!byRoot.size) byRoot.set('.', { id: 'app', root: '.', kind: 'unknown' });
+  const seen = new Map();
+  return [...byRoot.values()].sort((a, b) => a.root.localeCompare(b.root)).map((app) => {
+    let id = app.id;
+    let suffix = 2;
+    while (seen.has(id)) {
+      id = `${app.id}-${suffix}`;
+      suffix += 1;
+    }
+    seen.set(id, true);
+    return { ...app, id };
+  });
+}
+
+function affectedNodesForPaths(snapshot, paths) {
+  if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.evidence)) return [];
+  const nodeById = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  const evidenceById = new Map(snapshot.evidence.map((item) => [item.id, item]));
+  const affected = new Set();
+  const addWithParents = (id) => {
+    let cursor = id;
+    const seen = new Set();
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      affected.add(cursor);
+      cursor = nodeById.get(cursor)?.parentId ?? null;
+    }
+  };
+  for (const node of snapshot.nodes) {
+    for (const evidenceId of node.evidenceIds ?? []) {
+      const file = evidenceById.get(evidenceId)?.file;
+      if (typeof file === 'string' && paths.has(file)) addWithParents(node.id);
+    }
+  }
+  return [...affected].sort();
+}
+
+function pairUniqueRenames(added, deleted, currentFiles, baselineFiles) {
+  const addedCount = new Map();
+  const destination = new Map();
+  const deletedCount = new Map();
+  for (const path of added) {
+    const hash = currentFiles[path]?.sha256;
+    if (hash) {
+      addedCount.set(hash, (addedCount.get(hash) ?? 0) + 1);
+      destination.set(hash, path);
+    }
+  }
+  for (const path of deleted) {
+    const hash = baselineFiles[path]?.sha256;
+    if (hash) deletedCount.set(hash, (deletedCount.get(hash) ?? 0) + 1);
+  }
+  const remainingAdded = new Set(added);
+  const remainingDeleted = new Set(deleted);
+  const renamed = [];
+  for (const from of deleted) {
+    const hash = baselineFiles[from]?.sha256;
+    if (!hash || addedCount.get(hash) !== 1 || deletedCount.get(hash) !== 1) continue;
+    const to = destination.get(hash);
+    if (!to || !remainingAdded.has(to) || !remainingDeleted.has(from)) continue;
+    if (baselineFiles[from].appRoot !== currentFiles[to].appRoot ||
+        baselineFiles[from].role !== currentFiles[to].role || extname(from) !== extname(to)) continue;
+    renamed.push({ from, to });
+    remainingAdded.delete(to);
+    remainingDeleted.delete(from);
+  }
+  return {
+    renamed,
+    added: [...remainingAdded].sort(),
+    deleted: [...remainingDeleted].sort(),
+  };
+}
+
+function directoriesOf(paths) {
+  const dirs = new Set();
+  for (const path of paths) {
+    let cursor = posixPath(dirname(path));
+    while (cursor && cursor !== '.') {
+      dirs.add(cursor);
+      cursor = posixPath(dirname(cursor));
+    }
+  }
+  return dirs;
+}
+
+/**
+ * Create a module-map scanner with injectable dependencies.
+ *
+ * @param {object} [deps]
+ * @param {object} [deps.fs] Injectable fs/promises implementation (currently used for evidence reads).
+ * @param {(path: string) => boolean} [deps.isSecretFile] Secret path fence (reused from index.js).
+ * @param {(text: string, ext: string) => string} [deps.redactSecrets] Secret redactor (reused from index.js).
+ * @param {(cmd: string, args: string[], opts?: object) => Promise<string>} [deps.execReadonly] Optional local git/svn label reader.
+ * @param {() => number} [deps.now] Clock function.
+ */
+export function createModuleMapScanner(deps = {}) {
+  const isSecretFile = file => defaultSecretPath(file) || deps.isSecretFile?.(file)
+    || /(?:^|\/)(?:secrets?|credentials?|\.ssh|\.aws|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|\.|$)|\.(?:pem|key|p12|jks|pfx|keystore)$|[-_.](?:prod|production)\./i.test(file);
+  const redactSecrets = deps.redactSecrets ?? ((text) => defaultRedact(text));
+  const now = deps.now ?? (() => Date.now());
+
+  async function hashStable(path, maxFileBytes) {
+    try {
+      return await hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes);
+    } catch (error) {
+      if (error?.code !== 'ESTALE') throw error;
+      return hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes);
+    }
+  }
+
+  /**
+   * Local multi-stack project discovery (0 LLM calls).
+   * Returns apps, in-memory entries with redacted numbered excerpts, repo identity and a durable
+   * baseline whose file values contain only metadata + complete content fingerprints.
+   */
+  async function discover(realRoot, options = {}, signal) {
+    const root = await canonicalRootOf(realRoot);
+    const limits = {
+      maxFiles: Number.isInteger(options.maxFiles) && options.maxFiles > 0 ? options.maxFiles : MAX_SCAN_FILES,
+      maxDepth: Number.isInteger(options.maxDepth) && options.maxDepth > 0 ? options.maxDepth : MAX_SCAN_DEPTH,
+      maxTotalBytes: Number.isInteger(options.maxTotalBytes) && options.maxTotalBytes > 0 ? options.maxTotalBytes : MAX_SCAN_TOTAL_BYTES,
+      maxSingleFileBytes: Number.isInteger(options.maxSingleFileBytes) && options.maxSingleFileBytes > 0
+        ? options.maxSingleFileBytes
+        : MAX_SINGLE_FILE_BYTES,
+    };
+    const enumerated = await enumerateProject(root, signal, limits);
+    const uncovered = [...enumerated.uncovered];
+    let scanState = enumerated.scanState;
+    let totalBytes = 0;
+    let byteCapHit = false;
+    const skippedForSecret = [];
+
+    const records = await mapLimit(enumerated.files, SCAN_CONCURRENCY, async (item) => {
+      throwIfAborted(signal);
+      if (isSecretFile(item.rel) || defaultRedact(item.rel) !== item.rel) {
+        skippedForSecret.push(item.rel);
+        return null;
+      }
+      if (byteCapHit) {
+        uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
+        scanState = 'truncated';
+        return null;
+      }
+      try {
+        if (await realpath(item.full) !== item.full) throw new Error('File changed');
+        const fingerprint = await hashStable(item.full, limits.maxSingleFileBytes);
+        if (fingerprint.sample.includes('\0')) {
+          uncovered.push({ path: item.rel, reason: 'binary_file' });
+          return null;
+        }
+        totalBytes += fingerprint.size;
+        if (totalBytes > limits.maxTotalBytes) {
+          byteCapHit = true;
+          uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
+          scanState = 'truncated';
+          return null;
+        }
+        return { ...item, ...fingerprint };
+      } catch (error) {
+        if (error?.code === 'ETOOLARGE') {
+          uncovered.push({ path: item.rel, reason: 'file_oversized' });
+          scanState = 'truncated';
+        } else {
+          uncovered.push({ path: item.rel, reason: `file_unreadable:${error?.code ?? 'unknown'}` });
+          scanState = compareScanState(scanState, 'skipped');
+        }
+        return null;
+      }
+    });
+    for (const rel of skippedForSecret) uncovered.push({ path: rel, reason: 'secret_file_excluded' });
+
+    const present = records.filter(Boolean);
+    const apps = buildApps(present);
+    const files = {};
+    const entries = [];
+    const rolePriority = new Map([
+      ['page_entry', 0], ['route', 1], ['gateway', 2], ['task', 3], ['service', 4], ['api', 5], ['config', 6], ['other', 7],
+    ]);
+    for (const item of present) {
+      throwIfAborted(signal);
+      const role = classifyRole(item.rel, item.sample);
+      const appRoot = appRootFor(item.rel, apps);
+      files[item.rel] = {
+        sha256: item.sha256,
+        size: item.size,
+        mtimeMs: item.mtimeMs,
+        appRoot,
+        role,
+      };
+      const previous = options.previous?.[item.rel];
+      if (previous?.sha256 === item.sha256 && previous.appRoot === appRoot) {
+        if (previous.groups) files[item.rel].groups = previous.groups;
+        continue;
+      }
+      const redact = text => redactSecrets(text, extname(item.rel).toLowerCase());
+      entries.push(makeEntry(item.rel, appRoot, role, item.sample, redact, files[item.rel], previous));
+    }
+    entries.sort((a, b) => (rolePriority.get(a.role) ?? 9) - (rolePriority.get(b.role) ?? 9)
+      || a.file.split('/').length - b.file.split('/').length || a.file.localeCompare(b.file));
+
+    const baseline = {
+      scanState,
+      files,
+      uncovered,
+    };
+    const repoIdentity = await detectRepoIdentity(root, deps.execReadonly);
+    return {
+      baseline,
+      apps,
+      repoIdentity,
+      entries,
+      scanState,
+      uncovered,
+      fingerprint: baselineFingerprint(baseline),
+      scannedAt: new Date(now()).toISOString(),
+      limits: {
+        maxFiles: limits.maxFiles,
+        maxDepth: limits.maxDepth,
+        maxTotalBytes: limits.maxTotalBytes,
+        maxSingleFileBytes: limits.maxSingleFileBytes,
+      },
+    };
+  }
+
+  /**
+   * Compare current local files against `baseline` using full content fingerprints.
+   * Deletions are reported only when current enumeration is complete; rename pairing requires a
+   * unique hash on both sides, so duplicated or edited content is never guessed as a rename.
+   */
+  async function checkChanges(realRoot, baseline, options = {}, signal) {
+    if (!baseline || typeof baseline !== 'object' || !baseline.files || typeof baseline.files !== 'object') {
+      throw moduleMapError('invalid_request', 'a valid baseline with file fingerprints is required', 400);
+    }
+    const before = baseline.files;
+    const discovery = await discover(realRoot, { ...options.discovery, previous: before }, signal);
+    const current = discovery.baseline.files;
+    const beforePaths = Object.keys(before);
+    const currentPaths = Object.keys(current);
+    const currentSet = new Set(currentPaths);
+    const addedInitial = currentPaths.filter((path) => before[path] === undefined).sort();
+    const modified = currentPaths.filter(path => before[path] && (before[path].sha256 !== current[path].sha256
+      || before[path].appRoot !== current[path].appRoot)).sort();
+    const complete = discovery.scanState === 'complete';
+    const deletedInitial = [];
+    if (complete) {
+      const root = await canonicalRootOf(realRoot);
+      for (const file of beforePaths.sort()) {
+        if (currentSet.has(file)) continue;
+        const path = safeRelative(root, file);
+        if (!path) continue;
+        if (discovery.uncovered.some(u => file === u.path || file.startsWith(u.path + '/'))) {
+          discovery.scanState = discovery.baseline.scanState = 'skipped';
+          continue;
+        }
+        try { await lstat(path); }
+        catch (error) {
+          if (error.code === 'ENOENT') deletedInitial.push(file);
+          else discovery.uncovered.push({ path: file, reason: 'absence_unconfirmed' });
+        }
+      }
+    }
+    if (discovery.scanState !== 'complete') deletedInitial.length = 0;
+    const paired = pairUniqueRenames(addedInitial, deletedInitial, current, before);
+
+    const changedPaths = new Set([
+      ...paired.added,
+      ...modified,
+      ...paired.deleted,
+      ...paired.renamed.flatMap((item) => [item.from, item.to]),
+    ]);
+    const beforeDirs = directoriesOf(beforePaths);
+    const currentDirs = directoriesOf(currentPaths);
+    const addedDirectories = [...currentDirs].filter((path) => !beforeDirs.has(path)).sort();
+    const snapshotIdentity = options.snapshot?.repoIdentity ?? baseline.repoIdentity;
+    const identityConflict = Boolean(snapshotIdentity && discovery.repoIdentity
+      && snapshotIdentity.vcs !== 'none' && discovery.repoIdentity.vcs !== 'none'
+      && snapshotIdentity.id !== 'unknown' && discovery.repoIdentity.id !== 'unknown'
+      && (snapshotIdentity.vcs !== discovery.repoIdentity.vcs || snapshotIdentity.id !== discovery.repoIdentity.id));
+
+    return {
+      mode: options.mode === 'quick' ? 'quick' : 'full',
+      added: paired.added,
+      modified,
+      deleted: paired.deleted,
+      renamed: paired.renamed,
+      addedDirectories,
+      affectedNodeIds: affectedNodesForPaths(options.snapshot, changedPaths),
+      identityConflict,
+      scanState: discovery.scanState,
+      uncovered: discovery.uncovered,
+      discovery,
+      deletionSafety: discovery.scanState === 'complete' ? 'complete' : 'deletions_suppressed_incomplete_scan',
+      fingerprint: discovery.fingerprint,
+    };
+  }
+
+  function escapeRegExp(text) {
+    return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  }
+
+  function symbolMatcher(symbol) {
+    if (typeof symbol !== 'string' || symbol.trim() === '') return undefined;
+    const trimmed = symbol.trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(trimmed)) return new RegExp(`(?<![\\w$])${escapeRegExp(trimmed)}(?![\\w$])`);
+    return new RegExp(escapeRegExp(trimmed));
+  }
+
+  /**
+   * Independently verify evidence items in batches without the 60-file flow cap.
+   * File existence, line presence and symbol match are reported separately; unreadable or
+   * truncated files never get upgraded to `located` merely because their path exists.
+   */
+  async function verifyEvidenceBatch(realRoot, evidenceItems, options = {}, signal) {
+    if (!Array.isArray(evidenceItems)) throw moduleMapError('invalid_request', 'evidenceItems must be an array', 400);
+    const root = await canonicalRootOf(realRoot);
+    const batchSize = Math.max(1, Number.isInteger(options.batchSize) ? options.batchSize : 50);
+    const batches = [];
+    for (let at = 0; at < evidenceItems.length; at += batchSize) batches.push(evidenceItems.slice(at, at + batchSize));
+    const verifiedBatches = [];
+    for (const batch of batches) {
+      throwIfAborted(signal);
+      const verified = await mapLimit(batch, VERIFY_CONCURRENCY, async (item) => {
+        throwIfAborted(signal);
+        const next = { ...(item ?? {}) };
+        const checkedAt = new Date(now()).toISOString();
+        if (!item || typeof item !== 'object' || typeof item.file !== 'string') {
+          return { ...next, status: 'unchecked', verification: { checkedAt, fileExists: false, invalid: true } };
+        }
+        const rel = posixPath(item.file);
+        if (isSecretFile(rel)) {
+          return {
+            ...next,
+            status: 'unchecked',
+            verification: { checkedAt, fileExists: false, secretExcluded: true },
+          };
+        }
+        const requested = safeRelative(root, rel);
+        if (requested === undefined) {
+          return {
+            ...next,
+            status: 'unchecked',
+            verification: { checkedAt, fileExists: false, outsideRoot: true },
+          };
+        }
+        let realFile;
+        try {
+          realFile = await realpath(requested);
+        } catch {
+          return { ...next, status: 'missing', verification: { checkedAt, fileExists: false } };
+        }
+        if (!insideRoot(root, realFile) || realFile !== requested) {
+          return {
+            ...next,
+            status: 'unchecked',
+            verification: { checkedAt, fileExists: false, outsideRoot: true },
+          };
+        }
+        let info;
+        try {
+          const fileStat = await stat(realFile);
+          if (!fileStat.isFile()) throw new Error('not a regular file');
+          info = await readTextCapture(realFile, options.maxBytes ?? VERIFY_TEXT_BYTES);
+        } catch (error) {
+          return {
+            ...next,
+            status: 'unchecked',
+            verification: { checkedAt, fileExists: false, unreadable: error?.code ?? 'unknown' },
+          };
+        }
+        const lines = info.text.split('\n');
+        const matcher = symbolMatcher(next.symbol);
+        const lineIndex = Number.isInteger(next.line) && next.line > 0 ? next.line - 1 : undefined;
+        const lineExists = lineIndex !== undefined && lineIndex < lines.length;
+        let symbolMatched;
+        let lineMatched;
+        let correctedLine;
+        if (matcher) {
+          if (lineExists && matcher.test(lines[lineIndex])) {
+            symbolMatched = true;
+            lineMatched = true;
+          } else {
+            const foundAt = lines.findIndex((line) => matcher.test(line));
+            symbolMatched = foundAt !== -1;
+            lineMatched = false;
+            if (foundAt !== -1) correctedLine = foundAt + 1;
+          }
+        } else {
+          lineMatched = lineIndex === undefined || lineExists;
+        }
+        if (correctedLine !== undefined) {
+          next.line = correctedLine;
+          next.lineCorrected = true;
+          lineMatched = true;
+        }
+        const insufficientText = info.truncated && matcher && !symbolMatched;
+        let status = next.status;
+        if (insufficientText) {
+          status = next.status === 'missing' ? 'missing' : 'unchecked';
+        } else if (matcher && !symbolMatched) {
+          status = 'inferred';
+        } else if (!lineMatched) {
+          status = 'inferred';
+        } else {
+          status = 'located';
+        }
+        if (next.status === 'unchecked' && insufficientText) status = 'unchecked';
+        return {
+          ...next,
+          status,
+          verification: {
+            checkedAt,
+            fileExists: true,
+            lineMatched,
+            ...(matcher ? { symbolMatched } : {}),
+            ...(info.truncated ? { truncated: true } : {}),
+          },
+        };
+      });
+      verifiedBatches.push(...verified);
+    }
+    return verifiedBatches;
+  }
+
+  function descendantIds(nodes, nodeId) {
+    const children = new Map();
+    for (const node of nodes) {
+      const parent = node.parentId ?? null;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(node.id);
+    }
+    const result = [];
+    const queue = [nodeId];
+    const seen = new Set();
+    while (queue.length) {
+      const id = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      result.push(id);
+      queue.push(...(children.get(id) ?? []));
+    }
+    return result;
+  }
+
+  /**
+   * Return paginated file/evidence details for one node. Module nodes aggregate and deduplicate
+   * descendant evidence; leaf nodes return direct evidence. Pagination never drops the `total`.
+   */
+  async function getNodeFiles(snapshot, nodeId, pagination = {}) {
+    if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.evidence)) {
+      throw moduleMapError('invalid_request', 'a valid snapshot with nodes and evidence is required', 400);
+    }
+    const node = snapshot.nodes.find((item) => item.id === nodeId);
+    if (!node) throw moduleMapError('map_not_found', `module map node "${String(nodeId)}" not found`, 404);
+    const offset = Math.max(0, Number.isInteger(pagination.offset) ? pagination.offset : 0);
+    const limit = Math.min(
+      MAX_NODE_FILES_LIMIT,
+      Math.max(1, Number.isInteger(pagination.limit) ? pagination.limit : DEFAULT_NODE_FILES_LIMIT),
+    );
+    const ids = new Set(node.kind === 'module' ? descendantIds(snapshot.nodes, nodeId) : [nodeId]);
+    const evidenceById = new Map(snapshot.evidence.map((item) => [item.id, item]));
+    const byIdentity = new Map();
+    for (const current of snapshot.nodes) {
+      if (!ids.has(current.id)) continue;
+      for (const evidenceId of current.evidenceIds ?? []) {
+        const evidence = evidenceById.get(evidenceId);
+        if (!evidence || (pagination.file && evidence.file !== pagination.file)) continue;
+        const key = [evidence.file, evidence.role, evidence.line ?? 0, evidence.symbol ?? ''].join('\0');
+        const existing = byIdentity.get(key);
+        if (existing) {
+          if (!existing.nodeIds.includes(current.id)) existing.nodeIds.push(current.id);
+          if (!existing.evidenceIds.includes(evidence.id)) existing.evidenceIds.push(evidence.id);
+        } else {
+          byIdentity.set(key, { ...evidence, evidenceIds: [evidence.id], nodeIds: [current.id] });
+        }
+      }
+    }
+    const all = [...byIdentity.values()].sort((a, b) => String(a.file).localeCompare(String(b.file))
+      || (a.line ?? 0) - (b.line ?? 0) || String(a.role).localeCompare(String(b.role)));
+    return {
+      items: all.slice(offset, offset + limit),
+      total: all.length,
+      hasMore: offset + limit < all.length,
+    };
+  }
+
+  return {
+    discover,
+    checkChanges,
+    verifyEvidenceBatch,
+    getNodeFiles,
+  };
+}
