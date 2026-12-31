@@ -654,3 +654,59 @@ test('inputs arriving during an update are queued and re-judged after it settles
   await notified.promise
   assert.deepEqual(spy.calls, [['src/queued.ts']])
 })
+
+test('warm retarget enforces a fresh assertion deadline and releases the worker on timeout', options, async t => {
+  const value = plan()
+  value.strategy = 'isolated'
+  value.readiness.assertions = [{ kind: 'mount-signal' }]
+  value.readiness.targetDeadlineMs = 40
+  const { session, context } = await setup(t, value)
+  let stops = 0
+  const entered = deferred<StartContext>()
+  const worker = adapter(async ctx => {
+    entered.resolve(ctx)
+    ready(ctx)
+    return handle({
+      async retarget() { return { kind: 'retargeted', freshness: 'unverified' } },
+      async stop() { stops++; return { residual: [] } },
+    })
+  })
+  await session.start({ ...worker, strategies: ['isolated'] }, context)
+  const ctx = await entered.promise
+  const next = { ...value, targetId: 'customers' }
+  assert.equal(session.canRetarget(next, context), true)
+  await session.retarget(next, context)
+  assert.equal(session.state, 'reachable')
+  assert.equal(session.canRetarget(value, context), false)
+  proof(ctx, 'documentLoaded')
+  proof(ctx, 'targetMounted')
+  assert.equal(session.state, 'ready')
+  assert.equal(session.canRetarget(value, context), true)
+  await session.retarget(value, context)
+  assert.equal(session.state, 'reachable')
+  await waitState(session, 'failed')
+  assert.equal(stops, 1)
+  assert.equal(session.diagnostics.at(-1)?.code, 'target_not_ready')
+})
+
+test('warm retarget cannot acknowledge a concurrent refresh or block stop forever', options, async t => {
+  const { session, context } = await setup(t)
+  const pending = deferred<never>()
+  await session.start(adapter(async ctx => {
+    ready(ctx)
+    return handle({
+      retarget: () => pending.promise,
+      async refresh() { return { kind: 'updated', freshness: 'unverified' } },
+    })
+  }), context)
+  const next = plan()
+  next.readiness.serviceDeadlineMs = 40
+  const retarget = session.retarget(next, context)
+  const refresh = session.refresh()
+  await Promise.all([
+    assert.rejects(refresh, /retarget/i),
+    assert.rejects(retarget, /deadline/i),
+  ])
+  assert.equal(session.state, 'failed')
+  assert.equal(session.diagnostics.at(-1)?.code, 'start_timeout')
+})

@@ -169,12 +169,7 @@ export class RunnerSession {
       await cancellable(Promise.all([this.startup, this.service.promise]), this.control.signal)
       this.clearTimer()
       if (this.plan.readiness.assertions?.length) {
-        this.stageTimer = setTimeout(() => {
-          this.noteStartup('assertionSettledMs')
-          const detail = this.readiness.targetMounted.detail ?? 'No target assertion result was received'
-          this.control.abort(sessionError(DiagnosticCode.targetNotReady, 'ready',
-            'Target readiness deadline exceeded. ' + detail))
-        }, targetMs)
+        this.armTargetDeadline(targetMs, error => this.control.abort(error))
         await cancellable(this.target.promise, this.control.signal)
       }
     } catch (error) {
@@ -209,9 +204,20 @@ export class RunnerSession {
     return this.cleanup()
   }
 
+  private armTargetDeadline(ms: number, expire: (error: RunnerSessionError) => void): void {
+    this.stageTimer = setTimeout(() => {
+      this.noteStartup('assertionSettledMs')
+      const detail = this.readiness.targetMounted.detail ?? 'No target assertion result was received'
+      expire(sessionError(DiagnosticCode.targetNotReady, 'ready', 'Target readiness deadline exceeded. ' + detail))
+    }, ms)
+  }
+
   /** 判断当前存活的 Vite worker 是否可安全就地热切换目标（执行项/环境/配置/视口/断言必须完全一致）。 */
   canRetarget(nextPlan: PreviewPlan, nextContext: SessionContext, nextApprovalFingerprint?: string): boolean {
-    if (!this.handle?.retarget || !this.context) return false
+    if (!this.handle?.retarget || !this.context || this.control.signal.aborted) return false
+    // 保留旧目标的断言等待与配置变更诊断，不能把它们带入另一页后清空。
+    if (this.stageTimer || this.freshness === 'stale') return false
+    if (this.plan.readiness.targetDeadlineMs !== nextPlan.readiness.targetDeadlineMs) return false
     if (!['reachable', 'ready', 'degraded'].includes(this.state) || this.switching || this.updateTask) return false
     if (this.context.appRoot !== nextContext.appRoot) return false
     if (this.plan.projectId !== nextPlan.projectId || this.plan.strategy !== 'isolated'
@@ -242,18 +248,16 @@ export class RunnerSession {
   /** 同应用温 worker 就地切换目标；返回 restart-required 时不破坏旧状态，交调用方回退完整重启。 */
   async retarget(nextPlan: PreviewPlan, nextContext: SessionContext): Promise<RetargetOutcome> {
     if (!this.handle?.retarget || !['reachable', 'ready', 'degraded'].includes(this.state)
-      || this.switching || this.updateTask) {
+      || this.stageTimer || this.switching || this.updateTask || this.control.signal.aborted) {
       return { kind: 'restart-required', reason: 'Session is not in a retargetable state' }
     }
     const retargeter = this.handle.retarget
-    let result: RetargetOutcome = { kind: 'restart-required', reason: 'Retarget did not settle' }
-    let done!: () => void
-    const lock = new Promise<void>(resolve => { done = resolve })
-    this.updateTask = lock.then(() => ({ kind: 'updated' as const, freshness: this.freshness }))
+    this.switching = true
     const previous = this.state
     this.transition('updating')
     try {
-      result = await retargeter.call(this.handle, nextPlan, nextContext)
+      const deadline = Date.now() + validTimeout(nextPlan.readiness.serviceDeadlineMs)
+      const result = await beforeDeadline(retargeter.call(this.handle, nextPlan, nextContext), deadline)
       if (this.control.signal.aborted) return { kind: 'restart-required', reason: 'Session stopped during retarget' }
       if (result.kind === 'restart-required') {
         this.transition(previous)
@@ -275,23 +279,35 @@ export class RunnerSession {
       delete this.startupTiming.assertionSettledMs
       this.freshness = result.freshness
       this.stateBeforeUpdate = undefined
+      // start() 的 target.promise 已由上一页结算。新文档必须独立证明断言，超时直接清理。
+      if (nextPlan.readiness.assertions?.length) {
+        this.armTargetDeadline(nextPlan.readiness.targetDeadlineMs, error => { void this.fail(error) })
+      }
       this.transition('reachable')
       this.advance()
       return result
     } catch (error) {
+      if (error instanceof CleanupTimeout) {
+        const failure = sessionError(DiagnosticCode.startTimeout, 'update', 'Target switch deadline exceeded')
+        await this.fail(failure)
+        throw failure
+      }
       if (!this.control.signal.aborted) {
         this.transition(previous)
         this.stateBeforeUpdate = undefined
       }
       throw error
     } finally {
-      this.updateTask = undefined
-      done()
+      this.switching = false
       if (this.pendingInputs.size && !this.flushingInputs) void this.flushInputs()
     }
   }
 
   refresh(): Promise<UpdateOutcome> {
+    if (this.switching) {
+      return Promise.reject(sessionError(DiagnosticCode.previewBusy, 'update',
+        'A retarget or scenario update is already in progress'))
+    }
     const refresh = this.handle?.refresh
     // §0.3：unknown 不等于不能执行——机制存在（handle.refresh）且未声明 unsupported 时允许；
     // 结果如实以 unverified/stale 上报，不据此提升能力等级。
@@ -599,7 +615,10 @@ export class RunnerSession {
       this.service.resolve()
     }
     if (Object.values(this.readiness).every(evidence => evidence.status === 'proven')) {
-      if (this.state === 'reachable') this.transition('ready')
+      if (this.state === 'reachable') {
+        this.clearTimer()
+        this.transition('ready')
+      }
       this.target.resolve()
     }
   }
