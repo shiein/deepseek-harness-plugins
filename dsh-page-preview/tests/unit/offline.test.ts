@@ -4,9 +4,9 @@ import assert from 'node:assert/strict'
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { inferProfile } from '../../src/core/plan/offline.ts'
+import { inferProfile, offlineProfile } from '../../src/core/plan/offline.ts'
 import { accessChoices, simulatedUser } from '../../src/shared/offline.ts'
-import { offlineScene } from '../../src/scenario/offline.ts'
+import { interactiveLists, offlineScene } from '../../src/scenario/offline.ts'
 import { applyTemporary } from '../../src/runner/temporary.ts'
 import type { ScenarioUpdate } from '../../src/shared/scenario-update.ts'
 import type { FixtureCache } from '../../src/scenario/fixture-sources.ts'
@@ -81,4 +81,89 @@ test('temporary fixtures reject unsafe and overlapping inputs before altering th
   assert.equal(applyTemporary(update, '{"props":{"title":"custom","id":42}}'), true)
   assert.deepEqual(update.scenario.props, { title: 'configured', id: 42 })
   assert.notEqual(update.fingerprint, 'old')
+})
+
+test('AST offline inference preserves nested props and finds request({ url }) and 1-hop API reads', async t => {
+  const vue = `<script setup lang="ts">
+  interface DialogProps { title: string; open: boolean; permissions: string[] }
+  defineProps({
+    config: { type: Object, default: () => ({ a: 1 }) },
+    visible: { type: Boolean, default: false },
+    readOnly: { type: Boolean, default: true },
+  })
+  const open2 = defineModel('open')
+  request({ url: '/api/orders', method: 'GET' })
+  request({ url: '/api/orders/create', method: 'POST' })
+  router.push('/orders/detail')
+  </script><template><div v-permission="'order.edit'" /></template>`
+  const parsed = inferProfile(vue, 'OrderDialog.vue', false)
+  assert.ok(parsed.props.includes('visible'))
+  assert.ok(parsed.props.includes('readOnly'))
+  assert.ok(parsed.props.includes('open'))
+  assert.equal(parsed.overlay, true)
+  assert.deepEqual(parsed.reads, ['/api/orders'])
+
+  const typed = inferProfile(`<script setup lang="ts">
+  interface DrawerProps { modelValue: boolean; roles: string[] }
+  withDefaults(defineProps<DrawerProps>(), { modelValue: false })
+  </script>`, 'UserDrawer.vue', false)
+  assert.ok(typed.props.includes('modelValue'))
+  assert.ok(typed.props.includes('roles'))
+  assert.equal(typed.overlay, true)
+
+  const react = inferProfile(`export function EditModal({ style = { width: 400 }, open, permissions }) {
+    axios({ url: '/api/items' })
+    return null
+  }`, 'EditModal.tsx', false)
+  assert.ok(react.props.includes('open'))
+  assert.ok(react.props.includes('permissions'))
+  assert.equal(react.overlay, true)
+  assert.deepEqual(react.reads, ['/api/items'])
+
+  const root = await mkdtemp(join(tmpdir(), 'page-preview-offline-hop-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, 'src/api'), { recursive: true })
+  await mkdir(join(root, 'src/views'), { recursive: true })
+  await writeFile(join(root, 'tsconfig.json'), JSON.stringify({
+    compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } },
+  }))
+  await writeFile(join(root, 'src/api/orders.ts'), `
+    export function listOrders() { return request({ url: '/api/orders/list' }) }
+    export function deleteOrder() { return request({ url: '/api/orders/delete', method: 'DELETE' }) }
+    export function unusedGet() { return request.get('/api/unused') }
+  `)
+  await writeFile(join(root, 'src/views/Orders.vue'), `<script setup lang="ts">
+    import { listOrders, deleteOrder } from '@/api/orders'
+    listOrders()
+    deleteOrder()
+  </script><template><main /></template>`)
+  const plan = { selector: { kind: 'file', path: 'src/views/Orders.vue' } } as never
+  const project = { id: 'web', root: '.', runtime: {} } as never
+  const profile = await offlineProfile(root, project, plan)
+  assert.deepEqual(profile.reads, ['/api/orders/list'])
+})
+
+test('offline identity obeys explicit envelope and interactive lists support wrapped rows', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'page-preview-offline-env-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const profile = inferProfile("fetch('/api/me')", 'Home.vue', false)
+  const scene = await offlineScene(root, profile, {
+    envelope: { template: { code: 0, data: '$DATA' } },
+  }, false)
+  const me = scene?.http?.find(item => item.path === '/api/me')
+  assert.ok(me)
+  assert.equal(me.envelope, undefined)
+
+  const fixtures = [{
+    method: 'GET', path: '/api/orders',
+    response: { status: 200, body: { data: { list: [{ id: 1, name: 'A' }], total: 1 } } },
+  }]
+  const { handlers } = interactiveLists(fixtures, 'http://127.0.0.1:4000')
+  assert.equal(handlers.length, 1)
+  const created = await handlers[0]!({
+    origin: 'http://127.0.0.1:4000', method: 'POST', path: '/api/orders', query: { page: '1' }, body: { name: 'B' },
+  }, {} as never)
+  assert.equal(created?.status, 201)
+  assert.equal(fixtures[0]!.response.body.data.list.length, 2)
+  assert.equal(fixtures[0]!.response.body.data.total, 2)
 })

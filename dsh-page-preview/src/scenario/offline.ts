@@ -84,30 +84,53 @@ export async function offlineScene(root: string, profile: OfflineProfile | undef
       try { json = JSON.stringify(body, (key, val: unknown) => risky.test(key) ? undefined : val) }
       catch { continue }
       if (!json || json.length > 256 * 1024 || json === '{}') continue
+      const wrapWithEnvelope = source === undefined && account.test(path) && !profile.managed
       paths.add(path)
-      http.push({ path, method: 'GET', provenance, envelope: false,
+      http.push({ path, method: 'GET', provenance, ...(wrapWithEnvelope ? {} : { envelope: false as const }),
         response: { status: 200, body: JSON.parse(json), headers: { 'X-DSH-Preview-Mock': 'temporary' } } })
     }
   }
   return { ...scene, businessPaths: [...paths], http: http.map(item => vary(item, mode)) }
 }
 
-/** 只对可唯一定位的本地 GET 数组启用写操作，状态随场景实例销毁。 */
+const LIST_KEYS = ['data', 'list', 'items', 'rows', 'records', 'results'] as const
+
+function findInteractiveRows(body: unknown, depth = 0)
+  : { rows: Record<string, unknown>[]; owner?: Record<string, unknown> } | undefined {
+  if (depth > 2) return undefined
+  if (Array.isArray(body)) {
+    const valid = body.length <= 500
+      && body.every(row => record(row) && ['string', 'number'].includes(typeof row.id))
+      && new Set(body.map(row => String((row as Record<string, unknown>).id))).size === body.length
+    return valid ? { rows: body as Record<string, unknown>[] } : undefined
+  }
+  if (!record(body)) return undefined
+  const hits: Array<{ rows: Record<string, unknown>[]; owner: Record<string, unknown> }> = []
+  for (const key of LIST_KEYS) {
+    if (!(key in body)) continue
+    const found = findInteractiveRows(body[key], depth + 1)
+    if (found) hits.push({ rows: found.rows, owner: found.owner ?? body })
+  }
+  return hits.length === 1 ? hits[0] : undefined
+}
+
+/** 只对可唯一定位的本地 GET 数组（含唯一包装列表）启用写操作，状态随场景实例销毁。 */
 export function interactiveLists(fixtures: readonly HttpFixture[], origin: string) {
   const handlers: ProjectHandler[] = []
   const paths: string[] = []
   for (const item of fixtures) {
-    const rows: unknown = item.response.body
     if (item.origin || item.method.toUpperCase() !== 'GET' || item.response.status !== 200
       || !/^\/[\w/-]+$/.test(item.path) || account.test(item.path)
-      || item.query || item.body !== undefined || !Array.isArray(rows) || rows.length > 500
-      || !rows.every(row => record(row) && ['string', 'number'].includes(typeof row.id))
-      || new Set(rows.map(row => String(row.id))).size !== rows.length) continue
+      || item.query || item.body !== undefined) continue
+    const located = findInteractiveRows(item.response.body)
+    if (!located) continue
+    const { rows, owner } = located
+    const syncTotal = () => { if (owner && typeof owner.total === 'number') owner.total = rows.length }
     const base = item.path
     paths.push(base + '/*')
     let seq = 0
     handlers.push(request => {
-      if (request.origin !== origin || Object.keys(request.query).length) return
+      if (request.origin !== origin) return
       const { path, method, body } = request
       if (fixtures.some(f => f.method.toUpperCase() === method && matchHttpPath(f.path, path))) return
       if (path === base && method === 'POST' && record(body)) {
@@ -117,6 +140,7 @@ export function interactiveLists(fixtures: readonly HttpFixture[], origin: strin
         if (!['string', 'number'].includes(typeof row.id)) return { status: 400 }
         if (rows.some(value => String(value.id) === String(row.id))) return { status: 409 }
         rows.push(row)
+        syncTotal()
         return { status: 201, body: row }
       }
       if (!path.startsWith(base + '/') || !['GET', 'DELETE', 'PUT', 'PATCH'].includes(method)) return
@@ -124,10 +148,10 @@ export function interactiveLists(fixtures: readonly HttpFixture[], origin: strin
       if (!id || id.includes('/')) return
       const index = rows.findIndex(row => String(row.id) === id)
       if (index < 0) return { status: 404 }
-      if (method === 'DELETE') { rows.splice(index, 1); return { status: 204 } }
+      if (method === 'DELETE') { rows.splice(index, 1); syncTotal(); return { status: 204 } }
       if (method === 'GET') return { status: 200, body: rows[index] }
       if ((method === 'PATCH' || method === 'PUT') && record(body)) {
-        const row = { ...(method === 'PATCH' ? rows[index] : {}), ...body, id: rows[index].id }
+        const row = { ...(method === 'PATCH' ? rows[index] : {}), ...body, id: rows[index]!.id }
         if (JSON.stringify(row).length > 16384) return { status: 413 }
         rows[index] = row
         return { status: 200, body: row }
