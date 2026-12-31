@@ -23,6 +23,7 @@ import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { CODE_FRAME_LIMIT, collectEnvPairs, createRedactor, envSecrets } from '../../shared/redact.ts'
 import { findStaticFile } from '../../shared/static-files.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
+import { parseVueSfc } from '../../shared/vue-sfc.ts'
 import { createSwappableScenario } from '../scenario-swap.ts'
 import type { SwappableScenario } from '../scenario-swap.ts'
 import { remoteRequests } from '../../shared/remote-requests.ts'
@@ -88,18 +89,51 @@ export interface ViteWorkerHooks {
   ownPathnames: readonly string[]
 }
 
-async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string) {
-  const id = VITE_VIRTUAL_PREFIX + 'setup'
-  const source = sources.modules.get(id)
-  if (source === undefined) return { include: [], entries: [] }
-  const specifiers = new Set(parseScriptSource('generated-setup.' + (sources.moduleLangs?.get(id) ?? 'js'), source)
-    .references.filter(reference => reference.kind === 'module').map(reference => reference.value))
-  const dependencies = await Promise.all([...specifiers].map(async specifier => {
+async function bareJsDependencies(specifiers: Iterable<string>, root: string, workspace: string): Promise<string[]> {
+  const unique = [...new Set(specifiers)]
+  const dependencies = await Promise.all(unique.map(async specifier => {
     const name = /^((?:@[a-z0-9_][\w.-]*\/)?[a-z0-9_][\w.-]*)(?:\/[\w.-]+)*$/i.exec(specifier)?.[1]
     const extension = extname(specifier)
     if (name === undefined || (specifier !== name && extension && !/^\.[cm]?jsx?$/i.test(extension))) return undefined
     return await resolveInstalledPackage(root, workspace, name) === undefined ? undefined : specifier
   }))
+  return dependencies.filter((value): value is string => value !== undefined)
+}
+
+async function targetBareDependencies(root: string, workspace: string, targetRel: string): Promise<string[]> {
+  const file = resolve(root, targetRel)
+  if (!isWithinRoot(root, file)) return []
+  let source: string
+  try {
+    const info = await stat(file)
+    if (!info.isFile() || info.size > 256 * 1024) return []
+    source = await readFile(file, 'utf8')
+  } catch { return [] }
+  const specifiers = new Set<string>()
+  const collect = (name: string, text: string) => {
+    try {
+      const parsed = parseScriptSource(name, text)
+      for (const ref of parsed.references) if (ref.kind === 'module') specifiers.add(ref.value)
+    } catch { /* ignore unparseable target; Vite will report compile error */ }
+  }
+  if (/\.vue$/i.test(file)) {
+    try {
+      for (const block of parseVueSfc(source).scripts) {
+        if (block.src === undefined) collect(file + '.' + block.lang, block.source)
+      }
+    } catch { return [] }
+  } else collect(file, source)
+  return bareJsDependencies(specifiers, root, workspace)
+}
+
+async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string) {
+  const id = VITE_VIRTUAL_PREFIX + 'setup'
+  const source = sources.modules.get(id)
+  const targetInclude = await targetBareDependencies(root, workspace, sources.target)
+  if (source === undefined) return { include: targetInclude, entries: [] }
+  const specifiers = new Set(parseScriptSource('generated-setup.' + (sources.moduleLangs?.get(id) ?? 'js'), source)
+    .references.filter(reference => reference.kind === 'module').map(reference => reference.value))
+  const setupInclude = await bareJsDependencies(specifiers, root, workspace)
   const entries: string[] = []
   for (const path of specifiers) {
     if (!isAbsolute(path) || !isWithinRoot(root, path) || !/\.[cm]?[jt]sx?$/i.test(path)) continue
@@ -112,7 +146,23 @@ async function generatedSetupDependencies(sources: ViteSources, root: string, wo
       if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error
     }
   }
-  return { entries, include: dependencies.filter(value => value !== undefined) }
+  return { entries, include: [...new Set([...setupInclude, ...targetInclude])] }
+}
+
+const STYLE_FILE = /\.(?:css|scss|sass|less|styl|stylus)$/i
+
+function warmupSources(
+  viteServer: ViteServer, root: string, sources: ViteSources, onEntryError: () => void,
+): void {
+  if (typeof viteServer.warmupRequest !== 'function') return
+  void viteServer.warmupRequest(viteVirtualUrl('entry')).catch(onEntryError)
+  const speculative: string[] = [viteVirtualUrl('runtime')]
+  if (sources.modules.has(VITE_VIRTUAL_PREFIX + 'setup')) speculative.push(viteVirtualUrl('setup'))
+  else if (sources.setup) speculative.push(viteFsUrl(sources.setup))
+  if (sources.modules.has(VITE_VIRTUAL_PREFIX + 'route-root')) speculative.push(viteVirtualUrl('route-root'))
+  else speculative.push(viteFsUrl(resolve(root, sources.target)))
+  for (const file of sources.exposedFiles) if (STYLE_FILE.test(file)) speculative.push(viteFsUrl(file))
+  for (const url of new Set(speculative)) void viteServer.warmupRequest(url).catch(() => {})
 }
 
 export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
@@ -231,12 +281,17 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         await finish(1)
         return
       }
-      const api = viteApi(await import(pathToFileURL(join(metadata.directory, 'dist/node/index.js')).href))
-      const buildConfig = await hooks.readBuildConfig(input.appRoot)
+      const [apiModule, buildConfig, envPairs, projectMsw] = await Promise.all([
+        import(pathToFileURL(join(metadata.directory, 'dist/node/index.js')).href),
+        hooks.readBuildConfig(input.appRoot),
+        collectEnvPairs(input.appRoot),
+        hasMsw(input.appRoot),
+      ])
+      const api = viteApi(apiModule)
       const sources = await hooks.createSources(input, buildConfig)
       const root = input.appRoot
       // env 值必须在加载项目配置之前就绪：配置抛错时 message/stack 走同一统一脱敏（§13 第 8 条）。
-      const envValues = envSecrets(input.project.runtime.env, await collectEnvPairs(root))
+      const envValues = envSecrets(input.project.runtime.env, envPairs)
       redactor = createRedactor({ secrets: envValues })
       if (buildConfig.files.length > 1) throw new Error('Several Vite configuration sources')
       let original: Record<string, unknown> = {}
@@ -270,7 +325,6 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       }
       const notifyBuild = () => { for (const listener of [...buildListeners]) listener() }
       // R5-1e：检出项目 MSW 才放行 SW 注册，与计划覆盖一致；bootstrap 默认屏蔽 API。
-      const projectMsw = await hasMsw(root)
       let profile = input.plan.offline
       const projectMocks = projectMsw || typeof buildConfig.mockPlugin === 'object'
       const fixtureCache: FixtureCache = new Map()
@@ -617,9 +671,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         } catch { await finish(1) }
       })
       accepting = true
-      if (typeof viteServer.warmupRequest === 'function') {
-        void viteServer.warmupRequest(viteVirtualUrl('entry')).catch(() => httpDiagnostic(DiagnosticCode.runtimeError))
-      }
+      warmupSources(viteServer, root, sources, () => httpDiagnostic(DiagnosticCode.runtimeError))
       await send({ type: 'ready', pid: process.pid, origin, nonce })
     })().catch(fail)
   })

@@ -92,10 +92,16 @@ export async function createViteSources(input: ViteWorkerInput,
   // 沿用项目 index.html 的 <html>/<body> 属性与内联经典脚本（主题 class、语言、polyfill），不复制模块入口与外链。
   const indexHtml = await readProjectText(join(config.root ?? input.appRoot, 'index.html'), input.appRoot)
   const shell = indexHtml === undefined ? undefined : documentShell(indexHtml)
+  const preloadHref = (path: string) => encodeURI(viteFsImport(path)).replace(/#/g, '%23').replace(/\?/g, '%3F')
+  const preloads = [
+    ...styles.map(preloadHref),
+    viteVirtualUrl('lifecycle'),
+    viteVirtualUrl('runtime'),
+    ...(setup ? [preloadHref(setup)] : generated !== undefined ? [viteVirtualUrl('setup')] : []),
+    preloadHref(file),
+  ]
   const html = '<!doctype html><html' + (shell?.htmlAttributes ?? '') + '><head><meta charset="utf-8">'
-    + styles.map(file => '<link rel="modulepreload" href="'
-      + encodeURI(viteFsImport(file)).replace(/#/g, '%23').replace(/\?/g, '%3F') + '">').join('')
-    + ['lifecycle', 'runtime'].map(id => '<link rel="modulepreload" href="' + viteVirtualUrl(id) + '">').join('')
+    + preloads.map(href => '<link rel="modulepreload" href="' + href + '">').join('')
     + renderShellHead(shell)
     + '</head><body' + (shell?.bodyAttributes ?? '') + '>' + renderShellMount(shell)
     + '<script type="module" src="' + viteVirtualUrl('entry') + '"></script></body></html>'
