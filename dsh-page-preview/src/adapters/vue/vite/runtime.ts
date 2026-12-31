@@ -20,6 +20,7 @@ export function startVueVite(ctx: StartContext): Promise<RunningHandle> {
     pagePath: VITE_PAGE_PATH,
     compileLabel: 'Vite',
     blockedBinding: 'the owned same-origin HMR binding',
+    supportsRetarget: true,
     unverifiedFacts: unverifiedViteFacts,
     verifyBindings: (c, plan) => planVue(c,
       { projectId: plan.projectId, targetId: plan.targetId, selector: plan.selector, scope: plan.scope },

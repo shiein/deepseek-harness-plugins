@@ -111,6 +111,11 @@ export type UpdateOutcome =
   | { kind: 'compile-error'; diagnostics: Diagnostic[] }
   | { kind: 'restart-required'; reason: string }
 
+/** 同应用温 worker 就地切换目标的结果；任何不兼容变化都如实回退完整重启。 */
+export type RetargetOutcome =
+  | { kind: 'retargeted'; freshness: Freshness }
+  | { kind: 'restart-required'; reason: string }
+
 /** inputs-changed 的适配器裁量（§9.1、R3-5）：ignored 如实声明变化已由本预览自身机制覆盖。 */
 export type InputsChangedOutcome =
   | { kind: 'ignored'; reason: string }
@@ -127,6 +132,9 @@ export interface RunningHandle {
    * 缺失表示该适配路径不支持就地场景更新，由核心统一报 unsupported_capability。
    */
   switchScenario?(update: ScenarioUpdate): Promise<UpdateOutcome>
+  /** 同应用温 worker 就地切换目标页面（不重起进程、不放宽执行复核）；无法就地切换时返回 restart-required。 */
+  retarget?(plan: PreviewPlan, context: Pick<StartContext, 'workspaceRoot' | 'appRoot' | 'profile' | 'config'
+    | 'ownerSessionId' | 'ledger' | 'verifyExecution'>): Promise<RetargetOutcome>
   /**
    * R3-5：turn/end 后通知本预览应用内非执行输入已变化（应用根相对路径，POSIX 分隔）。
    * 适配器裁量：refresh（文档重载拾取）、ignored（本预览机制已覆盖，如 dev server watch/HMR）、

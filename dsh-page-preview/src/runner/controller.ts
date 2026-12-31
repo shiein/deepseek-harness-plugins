@@ -104,7 +104,7 @@ export class RunnerController {
           buildCacheRoot: join(this.dataDir, 'build-cache',
             createHash('sha256').update(appRoot).digest('hex').slice(0, 32)),
           verifyExecution: () => this.verifyCurrentExecution(message.plan, message.configFile, message.approval, config),
-        }, undefined, message.preserveActive)
+        }, undefined, message.preserveActive, message.approval?.fingerprint)
         if (result.kind === 'created' || result.kind === 'reused') {
           // R3-2：场景更新凭据只挂会话，不进适配器可见的 StartContext。
           // initialHandlers 记录本预览启动时实际加载的 handler 声明路径，供更新期绑定不变量核对。

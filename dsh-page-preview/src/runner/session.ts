@@ -10,12 +10,15 @@ import { join, relative, sep, posix } from 'node:path'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewPlan, ReadinessEvidence, SessionState } from '../shared/contracts.ts'
 import { PAGE_TEXT_LIMIT } from '../shared/contracts.ts'
 import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
+import { fingerprintJson } from '../shared/fingerprint.ts'
 import { collectEnvPairs, createRedactor, envSecrets } from '../shared/redact.ts'
 import type { Redactor } from '../shared/redact.ts'
 import type { RunnerToHost } from '../shared/ipc.ts'
 import type { PreviewStartupTiming } from '../shared/preview-timing.ts'
 import { assertTransition } from '../shared/state-machine.ts'
-import type { Adapter, RunEvent, RunningHandle, StartContext, UpdateOutcome } from '../adapters/types.ts'
+import type {
+  Adapter, RetargetOutcome, RunEvent, RunningHandle, StartContext, UpdateOutcome,
+} from '../adapters/types.ts'
 import { readProcessStartTime } from './ledger.ts'
 import { ManagedProcessError } from './process-tree.ts'
 import { UnmatchedRequestLog } from './unmatched-log.ts'
@@ -56,7 +59,7 @@ export class RunnerSession {
   lastCleanupError: unknown
   private handle: RunningHandle | undefined
   readonly previewId: string
-  readonly plan: PreviewPlan
+  plan: PreviewPlan
   /** updating 之前的可展示状态，用于编译失败后恢复。 */
   private stateBeforeUpdate: SessionState | undefined
   private readonly listeners = new Set<(message: RunnerToHost) => void>()
@@ -204,6 +207,85 @@ export class RunnerSession {
     this.clearTimer()
     if (this.state !== 'stopping') this.transition('stopping')
     return this.cleanup()
+  }
+
+  /** 判断当前存活的 Vite worker 是否可安全就地热切换目标（执行项/环境/配置/视口/断言必须完全一致）。 */
+  canRetarget(nextPlan: PreviewPlan, nextContext: SessionContext, nextApprovalFingerprint?: string): boolean {
+    if (!this.handle?.retarget || !this.context) return false
+    if (!['reachable', 'ready', 'degraded'].includes(this.state) || this.switching || this.updateTask) return false
+    if (this.context.appRoot !== nextContext.appRoot) return false
+    if (this.plan.projectId !== nextPlan.projectId || this.plan.strategy !== 'isolated'
+      || nextPlan.strategy !== 'isolated') return false
+    if (this.plan.adapter.id !== nextPlan.adapter.id || this.plan.adapter.version !== nextPlan.adapter.version) {
+      return false
+    }
+    if (this.plan.fingerprints.config !== nextPlan.fingerprints.config) return false
+    if (fingerprintJson(this.plan.toolchain) !== fingerprintJson(nextPlan.toolchain)) return false
+    if (fingerprintJson(this.plan.requirements) !== fingerprintJson(nextPlan.requirements)) return false
+    if (fingerprintJson(this.plan.generatedSetup ?? null) !== fingerprintJson(nextPlan.generatedSetup ?? null)) {
+      return false
+    }
+    if (fingerprintJson(this.plan.viewport ?? null) !== fingerprintJson(nextPlan.viewport ?? null)) return false
+    if (fingerprintJson(this.plan.readiness.assertions ?? null)
+      !== fingerprintJson(nextPlan.readiness.assertions ?? null)) return false
+    if (Boolean(this.plan.offline) !== Boolean(nextPlan.offline)) return false
+    const oldHandlers = sceneFor(this.context.config.project, this.plan.scenario)?.handlers
+    const newHandlers = sceneFor(nextContext.config.project, nextPlan.scenario)?.handlers
+    if (oldHandlers !== newHandlers) return false
+    if (this.reloadBinding?.approvalFingerprint !== nextApprovalFingerprint) return false
+    return true
+  }
+
+  /** 同应用温 worker 就地切换目标；返回 restart-required 时不破坏旧状态，交调用方回退完整重启。 */
+  async retarget(nextPlan: PreviewPlan, nextContext: SessionContext): Promise<RetargetOutcome> {
+    if (!this.handle?.retarget || !['reachable', 'ready', 'degraded'].includes(this.state)
+      || this.switching || this.updateTask) {
+      return { kind: 'restart-required', reason: 'Session is not in a retargetable state' }
+    }
+    const retargeter = this.handle.retarget
+    let result: RetargetOutcome = { kind: 'restart-required', reason: 'Retarget did not settle' }
+    let done!: () => void
+    const lock = new Promise<void>(resolve => { done = resolve })
+    this.updateTask = lock.then(() => ({ kind: 'updated' as const, freshness: this.freshness }))
+    const previous = this.state
+    this.transition('updating')
+    try {
+      result = await retargeter.call(this.handle, nextPlan, nextContext)
+      if (this.control.signal.aborted) return { kind: 'restart-required', reason: 'Session stopped during retarget' }
+      if (result.kind === 'restart-required') {
+        this.transition(previous)
+        this.stateBeforeUpdate = undefined
+        return result
+      }
+      this.plan = structuredClone(nextPlan)
+      this.context = nextContext
+      this.temporary = undefined
+      this.diagnostics.length = 0
+      this.unmatchedLog.clear()
+      this.pageText = undefined
+      this.readiness.documentLoaded = { ...unverified }
+      this.readiness.targetMounted = { ...unverified }
+      this.startedAt = performance.now()
+      this.startupTiming.serviceReadyMs = 0
+      delete this.startupTiming.documentLoadedMs
+      delete this.startupTiming.mountFeedbackMs
+      delete this.startupTiming.assertionSettledMs
+      this.freshness = result.freshness
+      this.stateBeforeUpdate = undefined
+      this.transition('reachable')
+      this.advance()
+      return result
+    } catch (error) {
+      if (!this.control.signal.aborted) {
+        this.transition(previous)
+        this.stateBeforeUpdate = undefined
+      }
+      throw error
+    } finally {
+      this.updateTask = undefined
+      done()
+      if (this.pendingInputs.size && !this.flushingInputs) void this.flushInputs()
+    }
   }
 
   refresh(): Promise<UpdateOutcome> {

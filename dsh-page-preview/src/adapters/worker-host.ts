@@ -12,7 +12,7 @@ import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
 import { fingerprintJson } from '../shared/fingerprint.ts'
 import type { BrowserReport } from '../runner/response-layer/report-channel.ts'
 import type { PreviewPlan } from '../shared/contracts.ts'
-import type { RunningHandle, StartContext } from './types.ts'
+import type { RetargetOutcome, RunningHandle, StartContext } from './types.ts'
 
 export interface WorkerHostApi {
   send(message: object): Promise<void>
@@ -34,6 +34,7 @@ export type SharedWorkerMessage =
   // R3-2：场景更新应答；stale=入口重建/编译未成功（已换绑），
   // applied:false=更新在 worker 内未生效、未换绑（R5-0b），error=worker 侧拒绝（Runner 已预检，属防御）。
   | { type: 'scenario-ack'; stale?: boolean; applied?: boolean; error?: string }
+  | { type: 'target-ack'; stale?: boolean; restartRequired?: boolean; error?: string }
   | { type: 'failed'; code: DiagnosticCode; message?: string; stack?: string }
 
 export interface WorkerHostSpec<Out extends { type: string }> {
@@ -57,6 +58,8 @@ export interface WorkerHostSpec<Out extends { type: string }> {
   classify(message: Out): { kind: 'shared'; message: SharedWorkerMessage } | { kind: 'extra'; message: Out }
   onExtra?(message: Out, api: WorkerHostApi): void
   extend?(api: WorkerHostApi): Partial<RunningHandle>
+  /** 支持同应用温 worker 就地切换目标页面（仅 Vite 隔离路径）。 */
+  supportsRetarget?: boolean
 }
 
 function deferred<T>() {
@@ -194,11 +197,12 @@ export async function startWorkerHost<Out extends { type: string }>(
   ctx: StartContext, spec: WorkerHostSpec<Out>,
 ): Promise<RunningHandle> {
   const label = spec.label
-  const plan = ctx.plan
-  if (plan.strategy !== 'isolated' || plan.adapter.id !== spec.adapterId || plan.process.kind !== 'in-runner') {
+  let currentPlan = ctx.plan
+  if (currentPlan.strategy !== 'isolated' || currentPlan.adapter.id !== spec.adapterId
+    || currentPlan.process.kind !== 'in-runner') {
     throw problem(DiagnosticCode.configInvalid, label + ' execution requires its isolated owned plan')
   }
-  const unverified = spec.unverifiedFacts(plan.toolchain)
+  const unverified = spec.unverifiedFacts(currentPlan.toolchain)
   if (unverified.length) ctx.emit({ type: 'diagnostic', diagnostic: {
     code: DiagnosticCode.unverifiedToolchain, phase: 'start',
     message: label + ' execution proceeds on an unverified combination: ' + unverified.join('; '),
@@ -226,16 +230,16 @@ export async function startWorkerHost<Out extends { type: string }>(
       })])
     } finally { if (timer) clearTimeout(timer); if (aborted) ctx.signal.removeEventListener('abort', aborted) }
   }
-  const verifyPlan = async () => {
-    const checked = await spec.verifyBindings(ctx, plan)
+  const verifyPlan = async (targetPlan: PreviewPlan = currentPlan, verifyCtx: StartContext = ctx) => {
+    const checked = await spec.verifyBindings(verifyCtx, targetPlan)
     // 如实指出漂移的分量（config/sources/toolchain），便于定位执行前被改动的绑定面。
     const drifted: string[] = []
     if (checked === undefined) drifted.push('plan')
     else {
-      for (const key of Object.keys(plan.fingerprints) as (keyof typeof plan.fingerprints)[]) {
-        if (checked.fingerprints[key] !== plan.fingerprints[key]) drifted.push('fingerprints.' + key)
+      for (const key of Object.keys(targetPlan.fingerprints) as (keyof typeof targetPlan.fingerprints)[]) {
+        if (checked.fingerprints[key] !== targetPlan.fingerprints[key]) drifted.push('fingerprints.' + key)
       }
-      if (fingerprintJson(checked.toolchain) !== fingerprintJson(plan.toolchain)) drifted.push('toolchain')
+      if (fingerprintJson(checked.toolchain) !== fingerprintJson(targetPlan.toolchain)) drifted.push('toolchain')
     }
     if (drifted.length) {
       throw problem(DiagnosticCode.configInvalid,
@@ -269,6 +273,10 @@ export async function startWorkerHost<Out extends { type: string }>(
   let handlerVerificationRequested = false
   let scenarioWaiter: {
     resolve: (value: { stale: boolean; applied: boolean }) => void
+    reject: (error: unknown) => void
+  } | undefined
+  let targetWaiter: {
+    resolve: (value: { stale: boolean; restartRequired: boolean; error?: string }) => void
     reject: (error: unknown) => void
   } | undefined
   const api: WorkerHostApi = {
@@ -313,6 +321,7 @@ export async function startWorkerHost<Out extends { type: string }>(
     executorFailure ??= error
     boot.reject(error); ready.reject(error)
     scenarioWaiter?.reject(error); scenarioWaiter = undefined
+    targetWaiter?.reject(error); targetWaiter = undefined
     for (const fn of failCleanups.splice(0)) {
       try { fn(error) } catch { /* fail hooks must not mask the original error */ }
     }
@@ -355,7 +364,7 @@ export async function startWorkerHost<Out extends { type: string }>(
           if (message.type === 'booted') boot.resolve(); else ready.resolve(message)
         } else if (message.type === 'verify-handlers') {
           const unexpected = message.pid !== worker.pid || started || handlerVerificationRequested
-            || plan.scenario === undefined || !sceneFor(ctx.config.project, plan.scenario)?.handlers
+            || currentPlan.scenario === undefined || !sceneFor(ctx.config.project, currentPlan.scenario)?.handlers
           if (unexpected) throw new Error('Unexpected handler verification request')
           handlerVerificationRequested = true
           void (async () => {
@@ -374,19 +383,28 @@ export async function startWorkerHost<Out extends { type: string }>(
           if (!waiter) throw new Error('Unexpected ' + label + ' scenario acknowledgement')
           if (message.error !== undefined) waiter.reject(problem(DiagnosticCode.runtimeError, message.error))
           else waiter.resolve({ stale: message.stale === true, applied: message.applied !== false })
+        } else if (message.type === 'target-ack') {
+          const waiter = targetWaiter
+          targetWaiter = undefined
+          if (!waiter) throw new Error('Unexpected ' + label + ' target acknowledgement')
+          waiter.resolve({
+            stale: message.stale === true,
+            restartRequired: message.restartRequired === true,
+            ...(message.error === undefined ? {} : { error: message.error }),
+          })
         } else if (message.type === 'compile-error') emitCompileError(ctx, spec, message)
         else if (message.type === 'compiled') ctx.emit({ type: 'freshness', freshness: 'unverified' })
         // 浏览器已证明加载/应用了最近一次成功编译的版本，freshness 才推进 current（P1-6）。
         else if (message.type === 'applied') ctx.emit({ type: 'freshness', freshness: 'current' })
         else if (message.type === 'http-diagnostic') emitHttpDiagnostic(ctx, spec.blockedBinding, message, origin)
-        else emitBrowserReport(ctx, plan, spec, message.report, origin)
+        else emitBrowserReport(ctx, currentPlan, spec, message.report, origin)
       } catch (error) { fail(error) }
     })
     await beforeDeadline(boot.promise)
     await Promise.all([verifyExecution(), verifyPlan()])
     check()
     await api.send({ type: 'start', previewId: ctx.previewId, workspaceRoot: ctx.workspaceRoot,
-      appRoot: ctx.appRoot, temporaryRoot: directory, project: ctx.config.project, plan,
+      appRoot: ctx.appRoot, temporaryRoot: directory, project: ctx.config.project, plan: currentPlan,
       ...(ctx.buildCacheRoot === undefined ? {} : { buildCacheRoot: ctx.buildCacheRoot }) })
     const announced = await beforeDeadline(ready.promise)
     check()
@@ -414,7 +432,7 @@ export async function startWorkerHost<Out extends { type: string }>(
       detail: 'Registered ' + label + ' executor owns the loopback listener and passed its authenticated probe' } })
     return {
       // R5-4：声明 viewport 时打开插件自有外层框架页（固定尺寸 iframe 内嵌预览文档）。
-      url: plan.viewport === undefined ? new URL(spec.pagePath, origin).href
+      url: currentPlan.viewport === undefined ? new URL(spec.pagePath, origin).href
         : origin + '/__dsh_preview/frame',
       // 会话级脱敏（诊断/调试日志）需要知道回传 nonce；不返回给模型。
       channelSecrets: [announced.nonce],
@@ -422,7 +440,7 @@ export async function startWorkerHost<Out extends { type: string }>(
       switchScenario(update) {
         if (!api.active()) return Promise.reject(problem(DiagnosticCode.runtimeError,
           label + ' executor is not in an updatable state'))
-        if (scenarioWaiter) return Promise.reject(problem(DiagnosticCode.runtimeError,
+        if (scenarioWaiter || targetWaiter) return Promise.reject(problem(DiagnosticCode.runtimeError,
           'A ' + label + ' scenario update is already in flight'))
         const outcome = new Promise<{ stale: boolean; applied: boolean }>((resolve, reject) => {
           scenarioWaiter = { resolve, reject }
@@ -448,6 +466,35 @@ export async function startWorkerHost<Out extends { type: string }>(
             freshness: result.stale ? 'stale' as const : 'unverified' as const }
         })
       },
+      ...(spec.supportsRetarget ? {
+        async retarget(nextPlan, nextContext): Promise<RetargetOutcome> {
+          if (!api.active() || scenarioWaiter || targetWaiter) {
+            return { kind: 'restart-required', reason: label + ' executor is not in a retargetable state' }
+          }
+          if (!nextContext.verifyExecution) {
+            throw problem(DiagnosticCode.configChangedNeedsApproval, 'The Runner execution verifier is not connected')
+          }
+          const verifyCtx: StartContext = { ...ctx, ...nextContext, plan: nextPlan }
+          await Promise.all([nextContext.verifyExecution(), verifyPlan(nextPlan, verifyCtx)])
+          if (!api.active()) {
+            return { kind: 'restart-required', reason: label + ' executor closed during retarget verification' }
+          }
+          const outcome = new Promise<{ stale: boolean; restartRequired: boolean; error?: string }>((res, rej) => {
+            targetWaiter = { resolve: res, reject: rej }
+          })
+          void api.send({ type: 'target-update', project: nextContext.config.project, plan: nextPlan }).catch(err => {
+            const waiter = targetWaiter
+            targetWaiter = undefined
+            waiter?.reject(err)
+          })
+          const result = await outcome
+          if (result.restartRequired || result.error !== undefined) {
+            return { kind: 'restart-required', reason: result.error ?? 'Worker requested full restart' }
+          }
+          currentPlan = nextPlan
+          return { kind: 'retargeted', freshness: result.stale ? 'stale' : 'unverified' }
+        },
+      } : {}),
       ...(spec.extend ? spec.extend(api) : {}),
       stop,
     }

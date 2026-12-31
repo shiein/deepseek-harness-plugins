@@ -1021,3 +1021,73 @@ test('initial execution rejection prevents applying the project environment to a
     assert.equal(spawned, false)
     assert.deepEqual(await f.ledger.listByPreview(f.input.previewId), [])
   })
+
+test('same-app Vite target switch hot-swaps in the warm worker and falls back to restart when config changes',
+  { skip: integrationSkip || !chromeAvailable(), timeout: 60000 }, async t => {
+    if (!modules) throw new Error('Explicit DSH_PREVIEW_TEST_MODULES is required')
+    const { RunnerWorkspace } = await import('../../src/runner/workspace.ts')
+    const f = await createVueViteFixture(modules)
+    const ws = new RunnerWorkspace(f.root)
+    t.after(async () => {
+      for (const r of await ws.shutdown()) assert.deepEqual(r.residual, [])
+      await f.cleanup()
+    })
+    await f.put('src/PageB.vue', '<template><main><h1>Page B hot swap</h1></main></template>')
+    let verifications = 0
+    const ctx = {
+      workspaceRoot: f.root, appRoot: f.appRoot, ownerSessionId: 'hot-swap',
+      config: f.input.config, profile: f.input.profile, ledger: f.ledger,
+      verifyExecution: async () => { verifications++ },
+    }
+    const planFor = async (path: string) => {
+      const outcome = await vueViteAdapter.plan(f.input, {
+        projectId: 'vue-app', targetId: path, scope: 'component', selector: { kind: 'file', path },
+      })
+      assert.equal(outcome.kind, 'plan')
+      if (outcome.kind !== 'plan') throw new Error('Expected plan')
+      return outcome.plan
+    }
+    const planA = await planFor('src/Target.vue')
+    const first = await ws.open('preview-1', planA, vueViteAdapter, ctx)
+    assert.equal(first.kind, 'created')
+    if (first.kind !== 'created') throw new Error('Expected created')
+    await first.started
+    const url1 = first.session.snapshot().url!
+    const pid1 = (await f.ledger.listByPreview('preview-1')).find(e => e.resource.kind === 'process')?.resource
+    assert.ok(pid1?.kind === 'process')
+    const chrome = await launchChrome(t)
+    try {
+      await chrome.navigate(url1)
+      const waitText = async (expected: string) => {
+        for (let i = 0; i < 150; i++) {
+          const text = String(await chrome.evaluate('document.body && document.body.innerText').catch(() => ''))
+          if (text.includes(expected)) return text
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        throw new Error('Timed out waiting for ' + expected + ': ' + chrome.events().join(' ; ').slice(0, 1200))
+      }
+      await waitText('Real adapter target')
+      const beforeRetargetChecks = verifications
+      const planB = await planFor('src/PageB.vue')
+      const second = await ws.open('preview-2', planB, vueViteAdapter, ctx)
+      assert.equal(second.kind, 'reused')
+      if (second.kind !== 'reused') throw new Error('Expected reused warm worker')
+      assert.equal(second.session.previewId, 'preview-1')
+      assert.equal(second.session.snapshot().url, url1)
+      assert.ok(verifications > beforeRetargetChecks, 'retarget must re-verify execution approval')
+      const pid2 = (await f.ledger.listByPreview('preview-1')).find(e => e.resource.kind === 'process')?.resource
+      assert.ok(pid2?.kind === 'process' && pid2.pid === pid1.pid, 'warm worker PID must be preserved')
+      await waitText('Page B hot swap')
+      // 修改 vite.config.mjs 后切换：worker 识别构建配置变更并返回 restart-required，Workspace 回退完整重启。
+      const rawCfg = await readFile(join(f.appRoot, 'vite.config.mjs'), 'utf8')
+      await f.put('vite.config.mjs', rawCfg.replace('export default', 'const changed = 1\nexport default'))
+      const planA2 = await planFor('src/Target.vue')
+      const third = await ws.open('preview-3', planA2, vueViteAdapter, ctx)
+      assert.equal(third.kind, 'created')
+      if (third.kind !== 'created') throw new Error('Expected full restart after build config change')
+      await third.started
+      assert.equal(third.session.previewId, 'preview-3')
+      const pid3 = (await f.ledger.listByPreview('preview-3')).find(e => e.resource.kind === 'process')?.resource
+      assert.ok(pid3?.kind === 'process' && pid3.pid !== pid1.pid, 'config change must spawn a new worker')
+    } finally { await chrome.close() }
+  })

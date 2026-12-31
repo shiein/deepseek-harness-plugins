@@ -5,6 +5,7 @@ import type { ChildProcess } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
 import { canonicalPath } from '../shared/config/paths.ts'
 import { isAbsolute } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import { fileURLToPath } from 'node:url'
 import type { Diagnostic, PreviewPlan } from '../shared/contracts.ts'
 import { DiagnosticCode } from '../shared/errors.ts'
@@ -125,8 +126,10 @@ export class RunnerClient {
       const ack = await worker.connection.request(request, options.signal ? { signal: options.signal } : {})
       if (!ack.result) throw new Error('Runner start result is missing')
       if (ack.result.previewId && ack.result.previewId !== previewId) {
+        const prev = this.bindings.get(ack.result.previewId)
         this.bindings.delete(previewId)
         this.bindings.set(ack.result.previewId, { root, owner: options.ownerSessionId, plan: prepared })
+        if (prev && !isDeepStrictEqual(prev.plan, prepared)) this.diagnostics.delete(ack.result.previewId)
       }
       return ack.result
     } catch (error) {

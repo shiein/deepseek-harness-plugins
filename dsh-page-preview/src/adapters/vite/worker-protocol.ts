@@ -44,6 +44,25 @@ export function isViteScenarioUpdate(raw: unknown): raw is ViteScenarioUpdate {
 export function parseViteScenarioUpdate(raw: unknown): ViteScenarioUpdate {
   return scenarioUpdateInput.parse(raw)
 }
+const targetUpdateInput = z.strictObject({
+  type: z.literal('target-update'),
+  project: z.unknown(),
+  plan: previewPlanSchema,
+})
+export type ViteTargetUpdate = Omit<z.infer<typeof targetUpdateInput>, 'project'> & { project: ProjectConfig }
+export function isViteTargetUpdate(raw: unknown): boolean {
+  return typeof raw === 'object' && raw !== null && 'type' in raw
+    && (raw as { type?: unknown }).type === 'target-update'
+}
+export function parseViteTargetUpdate(raw: unknown, adapterId: string): ViteTargetUpdate {
+  const parsed = targetUpdateInput.parse(raw)
+  const config = validateConfig({ schemaVersion: 1, projects: [parsed.project] }).config
+  const project = config?.projects[0]
+  const bound = project && project.id === parsed.plan.projectId && parsed.plan.adapter.id === adapterId
+    && parsed.plan.strategy === 'isolated' && parsed.plan.process.kind === 'in-runner'
+  if (!bound) throw new Error('Invalid Vite worker retarget binding')
+  return { ...parsed, project }
+}
 const output = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('booted'), pid: z.int().positive() }),
   z.strictObject({ type: z.literal('verify-handlers'), pid: z.int().positive() }),
@@ -61,6 +80,9 @@ const output = z.discriminatedUnion('type', [
   // applied:false=更新未生效、未换绑（CLI 路径才有此形态，R5-0b），error=worker 侧拒绝（Runner 已预检，属防御）。
   z.strictObject({ type: z.literal('scenario-ack'),
     stale: z.boolean().exactOptional(), applied: z.boolean().exactOptional(),
+    error: z.string().max(4096).exactOptional() }),
+  z.strictObject({ type: z.literal('target-ack'),
+    stale: z.boolean().exactOptional(), restartRequired: z.boolean().exactOptional(),
     error: z.string().max(4096).exactOptional() }),
   // queryKeys 只含观察到的 query 键名（无值）；R3-1 未命中汇总用。
   z.strictObject({ type: z.literal('http-diagnostic'),

@@ -18,8 +18,9 @@ import {
   createResponseLayer, OWNED_RESPONSE_HEADERS, withOwnedResponseHeaders,
 } from '../../runner/response-layer/server.ts'
 import { isWithinRoot, resolveProjectPath } from '../../shared/config/paths.ts'
-import { resolveInstalledPackage } from '../../shared/profile.ts'
+import { hashProjectFile, resolveInstalledPackage } from '../../shared/profile.ts'
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
+import { fingerprintJson } from '../../shared/fingerprint.ts'
 import { CODE_FRAME_LIMIT, collectEnvPairs, createRedactor, envSecrets } from '../../shared/redact.ts'
 import { findStaticFile } from '../../shared/static-files.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
@@ -38,8 +39,8 @@ import type { VitePlugin, ViteServer } from './api.ts'
 import { hasUpgradeGate, isOwnedHmrUpgrade } from './network.ts'
 import { VITE_PAGE_PATH, VITE_HMR_PATH, VITE_VIRTUAL_PREFIX, viteFsUrl, viteFsUrlFile, viteGraphFile,
   viteVirtualUrl } from './paths.ts'
-import { isViteScenarioUpdate, parseViteWorkerInput, parseViteHandlerReply,
-  parseViteScenarioUpdate } from './worker-protocol.ts'
+import { isViteScenarioUpdate, isViteTargetUpdate, parseViteWorkerInput, parseViteHandlerReply,
+  parseViteScenarioUpdate, parseViteTargetUpdate } from './worker-protocol.ts'
 import type { ViteWorkerInput, ViteWorkerOutput } from './worker-protocol.ts'
 import type { ReadonlyBuildConfig } from '../shared/readonly-config.ts'
 import type { ScenarioConfig } from '../../shared/config/schema.ts'
@@ -173,6 +174,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
   let closing: Promise<void> | undefined
   let handlerVerified: (() => void) | undefined
   let onScenarioUpdate: ((raw: unknown) => void) | undefined
+  let onTargetUpdate: ((raw: unknown) => void) | undefined
   let hmrEnabled = false
   // R5-1g：声明的 ws 通道按当前场景准入；start 后由 swappable 供给，未声明的 websocket
   // Upgrade 在 gate 拒绝（Node ≥24.9）或由下方 upgrade 监听销毁，两条路径都出 blocked 诊断。
@@ -258,6 +260,15 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       onScenarioUpdate(raw)
       return
     }
+    if (isViteTargetUpdate(raw)) {
+      if (onTargetUpdate === undefined) {
+        void send({ type: 'target-ack', restartRequired: true,
+          error: 'Target update arrived before the preview was ready' }).catch(() => finish(1))
+        return
+      }
+      onTargetUpdate(raw)
+      return
+    }
     if (starting) {
       try {
         parseViteHandlerReply(raw)
@@ -288,7 +299,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         hasMsw(input.appRoot),
       ])
       const api = viteApi(apiModule)
-      const sources = await hooks.createSources(input, buildConfig)
+      const buildConfigFingerprint = async (cfg: ReadonlyBuildConfig) => fingerprintJson({
+        cfg,
+        digests: await Promise.all(cfg.files.map(file => hashProjectFile(file, input!.appRoot))),
+      })
+      const initialBuildConfigHash = await buildConfigFingerprint(buildConfig)
+      let sources = await hooks.createSources(input, buildConfig)
       const root = input.appRoot
       // env 值必须在加载项目配置之前就绪：配置抛错时 message/stack 走同一统一脱敏（§13 第 8 条）。
       const envValues = envSecrets(input.project.runtime.env, envPairs)
@@ -481,7 +497,7 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           void send({ type: 'verify-handlers', pid: process.pid }).catch(reject)
         }),
       }) : []
-      const virtualUrls = new Set([...sources.modules.keys()]
+      let virtualUrls = new Set([...sources.modules.keys()]
         .map(id => viteVirtualUrl(id.slice(VITE_VIRTUAL_PREFIX.length))))
       // Vite 客户端按 normalizePath 后的地址请求（Windows 为 /@fs/C:/…），比较前必须同样规范化。
       const viteEnv = viteFsUrl(await realpath(join(metadata.directory, 'dist/client/env.mjs')))
@@ -667,6 +683,57 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       })().catch(async error => {
         try {
           await send({ type: 'scenario-ack',
+            error: redactor.text(error instanceof Error ? error.message : String(error)) })
+        } catch { await finish(1) }
+      })
+      onTargetUpdate = raw => void (async () => {
+        if (!accepting || swappable === undefined || input === undefined) {
+          await send({ type: 'target-ack', restartRequired: true })
+          return
+        }
+        const update = parseViteTargetUpdate(raw, hooks.adapterId)
+        const currentConfig = await hooks.readBuildConfig(root)
+        if (await buildConfigFingerprint(currentConfig) !== initialBuildConfigHash) {
+          await send({ type: 'target-ack', restartRequired: true })
+          return
+        }
+        const nextInput: ViteWorkerInput = { ...input, project: update.project, plan: update.plan }
+        const nextSources = await hooks.createSources(nextInput, currentConfig)
+        const sameSetup = nextSources.setup === sources.setup
+          && nextSources.modules.get(VITE_VIRTUAL_PREFIX + 'setup')
+            === sources.modules.get(VITE_VIRTUAL_PREFIX + 'setup')
+        if (!sameSetup || typeof viteServer.moduleGraph.invalidateModule !== 'function') {
+          await send({ type: 'target-ack', restartRequired: true })
+          return
+        }
+        const nextSceneCfg = sceneFor(update.project, update.plan.scenario)
+        const nextProfile = update.plan.offline
+        const nextScene = await offlineScene(root, nextProfile, nextSceneCfg, projectMocks, fixtureCache)
+        for (const virtualName of ['entry', 'route-root']) {
+          const cached = viteServer.moduleGraph.getModuleById(VITE_VIRTUAL_PREFIX + virtualName)
+          if (cached) viteServer.moduleGraph.invalidateModule(cached)
+        }
+        if (nextScene !== undefined) {
+          swappable.replace(update.plan.scenario ?? '@offline', nextScene,
+            nextProfile?.variant.sample === 'interactive')
+        } else swappable.clear()
+        input = nextInput
+        sources = nextSources
+        virtualUrls = new Set([...sources.modules.keys()]
+          .map(id => viteVirtualUrl(id.slice(VITE_VIRTUAL_PREFIX.length))))
+        profile = nextProfile
+        reloadSeq += 1
+        const nextBuild = 'retarget-' + reloadSeq
+        servedBuild = nextBuild
+        docBuild = nextBuild
+        expectBuild = nextBuild
+        warmupSources(viteServer, root, sources, () => httpDiagnostic(DiagnosticCode.runtimeError))
+        // 先经 FIFO IPC 回 target-ack 再唤醒浏览器长轮询，确保 Runner 重置就绪态严格早于新页面回报。
+        await send({ type: 'target-ack', stale: false })
+        notifyBuild()
+      })().catch(async error => {
+        try {
+          await send({ type: 'target-ack', restartRequired: true,
             error: redactor.text(error instanceof Error ? error.message : String(error)) })
         } catch { await finish(1) }
       })

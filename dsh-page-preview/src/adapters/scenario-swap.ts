@@ -48,6 +48,8 @@ export interface SwappableScenario {
   readonly wsFixtures: () => readonly WsFixture[]
   /** 替换 Mock 中间件与场景存储；返回后新请求不再命中旧 fixture。 */
   replace(name: string, scenario: ScenarioConfig, interactive?: boolean): void
+  /** 清空当前场景，恢复到无场景状态（仅当启动时未加载项目 handler 模块时允许）。 */
+  clear(): void
 }
 
 export function createSwappableScenario(options: SwappableScenarioOptions): SwappableScenario {
@@ -121,6 +123,17 @@ export function createSwappableScenario(options: SwappableScenarioOptions): Swap
       mock = next
       ws = scenario.ws ?? []
       current = name
+    },
+    clear() {
+      if (handlersPath !== undefined) {
+        throw new Error('Cannot clear scenario while a loaded project handler module is bound')
+      }
+      generation++
+      for (const stream of active) stream.destroy()
+      active.clear()
+      mock = undefined
+      ws = []
+      current = undefined
     },
   }
 }

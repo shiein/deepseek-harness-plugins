@@ -46,7 +46,8 @@ export class RunnerWorkspace {
   }
 
   open(previewId: string, plan: PreviewPlan, adapter: Parameters<RunnerSession['start']>[0],
-    context: SessionContext, signal?: AbortSignal, preserveActive = false): Promise<WorkspaceOpenResult> {
+    context: SessionContext, signal?: AbortSignal, preserveActive = false,
+    approvalFingerprint?: string): Promise<WorkspaceOpenResult> {
     return this.mutate(async () => {
       if (this.closing) return { kind: 'closed' }
       signal?.throwIfAborted()
@@ -73,7 +74,14 @@ export class RunnerWorkspace {
         if (sameOwner && isDeepStrictEqual(active.session.plan, plan)) {
           return { kind: 'reused', session: active.session, started: active.started }
         }
-        // 计划/场景变化一律停旧启新（P1-4）；另一 DSH 会话的预览由新会话接管（2026-11-03 Aesc 决策：桌面端
+        if (sameOwner && active.session.canRetarget(plan, { ...context, workspaceRoot: workspace },
+          approvalFingerprint)) {
+          const switched = await active.session.retarget(plan, { ...context, workspaceRoot: workspace })
+          if (switched.kind === 'retargeted') {
+            return { kind: 'reused', session: active.session, started: Promise.resolve() }
+          }
+        }
+        // 计划/场景变化且无法安全就地切换时停旧启新（P1-4）；另一 DSH 会话的预览由新会话接管（2026-11-03 Aesc 决策：桌面端
         // 各会话同属一个用户，旧会话中止后其预览不应锁住工作区）。都先按账本完整清理旧预览，残留时如实 busy。
         if ((await active.session.stop()).residual.length) return { kind: 'busy', occupant: active }
         if (!sameOwner) takenOver = active.session.previewId
