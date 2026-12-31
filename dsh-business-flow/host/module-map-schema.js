@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 
 export const MODULE_MAP_FORMAT_VERSION = 1;
-export const MODULE_MAP_RULES_VERSION = 1;
+export const MODULE_MAP_RULES_VERSION = 2;
 
 export const NODE_KINDS = Object.freeze(['module', 'page', 'feature', 'api_summary']);
 export const NODE_KIND_SET = new Set(NODE_KINDS);
@@ -212,7 +212,8 @@ export function validateMapSnapshot(snapshot) {
   if (snapshot.formatVersion !== MODULE_MAP_FORMAT_VERSION) {
     errors.push(`unsupported formatVersion: ${String(snapshot.formatVersion)}`);
   }
-  if (!Number.isInteger(snapshot.rulesVersion) || snapshot.rulesVersion !== MODULE_MAP_RULES_VERSION) {
+  if (!Number.isInteger(snapshot.rulesVersion) || snapshot.rulesVersion < 1
+      || snapshot.rulesVersion > MODULE_MAP_RULES_VERSION) {
     errors.push('unsupported rulesVersion');
   }
   if (typeof snapshot.realRoot !== 'string' || snapshot.realRoot.trim() === '') {
@@ -275,6 +276,18 @@ export function validateMapSnapshot(snapshot) {
     if (node.parentId !== null && node.parentId !== undefined && !nodeMap.has(node.parentId)) {
       errors.push(`node ${node.id} references missing parentId ${node.parentId}`);
     }
+    const parent = node.parentId == null ? null : nodeMap.get(node.parentId);
+    if (node.kind === 'api_summary') {
+      if (node.parentId !== null && node.parentId !== undefined) {
+        errors.push(`api_summary node ${node.id} must be top-level`);
+      }
+    } else if (node.kind === 'module') {
+      if (parent && (parent.kind !== 'module' || parent.parentId != null)) {
+        errors.push(`module node ${node.id} exceeds the supported three-level hierarchy`);
+      }
+    } else if (!parent || parent.kind !== 'module') {
+      errors.push(`leaf node ${node.id} must belong to a module`);
+    }
     for (const evId of node.evidenceIds) {
       if (!evidenceMap.has(evId)) {
         errors.push(`node ${node.id} references missing evidenceId ${evId}`);
@@ -329,6 +342,33 @@ export function validateMapSnapshot(snapshot) {
  */
 export function toCompactTree(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return null;
+  const evidenceById = new Map((Array.isArray(snapshot.evidence) ? snapshot.evidence : [])
+    .map((item) => [item.id, item]));
+  const nodeById = new Map((Array.isArray(snapshot.nodes) ? snapshot.nodes : [])
+    .map((item) => [item.id, item]));
+  const children = new Map();
+  for (const node of Array.isArray(snapshot.nodes) ? snapshot.nodes : []) {
+    const parent = node.parentId ?? null;
+    if (!children.has(parent)) children.set(parent, []);
+    children.get(parent).push(node.id);
+  }
+  const fileCountFor = (node) => {
+    const files = new Set();
+    const queue = [node.id];
+    const seen = new Set();
+    while (queue.length) {
+      const id = queue.shift();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const current = nodeById.get(id);
+      for (const evidenceId of current?.evidenceIds ?? []) {
+        const file = evidenceById.get(evidenceId)?.file;
+        if (typeof file === 'string') files.add(file);
+      }
+      queue.push(...(children.get(id) ?? []));
+    }
+    return files.size;
+  };
   const nodes = Array.isArray(snapshot.nodes)
     ? snapshot.nodes.map((node) => ({
       id: node.id,
@@ -340,6 +380,7 @@ export function toCompactTree(snapshot) {
       alsoUsedIn: Array.isArray(node.alsoUsedIn) ? [...node.alsoUsedIn] : [],
       apiRefs: Array.isArray(node.apiRefs) ? [...node.apiRefs] : [],
       evidenceCount: Array.isArray(node.evidenceIds) ? node.evidenceIds.length : 0,
+      fileCount: fileCountFor(node),
       needsVerification: Boolean(node.needsVerification),
       ...(node.kind === 'page' && node.previewTarget ? { previewTarget: node.previewTarget } : {}),
     }))
@@ -347,6 +388,7 @@ export function toCompactTree(snapshot) {
   return {
     formatVersion: snapshot.formatVersion,
     rulesVersion: snapshot.rulesVersion,
+    needsUpgrade: Number.isInteger(snapshot.rulesVersion) && snapshot.rulesVersion < MODULE_MAP_RULES_VERSION,
     mapId: snapshot.mapId,
     realRoot: snapshot.realRoot,
     repoIdentity: snapshot.repoIdentity ?? null,
@@ -354,7 +396,7 @@ export function toCompactTree(snapshot) {
     version: snapshot.version,
     generatedAt: snapshot.generatedAt,
     canUndo: Boolean(snapshot.canUndo),
-    coverage: snapshot.coverage ?? { apps: [], excluded: [], uncovered: [], scanState: snapshot.baseline?.scanState ?? 'complete' },
+    coverage: snapshot.coverage ? { ...snapshot.coverage } : { apps: [], excluded: [], uncovered: [], scanState: snapshot.baseline?.scanState ?? 'complete' },
     nodes,
   };
 }

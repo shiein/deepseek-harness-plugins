@@ -261,7 +261,8 @@ window.__ModuleLoader__.load({
       mmFilesSection: 'Related files',
       mmLoadMoreFiles: 'Load more files',
       mmNeedsVerification: 'Needs verification',
-      mmEstimate: 'Send redacted clues for {n} files to {model} in {batches} batches, about {chars} input characters.',
+      mmEstimate: 'Send compact clues for {n} core files to {model} in {batches} calls (~{chars} input chars). Runs continuously until complete.',
+      mmFilteredHint: 'Skipped {n} non-business files locally ({detail}).',
       mmConfirm: 'Confirm', mmContinue: 'Continue analysis', mmRebuild: 'Rebuild this map',
       mmDeleteConfirm: 'Delete module data for “{name}”, including drafts and the previous version? Flow history is kept.',
       mmUndoConfirm: 'Restore the previous version of “{name}” and its file fingerprints?',
@@ -276,6 +277,23 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: 'Page entry', mmRole_service: 'Service', mmRole_gateway: 'Gateway', mmRole_route: 'Route',
       mmRole_task: 'Task', mmRole_api: 'Backend API', mmRole_config: 'Configuration', mmRole_other: 'Related file',
       mmApiName: 'Backend APIs', mmBusy: 'Preparing…', mmOffline: 'No compatible Page Preview plugin. You can still open the file.',
+      mmViewGraph: 'Architecture', mmViewList: 'Outline',
+      mmDepth1: 'L1', mmDepth2: 'L2', mmDepthAll: 'All',
+      mmRootSystem: 'System', mmAllSystem: 'All modules',
+      mmFocusNode: 'Focus branch', mmExitFocus: 'Back to all',
+      mmExpandChildren: 'Expand children', mmCollapseChildren: 'Collapse children',
+      mmSubNodes: 'Sub-items', mmFileCount: '{n} files', mmChildCount: '{n} items',
+      mmRootSummary: '{m} modules · {p} pages · {f} files',
+      mmUpgradeBanner: 'This map was generated with v1 fine-grained rules. Rebuild to upgrade to the compact layered architecture view.',
+      mmUpgradeNow: 'Rebuild & upgrade',
+      mmStage1: 'Scan & filter', mmStage2: 'Global skeleton', mmStage3: 'Assign files', mmStage4: 'Verify & save',
+      mmProgressMeta: 'Call {done}/{total} · {files}/{allFiles} files · {mods} modules / {nodes} nodes · {s}s',
+      mmProgressFiltered: 'Filtered {n} test/config files',
+      mmFilterTests: 'tests {n}', mmFilterTooling: 'tooling {n}', mmFilterScripts: 'scripts {n}',
+      mmFilterDeclarations: 'declarations {n}', mmFilterManifests: 'manifests {n}',
+      mmSearchEmpty: 'No matching modules, pages, or features.',
+      mmOpenPreviewShort: 'Preview',
+      mmQuickTip: 'Click card to inspect · Click +/− to expand layer by layer · Double-click module to focus',
     };
     const ZH = {
       legendDecision: '判断', legendEnd: '结束', expand: '展开内部流程', back: '返回上一级',
@@ -461,7 +479,8 @@ window.__ModuleLoader__.load({
       mmFilesSection: '相关文件',
       mmLoadMoreFiles: '加载更多文件',
       mmNeedsVerification: '待核实',
-      mmEstimate: '本次向 {model} 发送 {n} 个文件的脱敏线索，分 {batches} 批，预计输入约 {chars} 字符。',
+      mmEstimate: '将 {n} 个核心文件的精简线索提交给 {model}，预计 {batches} 次调用、约 {chars} 字符。确认后一次性持续完成。',
+      mmFilteredHint: '已在本地跳过 {n} 个非业务文件（{detail}），零 Token 消耗。',
       mmConfirm: '确认', mmContinue: '继续分析', mmRebuild: '重建当前地图',
       mmDeleteConfirm: '删除「{name}」的模块数据、草稿和上一版？流程历史会保留。',
       mmUndoConfirm: '将「{name}」及文件指纹一同恢复到上一版？',
@@ -476,6 +495,23 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: '页面入口', mmRole_service: '服务', mmRole_gateway: '网关', mmRole_route: '路由',
       mmRole_task: '任务', mmRole_api: '后端接口', mmRole_config: '配置', mmRole_other: '相关文件',
       mmApiName: '后端 API 接口', mmBusy: '准备中…', mmOffline: '未连接兼容的 Page Preview，仍可打开文件。',
+      mmViewGraph: '架构图', mmViewList: '列表',
+      mmDepth1: '1层', mmDepth2: '2层', mmDepthAll: '全部',
+      mmRootSystem: '系统总览', mmAllSystem: '全部模块',
+      mmFocusNode: '聚焦此模块', mmExitFocus: '返回全景',
+      mmExpandChildren: '展开子项', mmCollapseChildren: '收起子项',
+      mmSubNodes: '包含子项', mmFileCount: '{n} 文件', mmChildCount: '{n} 项',
+      mmRootSummary: '{m} 模块 · {p} 页面 · {f} 文件',
+      mmUpgradeBanner: '当前地图为旧版细粒度规则生成，点击「重建升级」可切换为精简分层视图并大幅节省 Token。',
+      mmUpgradeNow: '重建升级',
+      mmStage1: '扫描过滤', mmStage2: '规划骨架', mmStage3: '归类文件', mmStage4: '核验发布',
+      mmProgressMeta: '第 {done}/{total} 步 · 已处理 {files}/{allFiles} 文件 · {mods} 模块 / {nodes} 节点 · {s} 秒',
+      mmProgressFiltered: '已过滤 {n} 个测试与配置',
+      mmFilterTests: '测试 {n}', mmFilterTooling: '工具配置 {n}', mmFilterScripts: '脚本 {n}',
+      mmFilterDeclarations: '声明 {n}', mmFilterManifests: '清单 {n}',
+      mmSearchEmpty: '未找到匹配的模块、页面或功能。',
+      mmOpenPreviewShort: '预览',
+      mmQuickTip: '单击节点看文件 · 点 +/− 逐层展开 · 双击模块聚焦子树',
     };
 
     /** Raw kind colours: CSS token defaults and Mermaid export (which cannot read CSS variables). */
@@ -839,58 +875,107 @@ window.__ModuleLoader__.load({
         background: color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-base, #fff)); color: var(--bf-accent); }
       .bf-mm-toggle input { margin: 0; accent-color: var(--bf-accent); cursor: pointer; }
       .bf-mm-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-      .bf-mm-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      .bf-mm-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 7px;
         padding: 0 16px 8px; font-size: 12px; }
-      .bf-mm-select { height: 28px; max-width: 240px; padding: 0 8px; border-radius: 7px; font: inherit; font-size: 12px;
+      .bf-mm-select { height: 26px; max-width: 220px; padding: 0 8px; border-radius: 7px; font: inherit; font-size: 12px;
         border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
         background: var(--dsw-alias-bg-layer-1, #fafbfc); color: var(--dsw-alias-label-primary, #1f2328); }
       .bf-mm-banner { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
         margin: 0 16px 8px; padding: 8px 12px; border-radius: 9px; font-size: 12px;
+        border: 1px solid color-mix(in srgb, var(--bf-accent) 30%, transparent);
+        background: color-mix(in srgb, var(--bf-accent) 6%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
+      .bf-mm-banner.is-upgrade { border-color: color-mix(in srgb, var(--bf-data) 42%, transparent);
+        background: color-mix(in srgb, var(--bf-data) 8%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
+      .bf-mm-prog-card { flex: none; display: flex; flex-direction: column; gap: 8px;
+        margin: 0 16px 10px; padding: 11px 14px; border-radius: 11px;
         border: 1px solid color-mix(in srgb, var(--bf-accent) 32%, transparent);
-        background: color-mix(in srgb, var(--bf-accent) 7%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
-      .bf-mm-split { flex: 1; min-height: 0; display: flex; gap: 12px; padding: 0 16px 14px; }
-      .bf-mm-tree-pane { flex: 1; min-width: 240px; min-height: 0; display: flex; flex-direction: column;
+        background: color-mix(in srgb, var(--bf-accent) 5%, var(--dsw-alias-bg-layer-1, #fafbfc)); }
+      .bf-mm-prog-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .bf-mm-prog-title { font-size: 12.5px; font-weight: 600; color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-prog-track { height: 6px; border-radius: 999px; overflow: hidden;
+        background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.08)); }
+      .bf-mm-prog-fill { height: 100%; border-radius: 999px; background: var(--bf-accent);
+        transition: width .28s var(--dshp-ease-out); min-width: 6%; }
+      .bf-mm-prog-fill.is-indet { width: 32%; animation: bf-slide 1.15s ease-in-out infinite; }
+      .bf-mm-prog-steps { display: flex; flex-wrap: wrap; gap: 12px; font-size: 11px;
+        color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-prog-step { display: inline-flex; align-items: center; gap: 5px; }
+      .bf-mm-prog-step i { width: 16px; height: 16px; border-radius: 50%; font-style: normal; font-size: 10px;
+        line-height: 16px; text-align: center; background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.07));
+        color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-prog-step.is-done { color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+      .bf-mm-prog-step.is-done i { background: color-mix(in srgb, var(--bf-entry) 18%, transparent);
+        color: var(--dsw-alias-state-success-primary, #2f9e6e); }
+      .bf-mm-prog-step.is-active { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
+      .bf-mm-prog-step.is-active i { background: var(--bf-accent); color: #fff; }
+      .bf-mm-prog-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px;
+        color: var(--dsw-alias-label-secondary, #57606a); font-variant-numeric: tabular-nums; }
+      .bf-mm-stage-wrap { flex: 1; min-height: 0; display: flex; min-width: 0; }
+      .bf-mm-main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
+      .bf-mm-toolbar { flex: none; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+        padding: 2px 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 11px; min-width: 0; }
+      .bf-mm-crumbs { display: inline-flex; align-items: center; gap: 4px; max-width: 340px; min-width: 0;
+        overflow: hidden; font-size: 12px; }
+      .bf-mm-crumb { border: 0; background: transparent; padding: 2px 6px; border-radius: 6px; cursor: pointer;
+        font: inherit; color: var(--dsw-alias-label-secondary, #57606a); max-width: 150px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .bf-mm-crumb:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05));
+        color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-crumb.is-here { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; cursor: default; }
+      .bf-mm-crumb-sep { color: var(--dsw-alias-label-tertiary, #8b949e); user-select: none; }
+      .bf-mm-search-inline { width: 170px; max-width: 220px; height: 26px; padding: 0 9px; border-radius: 7px;
+        font: inherit; font-size: 11.5px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
+        background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); }
+      .bf-mm-search-inline:focus { outline: 2px solid color-mix(in srgb, var(--bf-accent) 28%, transparent);
+        outline-offset: -1px; border-color: var(--bf-accent); }
+      .bf-mm-graph-host { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+      .bf-mm-graph-host.is-native { background: var(--dsw-alias-bg-base, #fff); padding-top: 8px; }
+      .bf-mm-graph-host.is-page-max { position: fixed; inset: 0; z-index: 60; background: var(--dsw-alias-bg-base, #fff); padding-top: 10px; }
+      .bf-mm-tip { position: absolute; left: 28px; bottom: 24px; z-index: 4; padding: 4px 10px; border-radius: 999px;
+        font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a); pointer-events: none;
+        background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 86%, transparent);
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); backdrop-filter: blur(6px); }
+      .bf-mm-outline { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 16px 14px;
         border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
         background: var(--dsw-alias-bg-layer-1, #fafbfc); overflow: hidden; }
-      .bf-mm-tree-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px;
-        border-bottom: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
-      .bf-mm-search { flex: 1; min-width: 0; height: 28px; padding: 0 9px; border-radius: 7px; font: inherit; font-size: 12px;
-        border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); }
-      .bf-mm-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
-      .bf-mm-row { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; border-radius: 7px;
-        padding: 6px 8px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .bf-mm-tree-list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 2px; }
+      .bf-mm-row { display: flex; align-items: center; gap: 7px; width: 100%; border: 0; border-radius: 8px;
+        padding: 6px 9px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
       .bf-mm-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
       .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 12%, transparent); font-weight: 600; }
       .bf-mm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-      .bf-mm-tag { flex: none; padding: 1px 6px; border-radius: 999px; font-size: 10px; font-weight: 600;
+      .bf-mm-row-count { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b949e); font-variant-numeric: tabular-nums; flex: none; }
+      .bf-mm-tag { flex: none; padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
         background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.06)); color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-mm-tag.is-warn { color: var(--dsw-alias-state-warn-primary, #9a6700);
         background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d4a72c) 14%, transparent); }
-      .bf-mm-uncovered { flex: none; padding: 8px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a);
-        border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
-      .bf-mm-detail { width: 380px; flex: none; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;
-        padding: 12px; border-radius: 12px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
-        background: var(--dsw-alias-bg-layer-1, #fafbfc); }
-      .bf-mm-file-row { display: flex; align-items: center; gap: 6px; padding: 4px 6px; border-radius: 6px;
+      .bf-mm-uncovered { flex: none; padding: 6px 16px 10px; font-size: 11px; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-side-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+      .bf-mm-children-list { display: flex; flex-direction: column; gap: 4px; max-height: 180px; overflow-y: auto; }
+      .bf-mm-file-group { display: flex; flex-direction: column; gap: 5px; }
+      .bf-mm-file-group-head { font-size: 10.5px; font-weight: 600; color: var(--dsw-alias-label-tertiary, #8b949e);
+        text-transform: uppercase; letter-spacing: .02em; margin-top: 2px; }
+      .bf-mm-file-row { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px;
         background: var(--dsw-alias-bg-base, #fff); border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
-      .bf-mm-file-row { flex-wrap: wrap; }
-      .bf-mm-meta { flex: 1 0 100%; font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-file-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .bf-mm-file-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+      .bf-mm-meta { font-size: 11px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 12px/1.6 monospace; margin-top: 6px; }
       .bf-mm-bar details, .bf-mm-banner details { max-width: 100%; }
       .bf-mm-wrap summary { cursor: pointer; }
-      .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; }
-      .bf-mm-wrap .bf-dialog { width: min(510px, 100%); }
-      .bf-mm-wrap .bf-mm-file-row .bf-file { overflow-wrap: anywhere; white-space: normal; text-align: left; }
-      @container bfpage (max-width: 670px) {
+      .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; display: flex; flex-direction: column; gap: 6px; }
+      .bf-mm-wrap .bf-dialog { width: min(520px, 100%); }
+      .bf-mm-wrap .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+      .bf-mm-edge { transition: opacity var(--dshp-dur) ease; }
+      .bf-mm-pill { cursor: pointer; }
+      .bf-mm-pill:hover rect { filter: brightness(0.95); }
+      @container bfpage (max-width: 720px) {
         .bf-ask { flex-wrap: wrap; }
         .bf-ask .bf-input { flex-basis: 100%; order: 3; }
-        .bf-mm-split { flex-direction: column; overflow-y: auto; }
-        .bf-mm-split .bf-mm-tree-pane { min-height: 160px; }
-        .bf-mm-split .bf-mm-detail { width: auto; min-height: 140px; flex: 1; }
+        .bf-mm-tip { display: none; }
+        .bf-mm-search-inline { width: 130px; }
       }
-      .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; }
-      @container bfpage (max-width: 900px) { .bf-mm-detail { width: 290px; } }
+      @container bfpage (max-width: 900px) { .bf-mm-stage-wrap .bf-side { width: 280px; } }
     `;
 
     async function api(path, options) {
@@ -2116,8 +2201,404 @@ window.__ModuleLoader__.load({
     };
 
     function moduleNodeKindLabel(node, t) {
+      if (node.kind === '__root__') return t('mmRootSystem');
       if (node.tags?.includes('middleware')) return t('mmTagMiddleware');
-      return t({ module: 'mmKindModule', page: 'mmKindPage', feature: 'mmKindFeature', api_summary: 'mmKindApiSummary' }[node.kind]);
+      return t({ module: 'mmKindModule', page: 'mmKindPage', feature: 'mmKindFeature', api_summary: 'mmKindApiSummary' }[node.kind] || 'mmKindFeature');
+    }
+
+    function moduleVisualKind(node) {
+      if (node.kind === '__root__') return 'root';
+      if (node.kind === 'api_summary') return 'api_summary';
+      if (node.tags?.includes('middleware')) return 'middleware';
+      if (node.kind === 'module') return 'module';
+      if (node.kind === 'page') return 'page';
+      return 'feature';
+    }
+
+    const MM_HEX = {
+      root: '#2f6fed',
+      module: '#2f6fed',
+      middleware: '#7a5af8',
+      page: '#2f9e6e',
+      feature: '#00878e',
+      api_summary: '#b98000',
+    };
+    const MM_COLOR = {
+      root: 'var(--bf-accent, #2f6fed)',
+      module: 'var(--bf-process, #2f6fed)',
+      middleware: 'var(--bf-external, #7a5af8)',
+      page: 'var(--bf-entry, #2f9e6e)',
+      feature: 'var(--bf-end, #00878e)',
+      api_summary: 'var(--bf-data, #b98000)',
+    };
+    const MM_TEXT = Object.fromEntries(
+      Object.keys(MM_COLOR).map((kind) => [kind, `color-mix(in srgb, ${MM_COLOR[kind]} 78%, var(--bf-ink))`]),
+    );
+    const MM_GLYPH = {
+      root: 'M2.5 5.2L8 2.4l5.5 2.8L8 8 2.5 5.2z M2.5 8.5L8 11.3l5.5-2.8 M2.5 11.3L8 14l5.5-2.7',
+      module: 'M2.5 3h4.6v4.6H2.5z M8.9 3h4.6v4.6H8.9z M2.5 9.4h4.6V14H2.5z M8.9 9.4h4.6V14H8.9z',
+      middleware: 'M3 4.5h3.5v7H3z M9.5 4.5H13v7H9.5z M6.5 6.8h3 M6.5 9.2h3',
+      page: 'M2.5 3.2h11a1 1 0 0 1 1 1v7.6a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V4.2a1 1 0 0 1 1-1z M1.5 6h13 M5.2 6v6.8',
+      feature: 'M8 2.3l4.8 2.7v6L8 13.7 3.2 11V5z M8 8V13.7 M8 8l4.8-3 M8 8L3.2 5',
+      api_summary: 'M3 4.2c0-.9 2.2-1.6 5-1.6s5 .7 5 1.6v7.6c0 .9-2.2 1.6-5 1.6s-5-.7-5-1.6z M3 4.2c0 .9 2.2 1.6 5 1.6s5-.7 5-1.6 M3 8c0 .9 2.2 1.6 5 1.6s5-.7 5-1.6',
+    };
+
+    const MM_NODE_W = 216;
+    const MM_NODE_H = 68;
+    const MM_RANK_GAP = 80;
+    const MM_SIBLING_GAP = 14;
+    const MM_GROUP_GAP = 22;
+    const MM_PAD = 28;
+
+    /** Compute a tidy left-to-right hierarchical tree layout for visible module-map nodes. */
+    function layoutModuleTree(rootNode, getChildren, isExpanded) {
+      const pos = new Map();
+      const edges = [];
+      const visible = [];
+      const subHeight = new Map();
+      const visited = new Set();
+
+      const measure = (node, depth) => {
+        if (visited.has(node.id)) return MM_NODE_H;
+        visited.add(node.id);
+        const kids = isExpanded(node, depth) ? getChildren(node.id) : [];
+        if (kids.length === 0) {
+          subHeight.set(node.id, MM_NODE_H);
+          return MM_NODE_H;
+        }
+        const gap = depth === 0 ? MM_GROUP_GAP : MM_SIBLING_GAP;
+        let total = 0;
+        kids.forEach((child, idx) => {
+          if (idx > 0) total += gap;
+          total += measure(child, depth + 1);
+        });
+        const height = Math.max(MM_NODE_H, total);
+        subHeight.set(node.id, height);
+        return height;
+      };
+
+      const totalH = measure(rootNode, 0);
+      const placed = new Set();
+      let maxDepth = 0;
+
+      const place = (node, depth, topY) => {
+        if (placed.has(node.id)) return;
+        placed.add(node.id);
+        if (depth > maxDepth) maxDepth = depth;
+        const height = subHeight.get(node.id) ?? MM_NODE_H;
+        const x = MM_PAD + depth * (MM_NODE_W + MM_RANK_GAP);
+        const y = topY + (height - MM_NODE_H) / 2;
+        pos.set(node.id, { x, y, depth });
+        visible.push(node);
+        const kids = isExpanded(node, depth) ? getChildren(node.id) : [];
+        if (kids.length === 0) return;
+        const gap = depth === 0 ? MM_GROUP_GAP : MM_SIBLING_GAP;
+        let childrenSpan = 0;
+        kids.forEach((child, idx) => {
+          if (idx > 0) childrenSpan += gap;
+          childrenSpan += subHeight.get(child.id) ?? MM_NODE_H;
+        });
+        let cursor = topY + (height - childrenSpan) / 2;
+        for (const child of kids) {
+          edges.push({ from: node.id, to: child.id, kind: moduleVisualKind(child) });
+          place(child, depth + 1, cursor);
+          cursor += (subHeight.get(child.id) ?? MM_NODE_H) + gap;
+        }
+      };
+
+      place(rootNode, 0, MM_PAD);
+      const width = MM_PAD * 2 + (maxDepth + 1) * MM_NODE_W + maxDepth * MM_RANK_GAP + 24;
+      const height = Math.max(MM_NODE_H + MM_PAD * 2, totalH + MM_PAD * 2);
+      return { pos, edges, visible, width, height, NODE_W: MM_NODE_W, NODE_H: MM_NODE_H };
+    }
+
+    function moduleMapToMermaid(rootNode, layout, nodeLabel, t) {
+      const ids = new Map(layout.visible.map((node, idx) => [node.id, `m${idx + 1}`]));
+      const esc = (value) => String(value ?? '').replace(/"/g, '#quot;').replace(/[\r\n]+/g, ' ');
+      const lines = ['flowchart LR'];
+      for (const node of layout.visible) {
+        const vkind = moduleVisualKind(node);
+        lines.push(`  ${ids.get(node.id)}["${esc(nodeLabel(node))}<br/><small>${esc(moduleNodeKindLabel(node, t))}</small>"]:::${vkind}`);
+      }
+      for (const edge of layout.edges) {
+        const from = ids.get(edge.from);
+        const to = ids.get(edge.to);
+        if (from && to) lines.push(`  ${from} --> ${to}`);
+      }
+      for (const [kind, hex] of Object.entries(MM_HEX)) {
+        lines.push(`  classDef ${kind} stroke:${hex},stroke-width:1.5px`);
+      }
+      return `${lines.join('\n')}\n`;
+    }
+
+    function ModuleGraphView({
+      rootNode, layout, childrenByParent, expandedSet, query, matchedIds,
+      selectedNodeId, onSelect, onToggleExpand, onFocusNode, nodeLabel, zoom, t,
+    }) {
+      const { pos, edges, visible, NODE_W: W, NODE_H: H } = layout;
+      const [hoverId, setHoverId] = useState(null);
+      const [focusedKey, setFocusedKey] = useState(null);
+      const parentMap = useMemo(() => {
+        const map = new Map();
+        for (const edge of edges) map.set(edge.to, edge.from);
+        return map;
+      }, [edges]);
+
+      const activeId = selectedNodeId ?? hoverId;
+      const litNodes = useMemo(() => {
+        const set = new Set();
+        if (query !== '' && matchedIds.size > 0) {
+          for (const id of matchedIds) {
+            let cursor = id;
+            while (cursor && !set.has(cursor)) {
+              set.add(cursor);
+              cursor = parentMap.get(cursor);
+            }
+          }
+          return set;
+        }
+        if (!activeId || !pos.has(activeId)) return set;
+        let cursor = activeId;
+        while (cursor && !set.has(cursor)) {
+          set.add(cursor);
+          cursor = parentMap.get(cursor);
+        }
+        const byFrom = new Map();
+        for (const edge of edges) {
+          if (!byFrom.has(edge.from)) byFrom.set(edge.from, []);
+          byFrom.get(edge.from).push(edge.to);
+        }
+        const queue = [activeId];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          for (const childId of (byFrom.get(cur) ?? [])) {
+            if (!set.has(childId)) {
+              set.add(childId);
+              queue.push(childId);
+            }
+          }
+        }
+        return set;
+      }, [activeId, edges, parentMap, pos, query, matchedIds]);
+
+      const hasEmphasis = litNodes.size > 0;
+
+      const edgeLayer = edges.map((edge, idx) => {
+        const a = pos.get(edge.from);
+        const b = pos.get(edge.to);
+        if (!a || !b) return null;
+        const fromHasPill = edge.from !== rootNode.id && (childrenByParent.get(edge.from)?.length ?? 0) > 0;
+        const startX = a.x + W + (fromHasPill ? 14 : 0);
+        const startY = a.y + H / 2;
+        const endX = b.x;
+        const endY = b.y + H / 2;
+        const midX = startX + (endX - startX) * 0.5;
+        const d = `M${startX} ${startY} C ${midX} ${startY}, ${midX} ${endY}, ${endX} ${endY}`;
+        const on = litNodes.has(edge.from) && litNodes.has(edge.to);
+        const stroke = on ? MM_COLOR[edge.kind] : 'var(--bf-edge-flow, #8b949e)';
+        return h('path', {
+          key: `me-${idx}`,
+          className: 'bf-mm-edge',
+          d,
+          fill: 'none',
+          stroke,
+          strokeWidth: on ? 2.1 : 1.4,
+          strokeLinecap: 'round',
+          opacity: hasEmphasis && !on ? 0.22 : on ? 0.95 : 0.58,
+        });
+      });
+
+      const nodeLayer = visible.map((node) => {
+        const box = pos.get(node.id);
+        if (!box) return null;
+        const isRoot = node.id === rootNode.id;
+        const isSyntheticRoot = node.kind === '__root__';
+        const vkind = moduleVisualKind(node);
+        const color = MM_COLOR[vkind];
+        const textColor = MM_TEXT[vkind];
+        const kids = childrenByParent.get(node.id) ?? [];
+        const hasKids = kids.length > 0 && !isRoot;
+        const isExpanded = query !== '' || expandedSet.has(node.id);
+        const selected = !isSyntheticRoot && node.id === selectedNodeId;
+        const hovered = node.id === hoverId;
+        const matched = query !== '' && matchedIds.has(node.id);
+        const dim = hasEmphasis && !litNodes.has(node.id);
+        const labelText = nodeLabel(node);
+        const subText = node.summary || moduleNodeKindLabel(node, t);
+        const metaParts = [moduleNodeKindLabel(node, t)];
+        if (!isSyntheticRoot && kids.length > 0) metaParts.push(t('mmChildCount', { n: kids.length }));
+        const fCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount;
+        if (!isSyntheticRoot && fCount > 0) metaParts.push(t('mmFileCount', { n: fCount }));
+        const caption = metaParts.join(' · ');
+        const pillText = isExpanded ? '−' : `+${kids.length}`;
+        const pillW = isExpanded ? 20 : Math.max(24, 12 + String(kids.length).length * 7);
+
+        return h('g', {
+          key: node.id,
+          className: 'bf-node',
+          'data-id': node.id,
+          transform: `translate(${box.x},${box.y})`,
+          opacity: dim ? 0.36 : 1,
+          style: { cursor: isSyntheticRoot ? 'default' : 'pointer', transform: `translate(${box.x}px, ${box.y}px)`, opacity: dim ? 0.36 : 1 },
+          onClick: (event) => {
+            event.stopPropagation();
+            if (!isSyntheticRoot) onSelect(node.id);
+          },
+          onDoubleClick: (event) => {
+            event.stopPropagation();
+            if (!isRoot && kids.length > 0) onFocusNode(node.id);
+          },
+          tabIndex: isSyntheticRoot ? -1 : 0,
+          role: isSyntheticRoot ? undefined : 'button',
+          'aria-label': isSyntheticRoot ? labelText : `${labelText}, ${caption}`,
+          'aria-pressed': isSyntheticRoot ? undefined : selected,
+          onKeyDown: (event) => {
+            if (isSyntheticRoot) return;
+            if (event.key === 'Enter' || event.key === ' ') {
+              event.preventDefault();
+              onSelect(selected ? null : node.id);
+            } else if (event.key === 'ArrowRight' && hasKids && !isExpanded) {
+              event.preventDefault();
+              onToggleExpand(node.id);
+            } else if (event.key === 'ArrowLeft' && hasKids && isExpanded) {
+              event.preventDefault();
+              onToggleExpand(node.id);
+            }
+          },
+          onFocus: () => { if (!isSyntheticRoot) setFocusedKey(node.id); },
+          onBlur: () => setFocusedKey((cur) => (cur === node.id ? null : cur)),
+          onMouseEnter: () => setHoverId(node.id),
+          onMouseLeave: () => setHoverId((cur) => (cur === node.id ? null : cur)),
+        },
+          h('title', null, `${labelText}${node.summary ? `\n${node.summary}` : ''}`),
+          focusedKey === node.id ? h('rect', {
+            className: 'bf-focus-ring', x: -5, y: -5, width: W + 10, height: H + 10, rx: 16, fill: 'none',
+            stroke: ACCENT, strokeWidth: 2,
+          }) : null,
+          selected || matched ? h('rect', {
+            x: -4, y: -4, width: W + 8, height: H + 8, rx: 15, fill: 'none',
+            stroke: selected ? ACCENT : color, strokeOpacity: 0.28, strokeWidth: 4,
+          }) : null,
+          h('rect', {
+            width: W, height: H, rx: 12,
+            fill: isRoot
+              ? 'color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-layer-2, #fff))'
+              : 'var(--dsw-alias-bg-layer-2, #fff)',
+            stroke: selected ? ACCENT : hovered || matched || isRoot ? color
+              : 'var(--dsw-alias-border-l2, rgba(0,0,0,.14))',
+            strokeWidth: selected || isRoot ? 1.8 : 1.2,
+            filter: 'url(#bf-mm-soft)',
+          }),
+          h('rect', { x: 11, y: 12, width: 26, height: 26, rx: 8, fill: color, fillOpacity: isRoot ? 0.18 : 0.13 }),
+          h('path', {
+            d: MM_GLYPH[vkind], transform: 'translate(16,17)', fill: 'none', stroke: color,
+            strokeWidth: 1.45, strokeLinecap: 'round', strokeLinejoin: 'round',
+          }),
+          h('text', {
+            x: 46, y: 24, fontSize: 12.5, fontWeight: 650,
+            fill: 'var(--dsw-alias-label-primary, #1f2328)',
+          }, fitText(labelText, 12.5, W - (node.needsVerification ? 72 : 58))),
+          node.needsVerification ? h('circle', {
+            cx: W - 14, cy: 18, r: 4,
+            fill: 'var(--dsw-alias-state-warn-primary, #d4a72c)',
+          }, h('title', null, t('mmNeedsVerification'))) : null,
+          h('text', {
+            x: 46, y: 40, fontSize: 10.5,
+            fill: 'var(--dsw-alias-label-secondary, #57606a)',
+          }, fitText(subText, 10.5, W - 58)),
+          h('text', {
+            x: 46, y: 56, fontSize: 9.5, fontWeight: 600,
+            fill: textColor,
+          }, fitText(caption, 9.5, W - 64)),
+          hasKids ? h('g', {
+            className: 'bf-mm-pill',
+            transform: `translate(${W - 6},${H / 2 - 10})`,
+            role: 'button',
+            'aria-label': isExpanded ? t('mmCollapseChildren') : t('mmExpandChildren'),
+            onClick: (event) => {
+              event.stopPropagation();
+              onToggleExpand(node.id);
+            },
+          },
+            h('rect', {
+              width: pillW, height: 20, rx: 10,
+              fill: isExpanded ? 'var(--dsw-alias-bg-base, #fff)' : color,
+              stroke: color, strokeWidth: 1.2,
+            }),
+            h('text', {
+              x: pillW / 2, y: 13.5, fontSize: 10, fontWeight: 700, textAnchor: 'middle',
+              fill: isExpanded ? textColor : '#fff',
+            }, pillText)) : null);
+      });
+
+      return h('svg', {
+        className: 'bf-svg',
+        width: layout.width * zoom,
+        height: layout.height * zoom,
+        viewBox: `0 0 ${layout.width} ${layout.height}`,
+        role: 'img',
+        onClick: () => onSelect(null),
+      },
+        h('defs', null,
+          h('filter', { id: 'bf-mm-soft', x: '-20%', y: '-30%', width: '140%', height: '170%' },
+            h('feDropShadow', { dx: 0, dy: 1, stdDeviation: 1.8, floodOpacity: 0.1 }))),
+        h('g', null, edgeLayer, nodeLayer));
+    }
+
+    function ModuleProgressCard({ progress, elapsed, onCancel, t }) {
+      const stages = [t('mmStage1'), t('mmStage2'), t('mmStage3'), t('mmStage4')];
+      const stageIndex = progress?.stageIndex ?? 1;
+      const totalBatches = progress?.totalBatches ?? 0;
+      const completedBatches = progress?.completedBatches ?? 0;
+      const pct = totalBatches > 0
+        ? Math.min(98, Math.max(8, Math.round((completedBatches / totalBatches) * 100)))
+        : 0;
+      const isIndet = totalBatches <= 0;
+      return h('div', { className: 'bf-mm-prog-card', role: 'status' },
+        h('div', { className: 'bf-mm-prog-head' },
+          h('span', { className: 'bf-mm-prog-title' }, progress?.message || t('mmGenerating')),
+          h('span', { className: 'bf-spacer' }),
+          progress?.filteredFiles > 0 ? h('span', { className: 'bf-mm-tag' }, t('mmProgressFiltered', { n: progress.filteredFiles })) : null,
+          h('button', { className: 'bf-btn bf-btn-sm', onClick: onCancel }, t('cancelRun'))),
+        h('div', { className: 'bf-mm-prog-track' },
+          h('div', {
+            className: `bf-mm-prog-fill${isIndet ? ' is-indet' : ''}`,
+            style: isIndet ? undefined : { width: `${pct}%` },
+          })),
+        h('div', { className: 'bf-mm-prog-steps' },
+          stages.map((label, idx) => {
+            const num = idx + 1;
+            const cls = num < stageIndex ? ' is-done' : num === stageIndex ? ' is-active' : '';
+            return h('span', { key: label, className: `bf-mm-prog-step${cls}` },
+              h('i', null, num < stageIndex ? '✓' : String(num)), label);
+          })),
+        h('div', { className: 'bf-mm-prog-meta' },
+          h('span', null, t('mmProgressMeta', {
+            done: completedBatches,
+            total: totalBatches || '…',
+            files: progress?.processedFiles ?? 0,
+            allFiles: progress?.totalFiles || '…',
+            mods: progress?.moduleCount ?? 0,
+            nodes: progress?.nodeCount ?? 0,
+            s: elapsed,
+          }))));
+    }
+
+    function formatFilterStats(stats, t) {
+      if (!stats || !stats.total) return '';
+      const parts = [
+        stats.tests ? t('mmFilterTests', { n: stats.tests }) : '',
+        stats.tooling ? t('mmFilterTooling', { n: stats.tooling }) : '',
+        stats.scripts ? t('mmFilterScripts', { n: stats.scripts }) : '',
+        stats.declarations ? t('mmFilterDeclarations', { n: stats.declarations }) : '',
+        stats.manifests ? t('mmFilterManifests', { n: stats.manifests }) : '',
+      ].filter(Boolean);
+      return parts.join('、');
+    }
+
+    function defaultExpandedForMap(map) {
+      const topModules = (map?.nodes ?? []).filter((n) => !n.parentId && n.kind === 'module');
+      return topModules.length <= 6 ? topModules.map((n) => n.id) : [];
     }
 
     function ModuleMapWorkspace({ projectPath, modeCheckbox, t }) {
@@ -2129,26 +2610,104 @@ window.__ModuleLoader__.load({
       const [draftAction, setDraftAction] = useState('');
       const [selectedNodeId, setSelectedNodeId] = usePersisted(cacheKey + ':node', null);
       const [expandedIds, setExpandedIds] = usePersisted(cacheKey + ':expanded', []);
+      const [focusNodeId, setFocusNodeId] = usePersisted(cacheKey + ':focus', null);
+      const [viewMode, setViewMode] = usePersisted(cacheKey + ':view', 'graph');
       const [search, setSearch] = usePersisted(cacheKey + ':search', '');
       const [scrollTop, setScrollTop] = usePersisted(cacheKey + ':scroll', 0);
       const [checkResult, setCheckResult] = useState(null);
       const [nodeFiles, setNodeFiles] = useState(null);
       const [mmBusy, setMmBusy] = useState('');
+      const [mmBusySince, setMmBusySince] = useState(0);
+      const [now, setNow] = useState(Date.now());
+      const [liveProgress, setLiveProgress] = useState(null);
       const [mmError, setMmError] = useState('');
       const [previewError, setPreviewError] = usePersisted(cacheKey + ':previewError', '');
       const [previewSupported] = usePersisted('mmPreviewSupported', false);
       const [dialog, setDialog] = useState(null);
       const [copiedLoc, setCopiedLoc] = useState('');
+      const [zoom, setZoom] = useState(1);
+      const [zoomTouched, setZoomTouched] = useState(false);
+      const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
+      const [fullscreen, setFullscreen] = useState('');
+      const [exportOpen, setExportOpen] = useState(false);
+      const [notice, setNotice] = useState('');
+      const [panning, setPanning] = useState(false);
+
       const treeRef = useRef(null);
+      const canvasRef = useRef(null);
+      const hostRef = useRef(null);
+      const panRef = useRef(null);
+      const zoomRef = useRef(zoom);
+      zoomRef.current = zoom;
       const alive = useRef(true);
       const action = useRef(null);
       const checking = useRef(null);
       const fetching = useRef(null);
+
       const clearError = () => { setMmError(''); setPreviewError(''); };
       const showError = error => { if (error.name !== 'AbortError') setMmError(error.message); };
       const post = (path, body, signal) => api('/modules/' + path, {
         method: 'POST', body: { projectPath, ...body }, signal,
       });
+
+      const isLongJob = mmBusy === 'generate' || mmBusy === 'update';
+      const elapsed = isLongJob && mmBusySince > 0 ? Math.max(0, Math.round((now - mmBusySince) / 1000)) : 0;
+
+      useEffect(() => {
+        if (!isLongJob || !projectPath) {
+          setLiveProgress(null);
+          return undefined;
+        }
+        let stopped = false;
+        const tick = window.setInterval(() => setNow(Date.now()), 1000);
+        const poll = () => {
+          post('progress', {}).then((res) => {
+            if (!stopped && res?.progress) setLiveProgress(res.progress);
+          }).catch(() => {});
+        };
+        poll();
+        const timer = window.setInterval(poll, 450);
+        return () => {
+          stopped = true;
+          window.clearInterval(tick);
+          window.clearInterval(timer);
+        };
+      }, [isLongJob, projectPath]);
+
+      useEffect(() => {
+        if (notice === '') return undefined;
+        const timer = window.setTimeout(() => setNotice(''), 1800);
+        return () => window.clearTimeout(timer);
+      }, [notice]);
+
+      useEffect(() => {
+        if (!exportOpen) return undefined;
+        const close = () => setExportOpen(false);
+        window.addEventListener('click', close);
+        return () => window.removeEventListener('click', close);
+      }, [exportOpen]);
+
+      useEffect(() => {
+        const onChange = () => {
+          const active = document.fullscreenElement === hostRef.current && hostRef.current !== null;
+          setFullscreen((cur) => (active ? 'native' : cur === 'native' ? '' : cur));
+          setZoomTouched(false);
+        };
+        document.addEventListener('fullscreenchange', onChange);
+        return () => document.removeEventListener('fullscreenchange', onChange);
+      }, []);
+
+      useEffect(() => {
+        const onKey = (event) => {
+          if (event.key !== 'Escape') return;
+          if (dialog) return;
+          if (exportOpen) { setExportOpen(false); return; }
+          if (fullscreen === 'page') { setFullscreen(''); setZoomTouched(false); return; }
+          if (selectedNodeId) setSelectedNodeId(null);
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [dialog, exportOpen, fullscreen, selectedNodeId]);
 
       async function run(key, task) {
         if (!projectPath || action.current) return;
@@ -2156,15 +2715,28 @@ window.__ModuleLoader__.load({
         const controller = new AbortController();
         action.current = controller;
         setMmBusy(key);
+        setMmBusySince(Date.now());
+        setNow(Date.now());
         clearError();
         try { await task(controller.signal); }
-        catch (error) { if (!controller.signal.aborted) showError(error); }
+        catch (error) {
+          if (!controller.signal.aborted) showError(error);
+          else if (key === 'generate' || key === 'update') {
+            window.setTimeout(() => {
+              if (alive.current && !action.current) run('load', (sig) => load(sig, activeMapId));
+            }, 220);
+          }
+        }
         finally {
-          if (action.current === controller) { setMmBusy(''); action.current = null; }
+          if (action.current === controller) {
+            setMmBusy('');
+            setLiveProgress(null);
+            action.current = null;
+          }
         }
       }
 
-      async function load(signal, preferred) {
+      async function load(signal, preferred, { resetExpansion = false } = {}) {
         const listed = await post('list', {}, signal);
         signal.throwIfAborted();
         const mapId = listed.maps.find(m => m.mapId === preferred)?.mapId ?? listed.lastUsedMapId ?? '';
@@ -2176,15 +2748,22 @@ window.__ModuleLoader__.load({
         setNodeFiles(null);
         setDraftAction('');
         setInstruction(info?.instruction ?? '');
-        if (!mapId) return;
+        if (!mapId) {
+          setSelectedNodeId(null);
+          setFocusNodeId(null);
+          return;
+        }
         const payload = await post('get', { mapId }, signal);
         signal.throwIfAborted();
         const map = payload.map;
         setDraftAction(payload.draftAction ?? '');
         setSnapshot(map);
-        if (!map?.nodes.some(n => n.id === selectedNodeId)) {
+        setZoomTouched(false);
+        const nodeIds = new Set((map?.nodes ?? []).map((n) => n.id));
+        if (!nodeIds.has(focusNodeId)) setFocusNodeId(null);
+        if (resetExpansion || !nodeIds.has(selectedNodeId)) {
           setSelectedNodeId(null);
-          setExpandedIds(map?.nodes.filter(n => !n.parentId).slice(0, 12).map(n => n.id) ?? []);
+          setExpandedIds(defaultExpandedForMap(map));
           setScrollTop(0);
         }
       }
@@ -2236,20 +2815,22 @@ window.__ModuleLoader__.load({
         const payload = await post('plan', { action: kind, ...args }, signal);
         signal.throwIfAborted();
         const p = payload.plan;
+        const filterDetail = formatFilterStats(p.filteredStats, t);
         setDialog({
           title: t(p.resume ? 'mmContinue' : kind === 'update' ? 'mmUpdate' : p.version ? 'mmRebuild' : 'mmGenerate'),
           body: h(React.Fragment, null,
             h('div', null, p.model ? t('mmEstimate', {
               model: p.model.provider + '/' + p.model.model, n: p.candidates, batches: p.estimatedBatches, chars: p.estimatedChars,
             }) : t('mmLocalOnly')),
+            p.filteredFiles > 0 && filterDetail ? h('div', { className: 'bf-summary' }, t('mmFilteredHint', { n: p.filteredFiles, detail: filterDetail })) : null,
             p.remainingBatches ? h('div', null, t('mmRemaining', { n: p.remainingBatches })) : null,
             p.affected.length ? h('div', null, t('mmImpact', { list: p.affected.join('、') })) : null,
             p.scanState !== 'complete' ? h('div', null, t('mmPartial')) : null,
-            h('div', { className: 'bf-mm-paths' }, [...p.local, ...p.files].join('\n'))),
+            h('div', { className: 'bf-mm-paths' }, [...p.local, ...p.files].slice(0, 120).join('\n'))),
           confirm: () => run(kind, async request => {
             const result = await post(kind, { ...args, confirmedScope: p.scope }, request);
             request.throwIfAborted();
-            await load(request, p.mapId);
+            await load(request, p.mapId, { resetExpansion: kind === 'generate' });
             if (result.status === 'paused_budget') setDraftAction(kind);
           }),
         });
@@ -2266,7 +2847,7 @@ window.__ModuleLoader__.load({
               scope, ...(scope === 'project' ? {} : { mapId: activeMapId, expectedVersion: snapshot?.version }),
             }, signal);
             signal.throwIfAborted();
-            await load(signal, activeMapId);
+            await load(signal, activeMapId, { resetExpansion: true });
           }),
         });
       }
@@ -2289,13 +2870,10 @@ window.__ModuleLoader__.load({
         return () => fetching.current?.abort();
       }, [snapshot, selectedNodeId]);
 
-      function handleSelectNode(id) {
-        setSelectedNodeId(id);
-        setExpandedIds(prev => prev.includes(id) ? prev : [...prev, id]);
-      }
       const openFile = file => post('open-file', {
         file, mapId: snapshot.mapId, nodeId: selectedNodeId, expectedVersion: snapshot.version,
       }).catch(showError);
+
       const copyLocation = async (file, line) => {
         const text = line ? file + ':' + line : file;
         try {
@@ -2304,6 +2882,7 @@ window.__ModuleLoader__.load({
           setTimeout(() => setCopiedLoc(''), 1500);
         } catch (error) { showError(error); }
       };
+
       const handlePreviewPage = node => {
         clearError();
         previewBridge.open(snapshot.realRoot, node.previewTarget, () => alive.current, t)
@@ -2316,36 +2895,298 @@ window.__ModuleLoader__.load({
       }, []);
 
       const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
-      const selectedNode = useMemo(() => nodes.find((n) => n.id === selectedNodeId) ?? null, [nodes, selectedNodeId]);
-      const nodeLabel = node => node.kind === 'api_summary' ? t('mmApiName') : node.name;
+      const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+      const selectedNode = useMemo(() => (selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null), [nodeById, selectedNodeId]);
+      const focusNode = useMemo(() => (focusNodeId ? nodeById.get(focusNodeId) ?? null : null), [nodeById, focusNodeId]);
+      const nodeLabel = useCallback((node) => (node.kind === 'api_summary' ? t('mmApiName') : node.name), [t]);
       const query = search.trim().toLowerCase();
+
       const childrenByParent = useMemo(() => {
         const grouped = new Map();
+        const orderRank = (n) => (n.kind === 'api_summary' ? 3 : n.tags?.includes('middleware') ? 2 : n.kind === 'module' ? 0 : n.kind === 'page' ? 1 : 2);
         for (const node of nodes) {
           const parentKey = node.parentId ?? '__root__';
           if (!grouped.has(parentKey)) grouped.set(parentKey, []);
           grouped.get(parentKey).push(node);
         }
+        for (const list of grouped.values()) {
+          list.sort((a, b) => orderRank(a) - orderRank(b) || nodeLabel(a).localeCompare(nodeLabel(b)));
+        }
         return grouped;
-      }, [nodes]);
+      }, [nodes, nodeLabel]);
 
-      const renderTreeNodes = (parentKey, depth) => {
+      const systemRootNode = useMemo(() => {
+        const topMods = nodes.filter((n) => !n.parentId && n.kind === 'module').length;
+        const pageCount = nodes.filter((n) => n.kind === 'page').length;
+        const totalFiles = nodes
+          .filter((n) => !n.parentId)
+          .reduce((sum, n) => sum + (typeof n.fileCount === 'number' ? n.fileCount : n.evidenceCount ?? 0), 0);
+        return {
+          id: '__root__',
+          kind: '__root__',
+          name: folderName(projectPath) || t('mmRootSystem'),
+          summary: t('mmRootSummary', { m: topMods, p: pageCount, f: totalFiles }),
+          tags: [],
+        };
+      }, [nodes, projectPath, t]);
+
+      const activeRoot = focusNode ?? systemRootNode;
+
+      const matchedIds = useMemo(() => {
+        const set = new Set();
+        if (query === '') return set;
+        for (const node of nodes) {
+          if (nodeLabel(node).toLowerCase().includes(query) || (node.summary || '').toLowerCase().includes(query)) {
+            set.add(node.id);
+          }
+        }
+        return set;
+      }, [nodes, query, nodeLabel]);
+
+      const searchVisibleIds = useMemo(() => {
+        if (query === '') return null;
+        const keep = new Set();
+        for (const id of matchedIds) {
+          let cursor = id;
+          while (cursor && !keep.has(cursor)) {
+            keep.add(cursor);
+            cursor = nodeById.get(cursor)?.parentId ?? null;
+          }
+        }
+        return keep;
+      }, [query, matchedIds, nodeById]);
+
+      const getGraphChildren = useCallback((id) => {
+        const raw = childrenByParent.get(id) ?? [];
+        if (!searchVisibleIds) return raw;
+        return raw.filter((n) => searchVisibleIds.has(n.id));
+      }, [childrenByParent, searchVisibleIds]);
+
+      const graphLayout = useMemo(() => {
+        if (!snapshot || viewMode !== 'graph') return null;
+        return layoutModuleTree(
+          activeRoot,
+          getGraphChildren,
+          (node, depth) => depth === 0 || query !== '' || expandedSet.has(node.id),
+        );
+      }, [snapshot, viewMode, activeRoot, getGraphChildren, query, expandedSet]);
+
+      const breadcrumbs = useMemo(() => {
+        const trail = [];
+        let cursor = focusNode;
+        const seen = new Set();
+        while (cursor && !seen.has(cursor.id)) {
+          seen.add(cursor.id);
+          trail.unshift(cursor);
+          cursor = cursor.parentId ? nodeById.get(cursor.parentId) ?? null : null;
+        }
+        return trail;
+      }, [focusNode, nodeById]);
+
+      const activeDepth = useMemo(() => {
+        if (query !== '') return 3;
+        const level1 = (childrenByParent.get(activeRoot.id) ?? []).filter((n) => (childrenByParent.get(n.id)?.length ?? 0) > 0);
+        if (level1.length === 0) return 1;
+        const allExpandable = [];
+        const walk = (parentId) => {
+          for (const child of (childrenByParent.get(parentId) ?? [])) {
+            const kids = childrenByParent.get(child.id) ?? [];
+            if (kids.length > 0) {
+              allExpandable.push(child.id);
+              walk(child.id);
+            }
+          }
+        };
+        walk(activeRoot.id);
+        const expandedInScope = allExpandable.filter((id) => expandedSet.has(id));
+        if (expandedInScope.length === 0) return 1;
+        if (expandedInScope.length === allExpandable.length) return 3;
+        const level1Ids = new Set(level1.map((n) => n.id));
+        if (expandedInScope.length === level1Ids.size && expandedInScope.every((id) => level1Ids.has(id))) return 2;
+        return 0;
+      }, [activeRoot.id, childrenByParent, expandedSet, query]);
+
+      const setDepthLevel = useCallback((level) => {
+        const rootId = activeRoot.id;
+        const level1 = childrenByParent.get(rootId) ?? [];
+        if (level === 1) {
+          setExpandedIds([]);
+        } else if (level === 2) {
+          setExpandedIds(level1.filter((n) => (childrenByParent.get(n.id)?.length ?? 0) > 0).map((n) => n.id));
+        } else {
+          setExpandedIds(nodes.filter((n) => (childrenByParent.get(n.id)?.length ?? 0) > 0).map((n) => n.id));
+        }
+        setZoomTouched(false);
+      }, [activeRoot.id, childrenByParent, nodes]);
+
+      const handleFocusNode = useCallback((id) => {
+        setFocusNodeId(id);
+        setSelectedNodeId(id);
+        setZoomTouched(false);
+        if (id) {
+          const kids = childrenByParent.get(id) ?? [];
+          setExpandedIds(kids.length <= 6 ? kids.filter((n) => (childrenByParent.get(n.id)?.length ?? 0) > 0).map((n) => n.id) : []);
+        } else {
+          setExpandedIds(defaultExpandedForMap(snapshot));
+        }
+      }, [childrenByParent, snapshot]);
+
+      const handleSelectNode = useCallback((id) => {
+        setSelectedNodeId(id);
+      }, []);
+
+      useEffect(() => {
+        const el = canvasRef.current;
+        if (!el || viewMode !== 'graph' || !snapshot) return undefined;
+        const measure = () => setCanvasSize((cur) => (
+          cur.width === el.clientWidth && cur.height === el.clientHeight
+            ? cur
+            : { width: el.clientWidth, height: el.clientHeight }
+        ));
+        measure();
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
+      }, [viewMode, snapshot === null]);
+
+      const applyFit = useCallback((mode = 'readable') => {
+        if (!graphLayout || canvasSize.width <= 0 || canvasSize.height <= 0) return;
+        const availW = Math.max(240, canvasSize.width - 28);
+        const availH = Math.max(200, canvasSize.height - 28);
+        const raw = Math.min(1, availW / graphLayout.width, availH / graphLayout.height);
+        const floor = mode === 'all' ? 0.3 : 0.62;
+        const next = Math.max(floor, Math.round(raw * 100) / 100);
+        setZoom((cur) => (cur === next ? cur : next));
+        if (mode === 'all' && canvasRef.current) canvasRef.current.scrollTo?.({ left: 0, top: 0 });
+      }, [graphLayout, canvasSize]);
+
+      useEffect(() => {
+        if (!zoomTouched && viewMode === 'graph') applyFit('readable');
+      }, [applyFit, zoomTouched, viewMode]);
+
+      useEffect(() => {
+        const el = canvasRef.current;
+        if (!el || viewMode !== 'graph' || !selectedNodeId) return undefined;
+        const frame = window.requestAnimationFrame(() => {
+          const nodeEl = el.querySelector(`[data-id="${CSS.escape ? CSS.escape(selectedNodeId) : selectedNodeId.replace(/"/g, '\\"')}"]`);
+          if (!nodeEl) return;
+          const view = el.getBoundingClientRect();
+          const box = nodeEl.getBoundingClientRect();
+          const pad = 32;
+          if (box.left >= view.left + pad && box.right <= view.right - pad
+            && box.top >= view.top + pad && box.bottom <= view.bottom - pad) return;
+          const dx = (box.left + box.right) / 2 - (view.left + view.right) / 2;
+          const dy = (box.top + box.bottom) / 2 - (view.top + view.bottom) / 2;
+          el.scrollBy?.({ left: dx, top: dy, behavior: 'smooth' });
+        });
+        return () => window.cancelAnimationFrame(frame);
+      }, [selectedNodeId, viewMode, graphLayout, zoom, canvasSize]);
+
+      useEffect(() => {
+        const el = canvasRef.current;
+        if (!el || viewMode !== 'graph' || !snapshot) return undefined;
+        const onWheel = (event) => {
+          if (!event.ctrlKey && !event.metaKey) return;
+          event.preventDefault();
+          const from = zoomRef.current;
+          const to = Math.min(2, Math.max(0.3, Math.round(from * Math.exp(-event.deltaY * 0.01) * 100) / 100));
+          if (to === from) return;
+          const box = el.getBoundingClientRect();
+          const px = event.clientX - box.left;
+          const py = event.clientY - box.top;
+          const anchorX = (el.scrollLeft + px) / from;
+          const anchorY = (el.scrollTop + py) / from;
+          setZoomTouched(true);
+          setZoom(to);
+          window.requestAnimationFrame(() => {
+            el.scrollLeft = anchorX * to - px;
+            el.scrollTop = anchorY * to - py;
+          });
+        };
+        el.addEventListener('wheel', onWheel, { passive: false });
+        return () => el.removeEventListener('wheel', onWheel);
+      }, [viewMode, snapshot === null]);
+
+      const startPan = useCallback((event) => {
+        const el = canvasRef.current;
+        if (!el || event.button !== 0 || event.target.closest?.('.bf-node, button, .bf-mm-pill')) return;
+        const pan = { x: event.clientX, y: event.clientY, left: el.scrollLeft, top: el.scrollTop, moved: false };
+        panRef.current = pan;
+        const move = (moveEvent) => {
+          const dx = moveEvent.clientX - pan.x;
+          const dy = moveEvent.clientY - pan.y;
+          if (!pan.moved && Math.hypot(dx, dy) < 4) return;
+          if (!pan.moved) { pan.moved = true; setPanning(true); }
+          el.scrollLeft = pan.left - dx;
+          el.scrollTop = pan.top - dy;
+        };
+        const end = () => {
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', end);
+          window.removeEventListener('pointercancel', end);
+          setPanning(false);
+          if (!pan.moved) panRef.current = null;
+        };
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', end);
+        window.addEventListener('pointercancel', end);
+      }, []);
+
+      const toggleFullscreen = useCallback(async () => {
+        if (fullscreen === 'native') {
+          try { await document.exitFullscreen?.(); } catch { setFullscreen(''); }
+          return;
+        }
+        if (fullscreen === 'page') { setFullscreen(''); setZoomTouched(false); return; }
+        const el = hostRef.current;
+        try {
+          if (el && typeof el.requestFullscreen === 'function' && document.fullscreenEnabled !== false) {
+            await el.requestFullscreen();
+            return;
+          }
+        } catch {}
+        setFullscreen('page');
+        setZoomTouched(false);
+      }, [fullscreen]);
+
+      const exportMermaid = useCallback(async () => {
+        setExportOpen(false);
+        if (!graphLayout) return;
+        try {
+          await navigator.clipboard.writeText(moduleMapToMermaid(activeRoot, graphLayout, nodeLabel, t));
+          setNotice(t('exportedMermaid'));
+        } catch (error) { showError(error); }
+      }, [activeRoot, graphLayout, nodeLabel, t]);
+
+      const exportSvg = useCallback(() => {
+        setExportOpen(false);
+        const svg = hostRef.current?.querySelector('svg.bf-svg');
+        const page = hostRef.current?.closest('.bf-page');
+        if (!svg || !page) return;
+        try {
+          downloadText(`${fileStem(folderName(projectPath) + '-modules')}.svg`, svgForDownload(svg, page), 'image/svg+xml');
+        } catch (error) { showError(error); }
+      }, [projectPath]);
+
+      const renderOutlineNodes = (parentKey, depth) => {
         const list = childrenByParent.get(parentKey) ?? [];
         const rows = [];
         for (const node of list) {
           const children = childrenByParent.get(node.id) ?? [];
-          const matchesSelf = query === ''
-            || nodeLabel(node).toLowerCase().includes(query)
-            || (node.summary || '').toLowerCase().includes(query);
-          const childRows = renderTreeNodes(node.id, depth + 1);
+          const matchesSelf = query === '' || matchedIds.has(node.id);
+          const childRows = renderOutlineNodes(node.id, depth + 1);
           if (query !== '' && !matchesSelf && childRows.length === 0) continue;
           const isExpanded = query !== '' || expandedSet.has(node.id);
+          const vkind = moduleVisualKind(node);
+          const fCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount;
           rows.push(h('button', {
             key: node.id,
             type: 'button',
             className: `bf-mm-row${selectedNodeId === node.id ? ' is-selected' : ''}`,
-            style: { paddingLeft: `${8 + depth * 16}px` },
+            style: { paddingLeft: `${10 + depth * 18}px` },
             onClick: () => handleSelectNode(node.id),
+            onDoubleClick: () => { if (children.length > 0) { setViewMode('graph'); handleFocusNode(node.id); } },
           },
             children.length > 0
               ? h('span', {
@@ -2353,7 +3194,9 @@ window.__ModuleLoader__.load({
                 style: { width: 14, textAlign: 'center', flex: 'none' },
               }, isExpanded ? '▾' : '▸')
               : h('span', { style: { width: 14, flex: 'none' } }),
+            h('i', { className: 'bf-dot', style: { background: MM_COLOR[vkind] } }),
             h('span', { className: 'bf-mm-row-name', title: node.summary || nodeLabel(node) }, nodeLabel(node)),
+            fCount > 0 ? h('span', { className: 'bf-mm-row-count' }, t('mmFileCount', { n: fCount })) : null,
             node.needsVerification ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
             h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(node, t))));
           if (isExpanded && childRows.length > 0) rows.push(...childRows);
@@ -2376,6 +3219,109 @@ window.__ModuleLoader__.load({
       const unchangedInstruction = snapshot?.instruction === instruction.trim();
       const currentFiles = nodeFiles && selectedNode && nodeFiles.nodeId === selectedNode.id ? nodeFiles : null;
 
+      const groupedFiles = useMemo(() => {
+        if (!currentFiles?.items?.length) return [];
+        const groups = new Map();
+        const byDomain = selectedNode?.kind === 'api_summary';
+        for (const item of currentFiles.items) {
+          const groupKey = byDomain
+            ? (item.domain || t('mmRole_api'))
+            : t('mmRole_' + item.role);
+          if (!groups.has(groupKey)) groups.set(groupKey, []);
+          groups.get(groupKey).push(item);
+        }
+        return [...groups.entries()];
+      }, [currentFiles, selectedNode, t]);
+
+      const selectedChildren = selectedNode ? (childrenByParent.get(selectedNode.id) ?? []) : [];
+      const selectedVKind = selectedNode ? moduleVisualKind(selectedNode) : 'module';
+      const detailPanel = selectedNode === null ? null : h('aside', { className: 'bf-side' },
+        h('div', { className: 'bf-card' },
+          h('div', { className: 'bf-node-head' },
+            h('div', { className: 'bf-node-name' }, nodeLabel(selectedNode)),
+            h('span', { className: 'bf-node-tools' },
+              h('span', { className: 'bf-kind', style: { background: MM_COLOR[selectedVKind] } }, moduleNodeKindLabel(selectedNode, t)),
+              h('button', {
+                className: 'bf-icon-btn', title: t('deselect'), 'aria-label': t('deselect'),
+                onClick: () => setSelectedNodeId(null),
+              }, '×'))),
+          selectedNode.summary ? h('div', { className: 'bf-summary' }, selectedNode.summary) : null,
+          selectedNode.kind === 'page'
+            ? h('button', {
+              className: 'bf-btn bf-btn-primary bf-btn-block',
+              disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
+              title: previewSupported ? t('mmPreview') : t('mmOffline'),
+              onClick: () => handlePreviewPage(selectedNode),
+            }, !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
+              stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
+            : null,
+          h('div', { className: 'bf-mm-side-actions' },
+            selectedChildren.length > 0 ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              onClick: () => handleFocusNode(focusNodeId === selectedNode.id ? null : selectedNode.id),
+            }, focusNodeId === selectedNode.id ? t('mmExitFocus') : t('mmFocusNode')) : null,
+            selectedChildren.length > 0 && selectedNode.id !== activeRoot.id ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              onClick: () => toggleExpand(selectedNode.id),
+            }, expandedSet.has(selectedNode.id) ? t('mmCollapseChildren') : t('mmExpandChildren')) : null,
+            selectedNode.apiRefs?.length > 0 ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              onClick: () => handleSelectNode(selectedNode.apiRefs[0]),
+            }, t('mmApiRefs')) : null),
+          selectedNode.alsoUsedIn?.length > 0
+            ? h('div', { className: 'bf-summary' }, `${t('mmAlsoUsedIn')}: ${selectedNode.alsoUsedIn.join(', ')}`)
+            : null,
+          selectedChildren.length > 0 ? h('div', { className: 'bf-files' },
+            h('div', { className: 'bf-section-label' }, `${t('mmSubNodes')} (${selectedChildren.length})`),
+            h('div', { className: 'bf-mm-children-list' },
+              selectedChildren.map((child) => h('button', {
+                key: child.id,
+                className: 'bf-mm-row',
+                onClick: () => {
+                  if (!expandedSet.has(selectedNode.id)) toggleExpand(selectedNode.id);
+                  handleSelectNode(child.id);
+                },
+              },
+                h('i', { className: 'bf-dot', style: { background: MM_COLOR[moduleVisualKind(child)] } }),
+                h('span', { className: 'bf-mm-row-name' }, nodeLabel(child)),
+                h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(child, t)))))) : null),
+        h('div', { className: 'bf-card bf-card-grow' },
+          h('div', { className: 'bf-section-label' }, `${t('mmFilesSection')} (${currentFiles?.total ?? '…'})`),
+          groupedFiles.map(([groupLabel, groupItems]) => h('div', { key: groupLabel, className: 'bf-mm-file-group' },
+            h('div', { className: 'bf-mm-file-group-head' }, `${groupLabel} · ${groupItems.length}`),
+            groupItems.map((item) => {
+              const loc = item.line ? `${item.file}:${item.line}` : item.file;
+              return h('div', { key: item.id || loc, className: 'bf-mm-file-row' },
+                h('div', { className: 'bf-mm-file-head' },
+                  h('button', {
+                    className: 'bf-file',
+                    disabled: item.status === 'missing' || item.status === 'unchecked',
+                    title: `${t('openFile')}\n${loc}`,
+                    onClick: () => openFile(item.file),
+                  }, loc),
+                  h('span', { className: 'bf-mm-file-actions' },
+                    h('span', { className: 'bf-mm-tag' }, stale(item) ? t('mmStale') :
+                      t(({ located: 'mmLocated', missing: 'mmMissing' })[item.status] || 'mmUnverified')),
+                    h('button', {
+                      className: 'bf-btn bf-btn-sm bf-btn-ghost',
+                      title: t('mmCopyLoc'),
+                      onClick: () => copyLocation(item.file, item.line),
+                    }, copiedLoc === loc ? t('mmCopiedLoc') : t('mmCopy')))),
+                item.symbol || item.service || item.responsibility
+                  ? h('span', { className: 'bf-mm-meta' },
+                    [item.symbol, item.service, item.responsibility].filter(Boolean).join(' · '))
+                  : null);
+            }))),
+          currentFiles?.hasMore
+            ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              disabled: mmBusy !== '',
+              onClick: () => loadNodeFiles(selectedNode.id, currentFiles.items.length),
+            }, t('mmLoadMoreFiles'))
+            : null));
+
+      const filteredSummaryText = formatFilterStats(snapshot?.coverage?.filteredStats, t);
+
       return h('div', { className: 'bf-mm-wrap' },
         dialog ? h(ConfirmDialog, {
           title: dialog.title, body: dialog.body, cancelLabel: t('cancel'), confirmLabel: t('mmConfirm'),
@@ -2391,11 +3337,19 @@ window.__ModuleLoader__.load({
             placeholder: t('mmInstructionHint'),
             onChange: (event) => setInstruction(event.target.value),
           }),
-          h('button', {
-            className: 'bf-btn bf-btn-primary bf-btn-ask',
-            disabled: mmBusy !== '' || projectPath === '',
-            onClick: () => plan('generate'),
-          }, mmBusy === 'generate' ? t('mmGenerating') : t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
+          isLongJob
+            ? h('button', {
+              className: 'bf-btn bf-btn-primary bf-btn-ask',
+              disabled: true,
+            }, `${t(mmBusy === 'update' ? 'mmUpdating' : 'mmGenerating')} ${elapsed}s`)
+            : h('button', {
+              className: 'bf-btn bf-btn-primary bf-btn-ask',
+              disabled: mmBusy !== '' || projectPath === '',
+              onClick: () => plan('generate'),
+            }, t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
+        isLongJob ? h(ModuleProgressCard, {
+          progress: liveProgress, elapsed, onCancel: () => action.current?.abort(), t,
+        }) : null,
         h('div', { className: 'bf-mm-bar' },
           h('select', {
             className: 'bf-mm-select',
@@ -2405,7 +3359,8 @@ window.__ModuleLoader__.load({
             onChange: (event) => {
               const nextId = event.target.value;
               setSearch('');
-              run('load', signal => load(signal, nextId));
+              setFocusNodeId(null);
+              run('load', signal => load(signal, nextId, { resetExpansion: true }));
             },
           },
             maps.length === 0
@@ -2423,7 +3378,7 @@ window.__ModuleLoader__.load({
             disabled: mmBusy !== '',
             onClick: () => handleDelete('undo'),
           }, t('mmUndo')) : null,
-          mmBusy ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
+          mmBusy && !isLongJob ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
             t('mmBusy') + ' · ' + t('cancel')) : null,
           snapshot ? h('span', { className: 'bf-count' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
           checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
@@ -2442,11 +3397,15 @@ window.__ModuleLoader__.load({
         mmError || previewError ? h('div', { className: 'bf-error', role: 'alert' },
           h('div', { className: 'bf-error-main' },
             h('span', { className: 'bf-error-text' }, mmError || previewError),
-            h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: clearError }, '×')),
-          ) : null,
-        draftAction && instruction.trim() === maps.find(m => m.mapId === activeMapId)?.instruction
+            h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: clearError }, '×'))) : null,
+        snapshot?.needsUpgrade && !isLongJob ? h('div', { className: 'bf-mm-banner is-upgrade', role: 'status' },
+          h('span', null, t('mmUpgradeBanner')),
+          h('span', { className: 'bf-spacer' }),
+          h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy, onClick: () => plan('generate') },
+            t('mmUpgradeNow'))) : null,
+        draftAction && !isLongJob && instruction.trim() === maps.find(m => m.mapId === activeMapId)?.instruction
           ? h('div', { className: 'bf-mm-banner' }, t('mmDraft'),
-            h('button', { className: 'bf-btn bf-btn-sm', disabled: !!mmBusy, onClick: () => plan(draftAction) },
+            h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy, onClick: () => plan(draftAction) },
               t('mmContinue'))) : null,
         checkResult?.identityConflict || (checkResult && checkResult.scanState !== 'complete')
           ? h('div', { className: 'bf-mm-banner' }, t(checkResult.identityConflict ? 'mmConflict' : 'mmPartial')) : null,
@@ -2461,88 +3420,142 @@ window.__ModuleLoader__.load({
         snapshot === null
           ? h('div', { className: 'bf-canvas is-empty' },
             h('div', { className: 'bf-empty' },
+              h('span', { className: 'bf-empty-icon' }, h('svg', {
+                viewBox: '0 0 24 24', width: 26, height: 26, fill: 'none',
+                stroke: 'currentColor', strokeWidth: 1.5, strokeLinecap: 'round',
+              },
+                h('rect', { x: 2.5, y: 9, width: 6, height: 6, rx: 1.5 }),
+                h('rect', { x: 14.5, y: 3, width: 7, height: 5, rx: 1.5 }),
+                h('rect', { x: 14.5, y: 10, width: 7, height: 5, rx: 1.5 }),
+                h('rect', { x: 14.5, y: 17, width: 7, height: 5, rx: 1.5 }),
+                h('path', { d: 'M8.5 12h3 M11.5 5.5v14 M11.5 5.5h3 M11.5 12.5h3 M11.5 19.5h3' }))),
               h('div', { className: 'bf-empty-title' }, projectPath === '' ? t('noProject') : t('mmEmptyTitle')),
               h('div', { className: 'bf-empty-hint' }, projectPath === '' ? t('mmNoProjectHint') : t('mmEmptyHint'))))
-          : h('div', { className: 'bf-mm-split' },
-            h('div', { className: 'bf-mm-tree-pane' },
-              h('div', { className: 'bf-mm-tree-head' },
-                h('span', { className: 'bf-section-label' }, t('mmTreeTitle')),
-                h('input', {
-                  type: 'search',
-                  className: 'bf-mm-search',
-                  value: search,
-                  placeholder: t('mmSearchHint'),
-                  onChange: (event) => setSearch(event.target.value),
-                })),
+          : h('div', { className: 'bf-mm-stage-wrap' },
+            h('div', { className: 'bf-mm-main' },
               h('div', {
-                className: 'bf-mm-tree-list',
-                ref: treeRef,
-                onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
-              }, renderTreeNodes('__root__', 0)),
-              snapshot.coverage && (snapshot.coverage.uncovered?.length > 0 || snapshot.coverage.excluded?.length > 0)
-                ? h('details', { className: 'bf-mm-uncovered' },
-                  h('summary', null, t('mmUncovered') + ' · ' + snapshot.coverage.uncovered.length),
-                  h('div', { className: 'bf-mm-paths' }, snapshot.coverage.uncovered
-                    .map(item => item.path + ' · ' + item.reason).join('\n')))
-                : null),
-            h('aside', { className: 'bf-mm-detail' },
-              selectedNode === null
-                ? h('div', { className: 'bf-summary' }, t('mmSelectNode'))
-                : [
-                  h('div', { key: 'head', className: 'bf-node-head' },
-                    h('div', { className: 'bf-node-name' }, nodeLabel(selectedNode)),
-                    h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(selectedNode, t))),
-                  selectedNode.summary ? h('div', { key: 'sum', className: 'bf-summary' }, selectedNode.summary) : null,
-                  selectedNode.kind === 'page'
-                    ? h('button', {
-                      key: 'preview',
-                      className: 'bf-btn bf-btn-primary bf-btn-block',
-                      disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
-                      title: previewSupported ? t('mmPreview') : t('mmOffline'),
-                      onClick: () => handlePreviewPage(selectedNode),
-                    }, !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
-                      stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
-                    : null,
-                  ...(childrenByParent.get(selectedNode.id) ?? []).map(child =>
-                    h('button', { key: child.id, className: 'bf-mm-row', onClick: () => handleSelectNode(child.id) },
-                      h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(child, t)), child.name)),
-                  selectedNode.alsoUsedIn?.length > 0
-                    ? h('div', { key: 'also', className: 'bf-summary' },
-                      `${t('mmAlsoUsedIn')}: ${selectedNode.alsoUsedIn.join(', ')}`)
-                    : null,
-                  selectedNode.apiRefs?.length > 0
-                    ? h('button', { key: 'apis', className: 'bf-btn bf-btn-sm', onClick: () => handleSelectNode(selectedNode.apiRefs[0]) }, t('mmApiRefs'))
-                    : null,
-                  h('div', { key: 'files-head', className: 'bf-section-label' },
-                    `${t('mmFilesSection')} (${currentFiles?.total ?? '…'})`),
-                  ...(currentFiles?.items ?? []).map((item) => {
-                    const loc = item.line ? `${item.file}:${item.line}` : item.file;
-                    return h('div', { key: item.id || loc, className: 'bf-mm-file-row' },
+                className: `bf-mm-graph-host${fullscreen === 'native' ? ' is-native' : fullscreen === 'page' ? ' is-page-max' : ''}`,
+                ref: hostRef,
+              },
+                h('div', { className: 'bf-mm-toolbar' },
+                  h('div', { className: 'bf-views', role: 'tablist', 'aria-label': t('viewSwitch') },
+                    ['graph', 'list'].map((mode) => h('button', {
+                      key: mode, role: 'tab', 'aria-selected': viewMode === mode,
+                      className: `bf-view${viewMode === mode ? ' is-on' : ''}`,
+                      onClick: () => setViewMode(mode),
+                    }, t(mode === 'graph' ? 'mmViewGraph' : 'mmViewList')))),
+                  viewMode === 'graph' ? h('div', { className: 'bf-views' },
+                    [
+                      [1, t('mmDepth1')],
+                      [2, t('mmDepth2')],
+                      [3, t('mmDepthAll')],
+                    ].map(([lvl, label]) => h('button', {
+                      key: lvl, type: 'button',
+                      className: `bf-view${activeDepth === lvl ? ' is-on' : ''}`,
+                      onClick: () => setDepthLevel(lvl),
+                    }, label))) : null,
+                  breadcrumbs.length > 0 ? h('div', { className: 'bf-mm-crumbs', 'aria-label': 'breadcrumb' },
+                    h('button', {
+                      type: 'button', className: 'bf-mm-crumb',
+                      onClick: () => handleFocusNode(null),
+                    }, t('mmAllSystem')),
+                    breadcrumbs.map((crumb, idx) => h(React.Fragment, { key: crumb.id },
+                      h('span', { className: 'bf-mm-crumb-sep' }, '/'),
                       h('button', {
-                        className: 'bf-file',
-                        disabled: item.status === 'missing' || item.status === 'unchecked',
-                        title: `${t('openFile')}\n${loc}`,
-                        onClick: () => openFile(item.file),
-                      }, loc),
-                      h('span', { className: 'bf-mm-tag' }, stale(item) ? t('mmStale') :
-                        t(({ located: 'mmLocated', missing: 'mmMissing' })[item.status] || 'mmUnverified')),
-                      h('button', {
-                        className: 'bf-btn bf-btn-sm bf-btn-ghost',
-                        title: t('mmCopyLoc'),
-                        onClick: () => copyLocation(item.file, item.line),
-                      }, copiedLoc === loc ? t('mmCopiedLoc') : t('mmCopy')),
-                      h('span', { className: 'bf-mm-meta' },
-                        [t('mmRole_' + item.role), item.symbol, item.domain, item.service, item.responsibility].filter(Boolean).join(' · ')));
+                        type: 'button',
+                        className: `bf-mm-crumb${idx === breadcrumbs.length - 1 ? ' is-here' : ''}`,
+                        onClick: () => { if (idx < breadcrumbs.length - 1) handleFocusNode(crumb.id); },
+                      }, nodeLabel(crumb))))) : null,
+                  h('input', {
+                    type: 'search',
+                    className: 'bf-mm-search-inline',
+                    value: search,
+                    placeholder: t('mmSearchHint'),
+                    onChange: (event) => setSearch(event.target.value),
                   }),
-                  currentFiles?.hasMore
-                    ? h('button', {
-                      key: 'more',
-                      className: 'bf-btn bf-btn-sm',
-                      disabled: mmBusy !== '',
-                      onClick: () => loadNodeFiles(selectedNode.id, currentFiles.items.length),
-                    }, t('mmLoadMoreFiles'))
-                    : null,
-                ])));
+                  h('span', { className: 'bf-spacer' }),
+                  viewMode === 'graph' ? h('div', { className: 'bf-legend' },
+                    [
+                      ['module', t('mmKindModule')],
+                      ['middleware', t('mmTagMiddleware')],
+                      ['page', t('mmKindPage')],
+                      ['feature', t('mmKindFeature')],
+                      ['api_summary', t('mmKindApiSummary')],
+                    ].map(([kind, label]) => h('span', { key: kind, className: 'bf-legend-item' },
+                      h('i', { className: 'bf-dot', style: { background: MM_COLOR[kind] } }), label))) : null,
+                  viewMode === 'graph' ? h('div', { className: 'bf-zoom' },
+                    h('button', {
+                      title: t('zoomOut'), 'aria-label': t('zoomOut'),
+                      onClick: () => { setZoomTouched(true); setZoom((z) => Math.max(0.3, Math.round((z - 0.1) * 100) / 100)); },
+                    }, '−'),
+                    h('span', null, `${Math.round(zoom * 100)}%`),
+                    h('button', {
+                      title: t('zoomIn'), 'aria-label': t('zoomIn'),
+                      onClick: () => { setZoomTouched(true); setZoom((z) => Math.min(2, Math.round((z + 0.1) * 100) / 100)); },
+                    }, '+'),
+                    h('button', {
+                      title: t('zoomFit'), 'aria-label': t('zoomFit'),
+                      onClick: () => { setZoomTouched(true); applyFit('all'); },
+                    }, h(Icon, { d: ICON.fit, size: 13 })),
+                    h('button', {
+                      title: fullscreen ? t('exitFullscreen') : t('fullscreen'),
+                      'aria-label': fullscreen ? t('exitFullscreen') : t('fullscreen'),
+                      onClick: toggleFullscreen,
+                    }, h(Icon, { d: fullscreen ? ICON.collapse : ICON.expand, size: 13 })),
+                    h('span', { className: 'bf-export' },
+                      h('button', {
+                        title: t('exportMenu'), 'aria-label': t('exportMenu'), 'aria-haspopup': 'menu', 'aria-expanded': exportOpen,
+                        onClick: (event) => { event.stopPropagation(); setExportOpen((open) => !open); },
+                      }, h(Icon, { d: ICON.download, size: 13 })),
+                      exportOpen ? h('div', { className: 'bf-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
+                        h('button', { role: 'menuitem', onClick: exportMermaid }, t('exportMermaid')),
+                        h('button', { role: 'menuitem', onClick: exportSvg }, t('exportSvg'))) : null)) : null),
+                viewMode === 'graph'
+                  ? h('div', {
+                    className: `bf-canvas is-pannable${panning ? ' is-panning' : ''}${query !== '' && matchedIds.size === 0 ? ' is-empty' : ''}`,
+                    ref: canvasRef,
+                    onClick: (event) => { if (event.target === event.currentTarget) setSelectedNodeId(null); },
+                    onClickCapture: (event) => {
+                      if (panRef.current?.moved) { event.stopPropagation(); panRef.current = null; }
+                    },
+                    onPointerDown: startPan,
+                  },
+                    query !== '' && matchedIds.size === 0
+                      ? h('div', { className: 'bf-empty' }, h('div', { className: 'bf-empty-hint' }, t('mmSearchEmpty')))
+                      : graphLayout ? h('div', { className: 'bf-stage' },
+                        h(ModuleGraphView, {
+                          rootNode: activeRoot,
+                          layout: graphLayout,
+                          childrenByParent,
+                          expandedSet,
+                          query,
+                          matchedIds,
+                          selectedNodeId,
+                          onSelect: handleSelectNode,
+                          onToggleExpand: toggleExpand,
+                          onFocusNode: handleFocusNode,
+                          nodeLabel,
+                          zoom,
+                          t,
+                        })) : null)
+                  : h('div', { className: 'bf-mm-outline' },
+                    h('div', {
+                      className: 'bf-mm-tree-list',
+                      ref: treeRef,
+                      onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+                    }, renderOutlineNodes(focusNode ? focusNode.id : '__root__', 0))),
+                viewMode === 'graph' && !selectedNode ? h('div', { className: 'bf-mm-tip' }, t('mmQuickTip')) : null,
+                notice !== '' ? h('div', { className: 'bf-notice', role: 'status' }, notice) : null),
+              snapshot.coverage && (snapshot.coverage.uncovered?.length > 0 || filteredSummaryText)
+                ? h('details', { className: 'bf-mm-uncovered' },
+                  h('summary', null, [
+                    filteredSummaryText ? t('mmProgressFiltered', { n: snapshot.coverage.filteredStats.total }) + `（${filteredSummaryText}）` : '',
+                    snapshot.coverage.uncovered?.length ? `${t('mmUncovered')} · ${snapshot.coverage.uncovered.length}` : '',
+                  ].filter(Boolean).join(' · ')),
+                  snapshot.coverage.uncovered?.length ? h('div', { className: 'bf-mm-paths' }, snapshot.coverage.uncovered
+                    .slice(0, 120).map(item => item.path + ' · ' + item.reason).join('\n')) : null)
+                : null),
+            detailPanel));
     }
 
     function Page(ctx, t) {
@@ -3197,7 +4210,7 @@ window.__ModuleLoader__.load({
               [t('step1'), t('step2'), t('step3'), t('step4')].map((label, index) => h('span', {
                 key: label, className: `bf-step${step > index ? ' on' : ''}`,
               }, h('i', null, String(index + 1)), label))),
-            mmEnabled || status.state === '' ? null : h('span', {
+            status.state === '' ? null : h('span', {
               className: `bf-status is-${status.state}`, title: status.text, role: status.state === 'ok' ? undefined : 'status',
             },
               h('i', { className: 'bf-dot' }),

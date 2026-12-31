@@ -7,9 +7,9 @@ import test from 'node:test';
 import { createModuleMapEngine } from '../host/module-map-engine.js';
 import { createModuleMapStore } from '../host/module-map-store.js';
 import { createModuleMapScanner } from '../host/module-map-scanner.js';
-import { instructionHash } from '../host/module-map-schema.js';
+import { instructionHash, MODULE_MAP_RULES_VERSION, toCompactTree, validateMapSnapshot } from '../host/module-map-schema.js';
 
-async function project(t, maxBatches = 4) {
+async function project(t, maxBatches) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'bf-engine-')));
   t.after(() => rm(dir, { force: true, recursive: true }));
   const root = join(dir, 'app');
@@ -18,12 +18,23 @@ async function project(t, maxBatches = 4) {
   await put('views/Live.vue', '<template>Live</template>');
   const calls = [];
   const fixture = {
-    response: ({ id, file, previous }) => ({
-      id, outcome: 'changed', items: [{
-        name: file, module: 'Video', kind: 'page', role: 'page_entry',
-        line: 1, symbol: 'Live', nodeId: previous[0]?.id,
-      }],
+    skeleton: (request) => ({
+      nodes: [
+        { key: 'video', kind: 'module', name: 'Video', parentKey: null, summary: 'Video business' },
+        { key: 'live', kind: 'page', name: 'Live', parentKey: 'video', summary: 'Main video page' },
+      ],
+      apiDomains: request.keyEntries.some((entry) => entry.backend)
+        ? [{ domain: 'Video', service: 'Video service', summary: 'Video backend APIs' }]
+        : [],
     }),
+    response: ({ id, role }, request) => {
+      const target = request.skeleton.nodes.find((node) => node.kind === 'page')
+        ?? request.skeleton.nodes.find((node) => node.kind === 'feature');
+      return {
+        id, outcome: 'changed', targetKey: target.key, role,
+        line: 1, symbol: 'Live',
+      };
+    },
     finish: 'stop', model: 'tiny', writes: true,
   };
   const services = {
@@ -39,9 +50,14 @@ async function project(t, maxBatches = 4) {
             signal.throwIfAborted();
             const request = JSON.parse(messages[0].content[0].text.split('\n').at(-1));
             calls.push(request);
-            await fixture.during?.();
-            const results = request.candidates.map(fixture.response);
-            yield { type: 'text-delta', index: 0, text: JSON.stringify({ results }) };
+            await fixture.during?.(request);
+            if (request.keyEntries) {
+              const skeleton = typeof fixture.skeleton === 'function' ? fixture.skeleton(request) : fixture.skeleton;
+              yield { type: 'text-delta', index: 0, text: JSON.stringify(skeleton) };
+            } else {
+              const results = request.candidates.map((candidate) => fixture.response(candidate, request));
+              yield { type: 'text-delta', index: 0, text: JSON.stringify({ results }) };
+            }
             yield { type: 'finish', reason: { kind: fixture.finish } };
           },
         };
@@ -55,7 +71,10 @@ async function project(t, maxBatches = 4) {
     },
   } });
   const scanner = createModuleMapScanner({ execReadonly: async () => { throw new Error('no cli'); } });
-  const engine = createModuleMapEngine({ ctx: { get: name => services[name] }, store, scanner, maxBatches });
+  const engine = createModuleMapEngine({
+    ctx: { get: name => services[name] }, store, scanner,
+    ...(maxBatches === undefined ? {} : { maxBatches }),
+  });
   const id = instructionHash('');
   const read = () => store.readSnapshot(root, id);
   const check = async () => scanner.checkChanges(root, (await read()).baseline);
@@ -82,16 +101,23 @@ test('cache and checks are free, incremental sends only the added page, renames 
   assert.deepEqual((await f.check()).added, []);
   await f.put('views/New.vue', '<template>Live replay</template>');
   assert.deepEqual((await f.check()).added, ['views/New.vue']);
-  assert.equal(f.calls.length, 1);
+  assert.equal(f.calls.length, 2);
+  f.fixture.response = ({ id }, request) => ({
+    id, outcome: 'changed', role: 'page_entry',
+    newNode: {
+      parentKey: request.skeleton.nodes.find(n => n.kind === 'module').key,
+      kind: 'page', name: 'New page', summary: 'Added page',
+    },
+  });
   const { snapshot } = await f.update();
-  assert.deepEqual(f.calls[1].candidates.map(c => c.file), ['views/New.vue']);
+  assert.deepEqual(f.calls[2].candidates.map(c => c.file), ['views/New.vue']);
   assert.equal(snapshot.nodes.find(n => n.id === page.id).name, page.name);
   await rename(join(f.root, 'views/Live.vue'), join(f.root, 'views/Renamed.vue'));
   f.services.llm = undefined;
   assert.equal((await f.update()).snapshot.nodes.find(n => n.id === page.id).previewTarget.file, 'views/Renamed.vue');
   await rm(join(f.root, 'views/Renamed.vue'));
   assert.ok(!(await f.update()).snapshot.nodes.some(n => n.id === page.id));
-  assert.equal(f.calls.length, 2);
+  assert.equal(f.calls.length, 3);
   const restored = await f.store.undoSnapshot(f.root, f.id, { expectedVersion: 4 });
   assert.equal(restored.version, 5);
   assert.equal(restored.canUndo, false);
@@ -133,6 +159,18 @@ test('scope binds model, instruction, version and content, including edits durin
   assert.equal(await f.read(), null);
 });
 
+test('noise-only edits neither invalidate a confirmed scope nor enter the model payload', async t => {
+  const f = await project(t);
+  const plan = await f.engine.planBuild(f.root, '');
+  await mkdir(join(f.root, 'tests'), { recursive: true });
+  await f.put('tests/live.spec.js', 'test("live")');
+  const { snapshot } = await f.engine.generateMap(f.root, '', { confirmedScope: plan.scope });
+  assert.equal(validateMapSnapshot(snapshot).valid, true);
+  assert.equal(snapshot.baseline.files['tests/live.spec.js'], undefined);
+  assert.equal(snapshot.coverage.filteredStats.tests, 1);
+  assert.doesNotMatch(JSON.stringify(f.calls), /tests\/live\.spec\.js/);
+});
+
 test('a paused generation resumes remaining candidates without publishing a partial tree', async t => {
   const f = await project(t, 1);
   for (let i = 0; i < 20; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
@@ -145,8 +183,28 @@ test('a paused generation resumes remaining candidates without publishing a part
   const { snapshot } = await f.build();
   assert.equal(snapshot.evidence.length, 21);
   assert.equal(await f.store.readDraft(f.root, f.id), null);
-  assert.equal(new Set(f.calls.flatMap(call => call.candidates.map(c => c.file))).size, 21);
+  assert.equal(new Set(f.calls.flatMap(call => (call.candidates ?? []).map(c => c.file))).size, 21);
   assert.equal(f.calls.length, 2);
+});
+
+test('a finite budget pauses after skeleton plus one assignment batch and resumes the rest once', async t => {
+  const f = await project(t, 2);
+  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  const first = await f.build();
+  assert.equal(first.status, 'paused_budget');
+  assert.equal(first.draft.remaining, 1);
+  const draft = await f.store.readDraft(f.root, f.id);
+  assert.equal(draft.next, 1);
+  assert.equal(draft.rows.length, 36);
+  assert.equal(draft.phase, 'assign');
+  assert.ok(draft.skeleton.nodes.length > 0);
+  const skeletonCalls = f.calls.filter(call => Array.isArray(call.keyEntries)).length;
+  const resumed = await f.build();
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.snapshot.evidence.length, 41);
+  assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, skeletonCalls);
+  assert.equal(f.calls.length, 3);
+  assert.equal(await f.store.readDraft(f.root, f.id), null);
 });
 
 test('failed publication preserves current, undo, and the default map when deleting a different map', async t => {
@@ -184,9 +242,10 @@ test('secret files and config literals stay private and a replacement link is ne
 
 test('backend API is aggregated once across services and frontend callers cannot invent a backend', async t => {
   const f = await project(t);
-  const caller = ({ id }) => ({ id, outcome: 'changed', items: [
-    { kind: 'api_summary', role: 'api', module: 'Video', name: 'Live service' },
-  ] });
+  const caller = ({ id }) => ({
+    id, outcome: 'changed',
+    api: { domain: 'Video', service: 'Live service', summary: 'Live backend capability' },
+  });
   f.fixture.response = caller;
   await assert.rejects(f.build(), { code: 'invalid_patch' });
   await f.put('PlaybackController.java', '@RestController class PlaybackController {}');
@@ -224,4 +283,457 @@ test('no automatic fallback when a provider refuses auxiliary calls', async t =>
   });
   assert.equal(f.calls.length, 1);
   assert.equal(await f.read(), null);
+});
+
+test('tolerates real-LLM prose, string ids, kind/role aliases, URL mentions, and broader backend files', async t => {
+  const f = await project(t);
+  await mkdir(join(f.root, 'src/api'), { recursive: true });
+  await mkdir(join(f.root, 'backend/controllers'), { recursive: true });
+  await mkdir(join(f.root, 'gateway'), { recursive: true });
+  await f.put('src/api/camera.js', 'export const listCameras = () => axios.get("/api/cameras");');
+  await f.put('backend/controllers/CameraController.java',
+    `${'// license header\n'.repeat(25)}package demo;\npublic class CameraController {}\n`);
+  await f.put('gateway/rtsp.go', 'package gateway\nfunc Start() {}\n');
+  let configuredControls = null;
+  f.services.llm = {
+    async prepareCall(config, _signal, configure) {
+      const next = configure
+        ? configure(
+          { maxTokens: config.maxTokens },
+          { defaultMaxTokens: 8192, reasoning: { efforts: [{ id: 'low', name: 'Low' }, { id: 'high', name: 'High' }] } },
+        )
+        : config;
+      configuredControls = next;
+      return {
+        config: { ...config, ...next },
+        async *stream({ messages }) {
+          const request = JSON.parse(messages[0].content[0].text.split('\n').at(-1));
+          f.calls.push(request);
+          if (request.keyEntries) {
+            yield {
+              type: 'text-delta', index: 0,
+              text: JSON.stringify({
+                nodes: [
+                  { key: 'root', kind: 'module', name: '视频系统', parentKey: null, summary: '视频业务' },
+                  { key: 'home', kind: 'page', name: '首页', parentKey: 'root', summary: '入口页面' },
+                ],
+                apiDomains: [{ domain: '设备管理', service: '设备接口服务', summary: '提供设备管理接口' }],
+              }),
+            };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+            return;
+          }
+          const results = request.candidates.map(c => {
+            if (c.file === 'views/Live.vue') {
+              return {
+                id: String(c.id), outcome: 'changed',
+                items: [{ module: '实时预览', kind: 'view', name: '实时监看', role: 'component', line: '1', summary: '通过 rtsp://10.0.0.1/live\n拉取视频流' }],
+              };
+            }
+            if (c.file === 'backend/controllers/CameraController.java') {
+              assert.equal(c.backend, true);
+              return {
+                id: c.id, outcome: 'changed',
+                items: [{ module: '设备管理', kind: 'api_summary', name: '设备接口服务', role: 'service', summary: '提供设备管理接口' }],
+              };
+            }
+            if (c.file === 'gateway/rtsp.go') {
+              return {
+                id: c.id, outcome: 'changed',
+                items: { module: '视频网关', kind: 'middleware', name: '码流转发', role: 'proxy', summary: '转发视频流' },
+              };
+            }
+            assert.equal(c.backend, false);
+            return { id: c.id, outcome: 'noop' };
+          });
+          yield { type: 'text-delta', index: 0, text: `分析完成 {注意}：\n\`\`\`json\n${JSON.stringify({ results })}\n\`\`\`\n以上。` };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      };
+    },
+  };
+  const { snapshot } = await f.build();
+  assert.equal(configuredControls.maxTokens, 8192);
+  assert.equal(configuredControls.reasoningEffort, 'low');
+  assert.equal(snapshot.nodes.some(n => n.kind === 'page' && n.name === '实时监看'), true);
+  assert.equal(snapshot.nodes.some(n => n.kind === 'module' && n.tags.includes('middleware') && n.name === '视频网关'), true);
+  assert.equal(snapshot.nodes.filter(n => n.kind === 'api_summary').length, 1);
+  const pageNode = snapshot.nodes.find(n => n.kind === 'page');
+  assert.doesNotMatch(pageNode.summary, /:\/\//);
+  assert.match(pageNode.summary, /rtsp/);
+});
+
+test('splits truncated multi-file batch, retries once on format error, and preserves secret rejection', async t => {
+  const f = await project(t);
+  await f.put('views/Replay.vue', '<template>Replay</template>');
+  await f.put('views/Device.vue', '<template>Device</template>');
+  await f.put('views/Alarm.vue', '<template>Alarm</template>');
+  f.services.llm = {
+    async prepareCall(config) {
+      return {
+        config,
+        async *stream({ messages }) {
+          const text = messages[0].content[0].text;
+          const request = JSON.parse(text.split('\n').at(-1));
+          f.calls.push(request);
+          if (request.keyEntries) {
+            yield {
+              type: 'text-delta', index: 0,
+              text: JSON.stringify({
+                nodes: [
+                  { key: 'video', kind: 'module', name: '视频', parentKey: null, summary: '视频业务' },
+                  { key: 'page', kind: 'page', name: '视频页', parentKey: 'video', summary: '视频页面' },
+                ],
+                apiDomains: [],
+              }),
+            };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+            return;
+          }
+          if (request.candidates.length > 2) {
+            yield { type: 'text-delta', index: 0, text: '{"results":[{"id":1' };
+            yield { type: 'finish', reason: { kind: 'max-tokens' } };
+            return;
+          }
+          // First attempt on a 2-file sub-batch omits id 2; corrective retry completes it.
+          if (request.candidates.length === 2 && !text.includes('上次返回未通过校验')) {
+            const first = request.candidates[0];
+            yield {
+              type: 'text-delta', index: 0,
+              text: JSON.stringify({ results: [{ id: first.id, outcome: 'changed', items: [{ module: '视频', kind: 'page', name: first.file, role: 'page_entry' }] }] }),
+            };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+            return;
+          }
+          const results = request.candidates.map(c => ({
+            id: c.id, outcome: 'changed',
+            items: [{ module: '视频', kind: 'page', name: c.file, role: 'page_entry' }],
+          }));
+          yield { type: 'text-delta', index: 0, text: JSON.stringify({ results }) };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      };
+    },
+  };
+  const { snapshot } = await f.build();
+  assert.equal(snapshot.nodes.filter(n => n.kind === 'page').length, 4);
+
+  // Credential-bearing URL in summary must still be rejected with a clear diagnostic reason.
+  f.services.llm = {
+    async prepareCall(config) {
+      return {
+        config,
+        async *stream({ messages }) {
+          const request = JSON.parse(messages[0].content[0].text.split('\n').at(-1));
+          if (request.keyEntries) {
+            yield {
+              type: 'text-delta', index: 0,
+              text: JSON.stringify({
+                nodes: [
+                  { key: 'video', kind: 'module', name: '视频', parentKey: null, summary: '视频业务' },
+                  { key: 'page', kind: 'page', name: '视频页', parentKey: 'video', summary: '视频页面' },
+                ],
+                apiDomains: [],
+              }),
+            };
+            yield { type: 'finish', reason: { kind: 'stop' } };
+            return;
+          }
+          const results = request.candidates.map(c => ({
+            id: c.id, outcome: 'changed',
+            items: [{ module: '视频', kind: 'page', name: c.file, role: 'page_entry', summary: 'rtsp://admin:supersecret@10.0.0.1/live' }],
+          }));
+          yield { type: 'text-delta', index: 0, text: JSON.stringify({ results }) };
+          yield { type: 'finish', reason: { kind: 'stop' } };
+        },
+      };
+    },
+  };
+  await assert.rejects(f.build(), error => {
+    assert.equal(error.code, 'invalid_patch');
+    assert.match(error.message, /敏感凭据/);
+    assert.doesNotMatch(error.message, /supersecret/);
+    return true;
+  });
+
+  // Stream error finish must report model_error rather than blaming output format.
+  f.services.llm = {
+    async prepareCall(config) {
+      return {
+        config,
+        async *stream() {
+          yield { type: 'finish', reason: { kind: 'error', failure: { code: 'SERVER' } } };
+        },
+      };
+    },
+  };
+  await assert.rejects(f.build(), { code: 'model_error' });
+});
+
+
+test('two-phase generation keeps a three-level tree, aggregates files, and sends only compact clues', async t => {
+  const f = await project(t);
+  await mkdir(join(f.root, 'backend/controllers'), { recursive: true });
+  await f.put('views/dashboard-utils.js', 'export const formatDashboard = value => value');
+  await f.put('views/DashboardPanel.vue', '<template><h2>看板面板</h2></template>');
+  await f.put('backend/controllers/DashboardController.java', '@RestController public class DashboardController {}');
+  f.fixture.skeleton = () => ({
+    nodes: [
+      { key: 'ops', kind: 'module', name: '运营控制台', parentKey: null, summary: '运营业务能力' },
+      { key: 'dashboard', kind: 'module', name: '数据看板', parentKey: 'ops', summary: '看板子模块' },
+      { key: 'dashboard-page', kind: 'page', name: '看板主页', parentKey: 'dashboard', summary: '看板主体页面' },
+    ],
+    apiDomains: [{ domain: '数据看板', service: '看板服务', summary: '看板后端服务' }],
+  });
+  f.fixture.response = (candidate, request) => {
+    if (candidate.backend) {
+      return {
+        id: candidate.id, outcome: 'changed',
+        api: { domain: '数据看板', service: '看板服务', summary: '看板后端服务' },
+      };
+    }
+    return {
+      id: candidate.id, outcome: 'changed',
+      targetKey: request.skeleton.nodes.find(node => node.key === 'dashboard-page')?.key
+        ?? request.skeleton.nodes.find(node => node.kind === 'page').key,
+      role: candidate.role,
+    };
+  };
+  const plan = await f.engine.planBuild(f.root, '');
+  assert.deepEqual(plan.phases, ['skeleton', 'assign']);
+  assert.equal(plan.estimatedBatches, 2);
+  assert.equal(plan.remainingBatches, 0);
+  const { snapshot } = await f.engine.generateMap(f.root, '', { confirmedScope: plan.scope });
+  assert.equal(validateMapSnapshot(snapshot).valid, true);
+  const top = snapshot.nodes.find(n => n.name === '运营控制台');
+  const sub = snapshot.nodes.find(n => n.name === '数据看板' && n.kind === 'module');
+  const page = snapshot.nodes.find(n => n.name === '看板主页');
+  assert.equal(sub.parentId, top.id);
+  assert.equal(page.parentId, sub.id);
+  assert.equal(page.evidenceIds.length, 3);
+  assert.equal(snapshot.nodes.filter(n => n.kind === 'api_summary').length, 1);
+  assert.equal(snapshot.evidence.filter(e => e.role === 'api').length, 1);
+  const compact = toCompactTree(snapshot);
+  assert.equal(compact.nodes.find(n => n.id === page.id).fileCount, 3);
+  assert.equal(compact.nodes.find(n => n.id === top.id).fileCount, 3);
+  assert.equal(compact.nodes.find(n => n.kind === 'api_summary').fileCount, 1);
+  assert.equal(compact.needsUpgrade, false);
+  const assignmentCalls = f.calls.filter(call => Array.isArray(call.candidates));
+  assert.equal(assignmentCalls.length, 1);
+  assert.equal(assignmentCalls[0].skeleton.nodes.some(node => node.key === 'dashboard-page'), true);
+  for (const candidate of assignmentCalls[0].candidates) {
+    assert.equal('excerpt' in candidate, false);
+    assert.equal(typeof candidate.shortClue, 'string');
+    assert.ok(candidate.shortClue.length <= 160);
+  }
+});
+
+test('skeleton JSON correction retries once without repeating assignment work', async t => {
+  const f = await project(t);
+  let skeletonAttempts = 0;
+  const originalPrepare = f.services.llm.prepareCall.bind(f.services.llm);
+  f.services.llm = {
+    async prepareCall(config, signal, configure) {
+      const prepared = await originalPrepare(config, signal, configure);
+      return {
+        ...prepared,
+        async *stream(input) {
+          const request = JSON.parse(input.messages[0].content[0].text.split('\n').at(-1));
+          if (request.keyEntries) {
+            skeletonAttempts += 1;
+            if (skeletonAttempts === 1) {
+              yield { type: 'text-delta', index: 0, text: 'not json at all' };
+              yield { type: 'finish', reason: { kind: 'stop' } };
+              return;
+            }
+          }
+          yield* prepared.stream(input);
+        },
+      };
+    },
+  };
+  const { snapshot } = await f.build();
+  assert.equal(validateMapSnapshot(snapshot).valid, true);
+  assert.equal(skeletonAttempts, 2);
+  assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, 1);
+  assert.equal(f.calls.filter(call => Array.isArray(call.candidates)).length, 1);
+});
+
+test('continuous generation runs multiple assignment batches once and exposes live sanitized progress', async t => {
+  const f = await project(t);
+  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  const progressSeen = [];
+  f.fixture.during = (request) => {
+    if (request.candidates) progressSeen.push(f.engine.getProgress(f.root));
+  };
+  const plan = await f.engine.planBuild(f.root, '');
+  assert.equal(plan.estimatedBatches, 3);
+  assert.equal(plan.remainingBatches, 0);
+  const result = await f.engine.generateMap(f.root, '', { confirmedScope: plan.scope });
+  assert.equal(result.status, 'completed');
+  const assignmentCalls = f.calls.filter(call => Array.isArray(call.candidates));
+  assert.equal(f.calls.length, 3);
+  assert.equal(assignmentCalls.length, 2);
+  assert.equal(assignmentCalls[0].candidates.length, 36);
+  assert.equal(assignmentCalls[1].candidates.length, 5);
+  assert.equal(result.snapshot.nodes.filter(n => n.kind === 'page').length, 1);
+  assert.equal(result.snapshot.evidence.length, 41);
+  assert.equal(progressSeen.length, 2);
+  assert.equal(progressSeen[0].active, true);
+  assert.equal(progressSeen[0].stage, 'assigning');
+  assert.equal(progressSeen[0].totalStages, 4);
+  assert.equal(progressSeen[0].totalBatches, 3);
+  assert.equal(progressSeen[0].totalFiles, 41);
+  assert.equal(progressSeen[0].processedFiles, 0);
+  assert.equal(progressSeen[1].processedFiles, 36);
+  assert.equal(progressSeen[1].completedBatches, 2);
+  assert.equal(typeof progressSeen[1].inputChars, 'number');
+  assert.equal(typeof progressSeen[1].message, 'string');
+  assert.equal(f.engine.getProgress(f.root), null);
+});
+
+test('cancellation saves a source-free skeleton draft and resume does not repeat the skeleton call', async t => {
+  const f = await project(t);
+  const control = new AbortController();
+  f.fixture.during = (request) => {
+    if (request.candidates) control.abort();
+  };
+  const plan = await f.engine.planBuild(f.root, '');
+  await assert.rejects(f.engine.generateMap(f.root, '', { confirmedScope: plan.scope }, control.signal), { name: 'AbortError' });
+  assert.equal(f.engine.isBusy(f.root), false);
+  assert.equal(f.engine.getProgress(f.root), null);
+  const draft = await f.store.readDraft(f.root, f.id);
+  assert.ok(draft?.skeleton, 'skeleton progress is preserved');
+  assert.equal(draft.phase, 'assign');
+  assert.equal(draft.next, 0);
+  assert.equal(draft.rows.length, 0);
+  assert.doesNotMatch(JSON.stringify(draft), /excerpt|<template>|rawResponse/);
+  f.fixture.during = undefined;
+  const skeletonCallsBefore = f.calls.filter(call => Array.isArray(call.keyEntries)).length;
+  const resumed = await f.build();
+  assert.equal(resumed.status, 'completed');
+  assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, skeletonCallsBefore);
+  assert.equal(await f.store.readDraft(f.root, f.id), null);
+});
+
+test('cancellation after a completed assignment batch preserves those rows for resume', async t => {
+  const f = await project(t);
+  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  const control = new AbortController();
+  let assignmentCalls = 0;
+  f.fixture.during = (request) => {
+    if (!request.candidates) return;
+    assignmentCalls += 1;
+    if (assignmentCalls === 2) control.abort();
+  };
+  const plan = await f.engine.planBuild(f.root, '');
+  await assert.rejects(f.engine.generateMap(f.root, '', { confirmedScope: plan.scope }, control.signal), { name: 'AbortError' });
+  const draft = await f.store.readDraft(f.root, f.id);
+  assert.equal(draft.next, 1);
+  assert.equal(draft.rows.length, 36);
+  assert.equal(draft.phase, 'assign');
+  assert.doesNotMatch(JSON.stringify(draft), /excerpt|changeExcerpt|rawResponse|<template>/);
+  f.fixture.during = undefined;
+  const skeletonCalls = f.calls.filter(call => Array.isArray(call.keyEntries)).length;
+  const resumed = await f.build();
+  assert.equal(resumed.status, 'completed');
+  assert.equal(resumed.snapshot.evidence.length, 41);
+  assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, skeletonCalls);
+  assert.equal(await f.store.readDraft(f.root, f.id), null);
+});
+
+test('v1 snapshots remain readable as upgradeable and incremental updates reuse their tree without a skeleton call', async t => {
+  const f = await project(t);
+  await f.build();
+  const current = await f.read();
+  const { canUndo, ...published } = current;
+  const v1 = {
+    ...published,
+    rulesVersion: 1,
+    version: current.version + 1,
+    generatedAt: new Date().toISOString(),
+  };
+  await f.store.commitSnapshot(f.root, f.id, v1, { expectedVersion: current.version });
+  const downgraded = await f.read();
+  assert.equal(downgraded.rulesVersion, 1);
+  assert.equal(toCompactTree(downgraded).needsUpgrade, true);
+  assert.equal((await f.store.listMaps(f.root)).maps[0].needsUpgrade, true);
+  await f.put('views/Added.vue', '<template><h1>新增页面</h1></template>');
+  const callsBefore = f.calls.length;
+  const { snapshot } = await f.update();
+  assert.equal(snapshot.rulesVersion, MODULE_MAP_RULES_VERSION);
+  assert.equal(f.calls.length, callsBefore + 1);
+  assert.equal(Array.isArray(f.calls.at(-1).keyEntries), false);
+  assert.equal(toCompactTree(snapshot).needsUpgrade, false);
+});
+
+test('modified files carry only a 400-character change clue during incremental assignment', async t => {
+  const f = await project(t);
+  await f.build();
+  await f.put('views/Live.vue', `${'// stable\n'.repeat(70)}\n<template>Live replay</template>`);
+  await f.update();
+  const candidate = f.calls.at(-1).candidates[0];
+  assert.equal(typeof candidate.changeExcerpt, 'string');
+  assert.ok(candidate.changeExcerpt.length <= 400);
+  assert.equal('excerpt' in candidate, false);
+});
+
+test('repeated compact newNode output is deduplicated so several files share one capability', async t => {
+  const f = await project(t);
+  for (let i = 0; i < 3; i++) await f.put('views/Shared' + i + '.vue', '<template>Shared</template>');
+  f.fixture.response = ({ id }, request) => ({
+    id, outcome: 'changed',
+    newNode: {
+      parentKey: request.skeleton.nodes.find(node => node.kind === 'module').key,
+      kind: 'feature', name: 'Shared capability', summary: 'Files cooperating in one capability',
+    },
+  });
+  const { snapshot } = await f.build();
+  const nodes = snapshot.nodes.filter(node => node.name === 'Shared capability');
+  assert.equal(nodes.length, 1);
+  assert.equal(nodes[0].evidenceIds.length, 4);
+  assert.equal(snapshot.evidence.length, 4);
+});
+
+test('more than three explicit new nodes in one batch are rejected instead of fragmenting the tree', async t => {
+  const f = await project(t);
+  for (let i = 0; i < 3; i++) await f.put('views/Extra' + i + '.vue', '<template>Extra</template>');
+  f.fixture.response = ({ id }, request) => ({
+    id, outcome: 'changed',
+    newNode: {
+      parentKey: request.skeleton.nodes.find(node => node.kind === 'module').key,
+      kind: 'feature', name: 'Fragment ' + id, summary: 'Should not be accepted in bulk',
+    },
+  });
+  await assert.rejects(f.build(), { code: 'invalid_patch' });
+  assert.equal(await f.read(), null);
+});
+
+test('supporting non-page files can attach to pages and modules without gaining previewTarget', async t => {
+  const f = await project(t);
+  await f.put('views/live-config.json', '{"name":"live","routes":[]}');
+  await f.put('views/common.go', 'package views\nfunc SharedHelper() {}\n');
+  f.fixture.skeleton = () => ({
+    nodes: [
+      { key: 'm1', kind: 'module', name: '视频模块', parentKey: null, summary: '视频核心模块' },
+      { key: 'p1', kind: 'page', name: '实时预览页', parentKey: '视频模块', summary: '实时监看页面' },
+    ],
+    apiDomains: [],
+  });
+  f.fixture.response = (candidate) => {
+    if (candidate.file === 'views/common.go') {
+      return { id: candidate.id, outcome: 'changed', targetKey: 'm1', role: 'page_entry' };
+    }
+    return { id: candidate.id, outcome: 'changed', targetKey: 'p1', role: 'page_entry' };
+  };
+  const { snapshot } = await f.build();
+  assert.equal(validateMapSnapshot(snapshot).valid, true);
+  const page = snapshot.nodes.find(n => n.kind === 'page');
+  assert.equal(page.evidenceIds.length, 2);
+  assert.equal(page.previewTarget.file, 'views/Live.vue');
+  const configEv = snapshot.evidence.find(e => e.file === 'views/live-config.json');
+  assert.notEqual(configEv.role, 'page_entry');
+  const mod = snapshot.nodes.find(n => n.kind === 'module');
+  assert.equal(mod.evidenceIds.length, 1);
+  assert.equal(toCompactTree(snapshot).nodes.find(n => n.id === mod.id).fileCount, 3);
 });

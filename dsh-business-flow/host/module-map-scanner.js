@@ -15,6 +15,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 
 import {
   baselineFingerprint,
+  checkInstructionSafety,
   DEFAULT_NODE_FILES_LIMIT,
   MAX_NODE_FILES_LIMIT,
   moduleMapError,
@@ -42,6 +43,40 @@ const MANIFEST_NAMES = new Set([
   'package.json', 'pom.xml', 'go.mod', 'CMakeLists.txt', 'Cargo.toml', 'build.gradle',
   'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts', 'composer.json', 'pyproject.toml',
 ]);
+
+const TEST_DIR_NAMES = new Set([
+  '__tests__', '__mocks__', 'e2e', 'test', 'tests', 'spec', 'specs', 'testdata', 'fixture', 'fixtures',
+]);
+const TEST_FILE_RE = /(?:^|\/)(?:test_[^/]*\.py|[^\/]*(?:_test\.go|_test\.py|_test\.rs|_test\.rb|\.test\.[^\/]+|\.spec\.[^\/]+|\.e2e\.[^\/]+|Test\.java|Spec\.kt|Tests\.cs))$/i;
+const TOOLING_CONFIG_RE = /(?:^|\/)(?:vite|vitest|webpack|rollup|tsdown|tsup|esbuild|babel|postcss|tailwind|eslint|prettier|stylelint|jest|playwright|cypress|karma|mocha|commitlint|lint-staged|nodemon|turbo|nx)\.config\.[^\/]+$/i;
+const TOOLING_EXACT_NAMES = new Set([
+  'go.sum', 'Cargo.lock', 'poetry.lock', 'Pipfile.lock', 'Gemfile.lock', 'flake.lock', 'pnpm-workspace.yaml',
+]);
+const FILTER_CATEGORIES = Object.freeze(['tests', 'tooling', 'scripts', 'declarations', 'manifests']);
+
+function noiseCategoryFor(rel) {
+  const normalized = posixPath(rel);
+  const name = basename(normalized);
+  const lowerName = name.toLowerCase();
+  const segments = normalized.toLowerCase().split('/').slice(0, -1);
+  if (segments.some((segment) => TEST_DIR_NAMES.has(segment)) || TEST_FILE_RE.test(normalized)) return 'tests';
+  if (TOOLING_CONFIG_RE.test(normalized) || TOOLING_EXACT_NAMES.has(name) || TOOLING_EXACT_NAMES.has(lowerName)
+    || /^(?:tsconfig|jsconfig)[^/]*\.json$/i.test(name)) return 'tooling';
+  if (/\.(?:sh|bat|ps1)$/i.test(name)) return 'scripts';
+  if (/\.d\.ts$/i.test(name) || lowerName === 'doc.go') return 'declarations';
+  if (MANIFEST_NAMES.has(name)) return 'manifests';
+  return null;
+}
+
+function emptyFilteredStats() {
+  return { tests: 0, tooling: 0, scripts: 0, declarations: 0, manifests: 0, total: 0 };
+}
+
+function filteredSummary(stats) {
+  return FILTER_CATEGORIES
+    .filter((category) => stats[category] > 0)
+    .map((category) => ({ path: `<${category}>`, reason: `filtered_${category}`, count: stats[category] }));
+}
 
 const SOURCEish_RE = /\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|java|kt|kts|go|py|rb|php|cs|rs|c|cc|cpp|cxx|h|hh|hpp|proto|thrift|sql|ya?ml|toml|xml|json|conf|ini|properties|sh|bat|ps1|html?|dart|swift|razor|jsp|aspx?)$/i;
 const SECRET_FALLBACK_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
@@ -284,21 +319,138 @@ function excerptFor(sample, role, redact, metadata, previous) {
   return numbered.slice(0, MAX_EXCERPT_CHARS).trim();
 }
 
+function cleanInlineText(value, max) {
+  const entities = {
+    '&nbsp;': ' ', '&amp;': '&', '&lt;': '<', '&gt;': '>', '&quot;': '"', '&#39;': "'",
+  };
+  const cleaned = String(value ?? '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&(?:nbsp|amp|lt|gt|quot|#39);/gi, (entity) => entities[entity.toLowerCase()] ?? ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f]/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  if (!cleaned) return undefined;
+  const truncated = cleaned.slice(0, max).trim();
+  if (!truncated || !checkInstructionSafety(truncated).ok) return undefined;
+  return truncated;
+}
+
+function extractTitle(sample) {
+  const patterns = [
+    /<h1\b[^>]*>([\s\S]{1,240}?)<\/h1>/i,
+    /<h2\b[^>]*>([\s\S]{1,240}?)<\/h2>/i,
+    /<title\b[^>]*>([\s\S]{1,240}?)<\/title>/i,
+    /\bmeta\s*:\s*\{[\s\S]{0,240}?\btitle\s*:\s*['"]([^'"]{1,120})['"]/i,
+    /\bmeta\.title\s*=\s*['"]([^'"]{1,120})['"]/i,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(sample);
+    const title = match?.[1] && cleanInlineText(match[1], 60);
+    if (title) return title;
+  }
+  const lines = String(sample).split('\n').slice(0, 8);
+  for (const line of lines) {
+    const match = /^\s*(?:\/\*\*?|\*|\/\/|#+)\s*(.{2,120}?)(?:\*\/\s*)?$/.exec(line);
+    if (!match) {
+      if (/^\s*(?:import\b|package\b|using\b)/.test(line)) continue;
+      if (line.trim() === '') continue;
+      break;
+    }
+    const title = cleanInlineText(match[1].replace(/\*\/\s*$/, ''), 60);
+    if (title && !/^(?:license|copyright|spdx)\b/i.test(title)) return title;
+  }
+  return undefined;
+}
+
+function pushSymbol(found, name, index) {
+  const cleaned = cleanInlineText(name, 64);
+  if (!cleaned || /[\s，。；;:：(){}[\]<>]/.test(cleaned)) return;
+  if (/^(?:default|function|class|const|let|var|return|if|for|while|switch|new|export)$/i.test(cleaned)) return;
+  if (!found.some((item) => item.name === cleaned)) found.push({ name: cleaned, index });
+}
+
+function extractExports(sample) {
+  const found = [];
+  const patterns = [
+    /\bexport\s+default\s+(?:async\s+)?(?:function\*?\s+|class\s+)?([A-Za-z_$][\w$]{0,80})/g,
+    /\bexport\s+(?:async\s+)?(?:function\*?\s+|class\s+|interface\s+|type\s+|enum\s+|const\s+|let\s+|var\s+)([A-Za-z_$][\w$]{0,80})/g,
+    /\bexport\s+default\s*\{[\s\S]{0,400}?\bname\s*:\s*['"]([A-Za-z_$][\w$-]{0,80})['"]/g,
+    /\b(?:class|interface|struct|enum|trait)\s+([A-Za-z_$][\w$]{0,80})/g,
+    /\b(?:func|fn|def)\s+(?:\([^)]*\)\s*)?([A-Za-z_$][\w$]{0,80})/g,
+    /\bname\s*:\s*['"]([A-Za-z_$][\w$-]{1,80})['"]/g,
+  ];
+  for (const pattern of patterns) {
+    for (const match of sample.matchAll(pattern)) pushSymbol(found, match[1], match.index ?? 0);
+  }
+  return found.sort((a, b) => a.index - b.index).map((item) => item.name).slice(0, 5);
+}
+
+function firstKeyDeclaration(sample) {
+  const patterns = [
+    /\b(?:class|interface|struct|enum|trait)\s+[A-Za-z_$][\w$]{0,80}(?:\s+(?:extends|implements)\s+[^{]+)?/,
+    /\b(?:export\s+)?(?:async\s+)?(?:function\*?|func|fn|def)\s+(?:\([^)]*\)\s*)?[A-Za-z_$][\w$]{0,80}\s*\(?/,
+    /\b(?:export\s+)?(?:const|let|var)\s+[A-Za-z_$][\w$]{0,80}\b/,
+    /\b(?:upstream|server|service|worker|router)\s+[A-Za-z0-9_.-]{1,80}\s*\{?/,
+  ];
+  for (const pattern of patterns) {
+    const match = pattern.exec(sample);
+    const declaration = match?.[0] && cleanInlineText(match[0], 110);
+    if (declaration) return declaration;
+  }
+  return undefined;
+}
+
+function compactClue(parts) {
+  const clue = parts.filter(Boolean).join('；');
+  return clue ? clue.slice(0, 160).trim() : undefined;
+}
+
+function clueFields(file, role, sample, redact) {
+  const safe = defaultRedact(redact(String(sample)));
+  const title = extractTitle(safe);
+  const route = extractRoute(safe);
+  const exports = extractExports(safe);
+  const declaration = title || route || exports.length ? undefined : firstKeyDeclaration(safe);
+  const fallback = basename(file).replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim();
+  const routeClue = route === undefined ? undefined : cleanInlineText(route, 80);
+  const fallbackClue = cleanInlineText(fallback, 60);
+  const shortClue = compactClue([
+    title ? `标题:${title}` : '',
+    routeClue ? `路由:${routeClue}` : '',
+    exports.length ? `符号:${exports.slice(0, 3).join('/')}` : '',
+    declaration ? `声明:${declaration}` : '',
+    !title && !routeClue && !exports.length && !declaration && fallbackClue ? `文件:${fallbackClue}` : '',
+    role ? `角色:${role}` : '',
+  ]);
+  return {
+    ...(title ? { title } : {}),
+    ...(exports.length ? { exports } : {}),
+    ...(shortClue ? { shortClue } : {}),
+  };
+}
+
 function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
   // A configuration file supplies structure, never literal settings or connection strings.
   if (/\.(?:json|ya?ml|toml|ini|conf|xml|properties)$/i.test(file)) {
-    const keys = sample.match(/\b(?:name|dependencies|scripts|routes?|proxy|server|listen|upstream|gateway|services?|jobs?|tasks?|schedulers?|consumers?|plugins?)\b/gi) ?? [];
-    return { file, appRoot, role, excerpt: [...new Set(keys)].join(' ') };
+    const keys = [...new Set(sample.match(/\b(?:name|dependencies|scripts|routes?|proxy|server|listen|upstream|gateway|services?|jobs?|tasks?|schedulers?|consumers?|plugins?)\b/gi) ?? [])];
+    const shortClue = compactClue([
+      keys.length ? `结构键:${keys.slice(0, 6).join('/')}` : '',
+      role ? `角色:${role}` : '',
+    ]);
+    return { file, appRoot, role, excerpt: keys.join(' '), ...(shortClue ? { shortClue } : {}) };
   }
-  const route = extractRoute(sample);
+  const clues = clueFields(file, role, sample, redact);
+  const rawRoute = extractRoute(sample);
+  const route = rawRoute === undefined ? undefined : cleanInlineText(rawRoute, 240);
   const registered = extractRegistered(sample);
   let line;
   if (registered) {
     const at = sample.indexOf(registered);
     line = lineOfMatch(sample, at);
   }
-  if (line === undefined && route) {
-    const at = sample.indexOf(route);
+  if (line === undefined && rawRoute) {
+    const at = sample.indexOf(rawRoute);
     line = lineOfMatch(sample, at);
   }
   return {
@@ -310,6 +462,7 @@ function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
     ...(registered === undefined ? {} : { symbol: registered }),
     ...(route === undefined ? {} : { route }),
     ...(registered === undefined ? {} : { registered }),
+    ...clues,
   };
 }
 
@@ -363,7 +516,9 @@ async function enumerateProject(root, signal, limits = {}) {
         uncovered.push({ path: rel, reason: 'non_regular_file_skipped' });
         continue;
       }
-      if (!defaultSecretPath(rel) && (!SOURCEish_RE.test(rel) && !MANIFEST_NAMES.has(entry.name)
+      const noiseCategory = noiseCategoryFor(rel);
+      const relevant = SOURCEish_RE.test(rel) || MANIFEST_NAMES.has(entry.name) || noiseCategory !== null;
+      if (!defaultSecretPath(rel) && (!relevant
         || /(?:^|\/)(?:package-lock|npm-shrinkwrap|composer\.lock|pnpm-lock|yarn\.lock)|\.min\.[jc]s$/i.test(rel))) continue;
       if (files.length >= limits.maxFiles) {
         uncovered.push({ path: rel, reason: 'max_files_exceeded' });
@@ -573,12 +728,23 @@ export function createModuleMapScanner(deps = {}) {
     let totalBytes = 0;
     let byteCapHit = false;
     const skippedForSecret = [];
+    const filteredStats = emptyFilteredStats();
 
     const records = await mapLimit(enumerated.files, SCAN_CONCURRENCY, async (item) => {
       throwIfAborted(signal);
       if (isSecretFile(item.rel) || defaultRedact(item.rel) !== item.rel) {
         skippedForSecret.push(item.rel);
         return null;
+      }
+      const noiseCategory = noiseCategoryFor(item.rel);
+      if (noiseCategory && noiseCategory !== 'manifests') {
+        filteredStats[noiseCategory] += 1;
+        filteredStats.total += 1;
+        return null;
+      }
+      if (noiseCategory === 'manifests') {
+        filteredStats.manifests += 1;
+        filteredStats.total += 1;
       }
       if (byteCapHit) {
         uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
@@ -636,6 +802,7 @@ export function createModuleMapScanner(deps = {}) {
         if (previous.groups) files[item.rel].groups = previous.groups;
         continue;
       }
+      if (noiseCategoryFor(item.rel) === 'manifests') continue;
       const redact = text => redactSecrets(text, extname(item.rel).toLowerCase());
       entries.push(makeEntry(item.rel, appRoot, role, item.sample, redact, files[item.rel], previous));
     }
@@ -655,6 +822,8 @@ export function createModuleMapScanner(deps = {}) {
       entries,
       scanState,
       uncovered,
+      filteredStats,
+      excluded: filteredSummary(filteredStats),
       fingerprint: baselineFingerprint(baseline),
       scannedAt: new Date(now()).toISOString(),
       limits: {
@@ -681,15 +850,15 @@ export function createModuleMapScanner(deps = {}) {
     const beforePaths = Object.keys(before);
     const currentPaths = Object.keys(current);
     const currentSet = new Set(currentPaths);
-    const addedInitial = currentPaths.filter((path) => before[path] === undefined).sort();
-    const modified = currentPaths.filter(path => before[path] && (before[path].sha256 !== current[path].sha256
-      || before[path].appRoot !== current[path].appRoot)).sort();
+    const addedInitial = currentPaths.filter((path) => before[path] === undefined && noiseCategoryFor(path) === null).sort();
+    const modified = currentPaths.filter(path => noiseCategoryFor(path) === null && before[path]
+      && (before[path].sha256 !== current[path].sha256 || before[path].appRoot !== current[path].appRoot)).sort();
     const complete = discovery.scanState === 'complete';
     const deletedInitial = [];
     if (complete) {
       const root = await canonicalRootOf(realRoot);
       for (const file of beforePaths.sort()) {
-        if (currentSet.has(file)) continue;
+        if (currentSet.has(file) || noiseCategoryFor(file) !== null) continue;
         const path = safeRelative(root, file);
         if (!path) continue;
         if (discovery.uncovered.some(u => file === u.path || file.startsWith(u.path + '/'))) {

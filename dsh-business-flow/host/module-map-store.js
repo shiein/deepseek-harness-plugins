@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import {
-  MAP_ID_RE, assertValidMapId, baselineFingerprint, moduleMapError, projectRootHash,
+  MAP_ID_RE, MODULE_MAP_RULES_VERSION, assertValidMapId, baselineFingerprint, moduleMapError, projectRootHash,
   storageKeyFor, validateMapSnapshot,
 } from './module-map-schema.js';
 
@@ -18,6 +18,13 @@ export function defaultModulesBaseDir(env = process.env) {
 
 const corrupt = (message) => moduleMapError('corrupt_snapshot', message, 500);
 const conflict = () => moduleMapError('version_conflict', 'Module map changed. Check for updates again.', 409);
+const DRAFT_FORBIDDEN_KEYS = new Set(['excerpt', 'changeExcerpt', 'prompt', 'response', 'rawResponse', 'completion']);
+
+function draftContainsSource(value) {
+  if (Array.isArray(value)) return value.some(draftContainsSource);
+  if (!value || typeof value !== 'object') return false;
+  return Object.entries(value).some(([key, item]) => DRAFT_FORBIDDEN_KEYS.has(key) || draftContainsSource(item));
+}
 
 export function createModuleMapStore(deps = {}) {
   const baseDir = deps.baseDir ?? defaultModulesBaseDir();
@@ -72,10 +79,19 @@ export function createModuleMapStore(deps = {}) {
     if (data?.formatVersion !== 1 || (!data.current && !data.draft)) throw corrupt('Unrecognized module map: ' + id);
     if (data.current !== null) verify(data.current, root, id);
     if (data.previous !== null) verify(data.previous, root, id);
-    if (data.draft !== null && (data.draft?.formatVersion !== 1 ||
-        data.draft.realRoot !== root || data.draft.mapId !== id ||
-        !Array.isArray(data.draft.rows) || !Number.isInteger(data.draft.next) ||
-        storageKeyFor(root, data.draft.instruction).mapId !== id)) throw corrupt('Invalid module map draft: ' + id);
+    if (data.draft !== null) {
+      const draft = data.draft;
+      const validPhase = draft.phase === undefined || ['skeleton', 'assign'].includes(draft.phase);
+      const validSkeleton = draft.skeleton === undefined
+        || (draft.skeleton && typeof draft.skeleton === 'object' && !Array.isArray(draft.skeleton));
+      const validAction = draft.action === undefined || ['generate', 'update'].includes(draft.action);
+      if (draft?.formatVersion !== 1 || draft.realRoot !== root || draft.mapId !== id
+          || !Array.isArray(draft.rows) || !Number.isInteger(draft.next) || draft.next < 0
+          || !validPhase || !validSkeleton || !validAction || draftContainsSource(draft)
+          || storageKeyFor(root, draft.instruction).mapId !== id) {
+        throw corrupt('Invalid module map draft: ' + id);
+      }
+    }
     return data;
   }
 
@@ -144,6 +160,8 @@ export function createModuleMapStore(deps = {}) {
             mapId: id, instruction: current?.instruction ?? draft?.instruction ?? '',
             version: current?.version ?? 0, generatedAt: current?.generatedAt ?? '',
             updatedAt, scanState: current?.baseline.scanState, nodeCount: current?.nodes.length ?? 0,
+            rulesVersion: current?.rulesVersion ?? 0,
+            needsUpgrade: Boolean(current && current.rulesVersion < MODULE_MAP_RULES_VERSION),
             hasDraft: Boolean(draft), corrupt: false,
           });
         } catch (error) {
@@ -179,6 +197,7 @@ export function createModuleMapStore(deps = {}) {
       return locked(root, async () => {
         const data = await read(root, id);
         if (draft.baseVersion !== undefined && (draft.baseVersion ?? 0) !== (data.current?.version ?? 0)) throw conflict();
+        if (draftContainsSource(draft)) throw corrupt('Module map draft cannot persist source excerpts or raw model replies');
         const updatedAt = new Date(now()).toISOString();
         const stored = { ...draft, formatVersion: 1, realRoot: root, mapId: id, updatedAt };
         await publish(root, id, { ...data, draft: stored, updatedAt: data.updatedAt ?? updatedAt }, signal);

@@ -179,6 +179,14 @@ export function createModuleMapRoutes(ctx, deps = {}) {
       return { realRoot, mapId, version: snapshot.version, report };
     }],
 
+    ['/modules/progress', ['POST'], async (body) => {
+      const realRoot = await resolveRealRoot(body);
+      return {
+        realRoot,
+        progress: typeof engine.getProgress === 'function' ? engine.getProgress(realRoot) : null,
+      };
+    }],
+
     // Zero-LLM pre-flight plan & cost estimate for generate or incremental update.
     ['/modules/plan', ['POST'], async (body, signal) => {
       const realRoot = await resolveRealRoot(body);

@@ -58,6 +58,7 @@ recordingRouter.get('/recordings', (req, res) => res.json([]))
 
 test('discover partitions apps, fingerprints content, redacts in-memory excerpts, and keeps secrets out of baseline', async () => {
   const root = await makeProject();
+  await writeFile(join(root, 'src/views/SecretTitle.vue'), '<template><h1>api_key=supersecretvalue12345</h1></template>\nexport default { name: "SecretTitle" }\n', 'utf8');
   const scanner = createModuleMapScanner({
     execReadonly: async () => { throw new Error('no cli in test'); },
     now: () => 1_000,
@@ -81,6 +82,18 @@ test('discover partitions apps, fingerprints content, redacts in-memory excerpts
   assert.ok(pageEntry, 'page entry clue is present in memory');
   assert.match(pageEntry.excerpt, /^1\| /);
   assert.ok(!pageEntry.excerpt.includes('visible-not-a-secret-shape'), 'secret-looking literals are redacted from excerpts');
+  assert.equal(pageEntry.title, '回放检索');
+  assert.ok(pageEntry.exports.includes('PlaybackSearch'));
+  assert.equal(typeof pageEntry.shortClue, 'string');
+  assert.ok(pageEntry.shortClue.length <= 160);
+  assert.match(pageEntry.shortClue, /回放检索/);
+  const secretTitle = discovery.entries.find((item) => item.file === 'src/views/SecretTitle.vue');
+  assert.equal(secretTitle.title, undefined);
+  assert.doesNotMatch(JSON.stringify({
+    title: secretTitle.title,
+    exports: secretTitle.exports,
+    shortClue: secretTitle.shortClue,
+  }), /supersecretvalue12345/);
   assert.equal('excerpt' in discovery.baseline.files[pageEntry.file], false);
   const routeEntry = discovery.entries.find((item) => item.file === 'src/router/index.ts');
   assert.equal(routeEntry.role, 'route');
@@ -90,6 +103,91 @@ test('discover partitions apps, fingerprints content, redacts in-memory excerpts
   assert.equal(gateway.role, 'gateway');
   const api = discovery.entries.find((item) => item.file === 'server/src/recording.controller.ts');
   assert.equal(api.role, 'api');
+});
+
+test('tests, tooling, scripts, declarations, and manifests are filtered locally with aggregate statistics', async () => {
+  const root = await makeProject();
+  await mkdir(join(root, 'src/__tests__'), { recursive: true });
+  await mkdir(join(root, 'e2e'), { recursive: true });
+  await mkdir(join(root, 'scripts'), { recursive: true });
+  await writeFile(join(root, 'src/__tests__/Playback.spec.js'), 'test("playback")');
+  await writeFile(join(root, 'e2e/playback.e2e.ts'), 'test("e2e")');
+  await writeFile(join(root, 'src/views/Playback.test.js'), 'test("view")');
+  await writeFile(join(root, 'src/services/test_playback.py'), 'def test_playback(): pass');
+  await writeFile(join(root, 'vite.config.ts'), 'export default {}');
+  await writeFile(join(root, 'tsconfig.json'), '{}');
+  await writeFile(join(root, 'go.sum'), 'module example.com/demo');
+  await writeFile(join(root, 'scripts/deploy.sh'), 'echo deploy');
+  await writeFile(join(root, 'scripts/build.ps1'), 'Write-Host build');
+  await writeFile(join(root, 'src/types.d.ts'), 'export type Playback = string');
+  await writeFile(join(root, 'doc.go'), 'package docs');
+  const scanner = createModuleMapScanner({
+    execReadonly: async () => { throw new Error('no cli in test'); },
+  });
+  const discovery = await scanner.discover(root);
+
+  assert.deepEqual(discovery.filteredStats, {
+    tests: 4,
+    tooling: 3,
+    scripts: 2,
+    declarations: 2,
+    manifests: 2,
+    total: 13,
+  });
+  const entryFiles = new Set(discovery.entries.map((item) => item.file));
+  for (const filtered of [
+    'src/__tests__/Playback.spec.js',
+    'e2e/playback.e2e.ts',
+    'src/views/Playback.test.js',
+    'src/services/test_playback.py',
+    'vite.config.ts',
+    'tsconfig.json',
+    'go.sum',
+    'scripts/deploy.sh',
+    'scripts/build.ps1',
+    'src/types.d.ts',
+    'doc.go',
+    'package.json',
+    'server/package.json',
+  ]) {
+    assert.equal(entryFiles.has(filtered), false, `${filtered} must not become an LLM entry`);
+  }
+  for (const noise of [
+    'src/__tests__/Playback.spec.js',
+    'vite.config.ts',
+    'scripts/deploy.sh',
+    'src/types.d.ts',
+  ]) {
+    assert.equal(discovery.baseline.files[noise], undefined, `${noise} stays outside the business baseline`);
+  }
+  assert.ok(discovery.baseline.files['package.json'], 'manifests remain local app-structure evidence');
+  assert.ok(discovery.entries.some((item) => item.file === 'src/views/PlaybackSearch.vue'));
+  const excluded = new Map(discovery.excluded.map((item) => [item.reason, item]));
+  assert.equal(excluded.get('filtered_tests').count, 4);
+  assert.equal(excluded.get('filtered_tooling').count, 3);
+  assert.equal(excluded.get('filtered_manifests').count, 2);
+  assert.equal(excluded.get('filtered_tests').path, '<tests>');
+  assert.doesNotMatch(JSON.stringify(discovery.excluded), /Playback\.spec|vite\.config|deploy\.sh/);
+
+  // Config files keep only structural keys in shortClue, never comment/host literals.
+  await writeFile(join(root, 'gateway/proxy.conf'), '# internal-db-host-10.9.8.7\nupstream video_backend { server 127.0.0.1:8080; }\n', 'utf8');
+  const rediscovered = await scanner.discover(root);
+  const proxyEntry = rediscovered.entries.find((item) => item.file === 'gateway/proxy.conf');
+  assert.doesNotMatch(JSON.stringify(proxyEntry), /internal-db-host-10\.9\.8\.7|127\.0\.0\.1/);
+
+  // Manifest edits and deleted v1 test files do not surface as phantom business changes.
+  const v1Baseline = {
+    ...rediscovered.baseline,
+    files: {
+      ...rediscovered.baseline.files,
+      'src/__tests__/OldV1.spec.js': { sha256: 'a'.repeat(64), size: 12, mtimeMs: 1, appRoot: '.', role: 'other' },
+    },
+  };
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'video-web', version: '1.0.1', dependencies: { vue: '^3.0.0' } }), 'utf8');
+  const report = await scanner.checkChanges(root, v1Baseline, { mode: 'full' });
+  assert.deepEqual(report.added, []);
+  assert.deepEqual(report.modified, []);
+  assert.deepEqual(report.deleted, []);
 });
 
 test('checkChanges uses full content fingerprints, detects same-size same-mtime edits, safe deletions, new directories, and unique renames', async () => {

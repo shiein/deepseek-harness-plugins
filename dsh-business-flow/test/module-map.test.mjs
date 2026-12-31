@@ -13,6 +13,7 @@ import { after, test } from 'node:test';
 import { apply } from '../index.js';
 import {
   MODULE_MAP_FORMAT_VERSION,
+  MODULE_MAP_RULES_VERSION,
   checkInstructionSafety,
   instructionHash,
   normalizeInstruction,
@@ -159,9 +160,12 @@ test('schema validates snapshots (>40 nodes allowed), rejects cycles/duplicate a
 
   const compact = toCompactTree(big);
   assert.equal(compact.nodes.length, 55);
+  assert.equal(compact.rulesVersion, 1);
+  assert.equal(compact.needsUpgrade, true);
   assert.equal('baseline' in compact, false);
   assert.equal('evidence' in compact, false);
   assert.equal(compact.nodes[0].evidenceCount, 1);
+  assert.equal(compact.nodes[0].fileCount, 1);
 
   const dupApi = makeValidSnapshot(3);
   dupApi.nodes.push({
@@ -182,6 +186,49 @@ test('schema validates snapshots (>40 nodes allowed), rejects cycles/duplicate a
   assert.equal(cyclicResult.valid, false);
   assert.ok(cyclicResult.errors.some((e) => /cycle detected/.test(e)));
 
+  const threeLevel = makeValidSnapshot(3);
+  threeLevel.nodes.push({
+    id: 'sub_mod', parentId: 'mod_root', kind: 'module', name: 'Playback detail', summary: '', evidenceIds: [],
+  });
+  threeLevel.nodes.find((node) => node.id === 'page_2').parentId = 'sub_mod';
+  assert.equal(validateMapSnapshot(threeLevel).valid, true);
+
+  const tooDeep = structuredClone(threeLevel);
+  tooDeep.nodes.push({
+    id: 'third_mod', parentId: 'sub_mod', kind: 'module', name: 'Too deep', summary: '', evidenceIds: [],
+  });
+  tooDeep.nodes.find((node) => node.id === 'page_2').parentId = 'third_mod';
+  const depthResult = validateMapSnapshot(tooDeep);
+  assert.equal(depthResult.valid, false);
+  assert.ok(depthResult.errors.some((e) => /three-level hierarchy/.test(e)));
+
+  const rootLeaf = makeValidSnapshot(3);
+  rootLeaf.nodes.find((node) => node.id === 'page_2').parentId = null;
+  assert.equal(validateMapSnapshot(rootLeaf).valid, false);
+});
+
+test('store lists v1 upgrade state and accepts two-phase drafts without source excerpts', async () => {
+  const store = createModuleMapStore({ baseDir: join(tmpRoot, 'modules-v1-draft') });
+  const snapshot = makeValidSnapshot(4);
+  await store.commitSnapshot(projectDir, snapshot.mapId, snapshot, {});
+  const [listed] = (await store.listMaps(projectDir)).maps;
+  assert.equal(listed.rulesVersion, 1);
+  assert.equal(listed.needsUpgrade, true);
+  const skeleton = {
+    nodes: [{ id: 'node-plan', key: 'node-plan', parentKey: null, kind: 'module', name: 'Playback', depth: 1 }],
+    apiDomains: [],
+  };
+  const draft = await store.saveDraft(projectDir, snapshot.mapId, {
+    key: 'resume-key', next: 0, rows: [], skeleton, phase: 'assign', action: 'generate', instruction: '', baseVersion: 1,
+  });
+  assert.equal(draft.next, 0);
+  assert.deepEqual((await store.readDraft(projectDir, snapshot.mapId)).skeleton, skeleton);
+  assert.doesNotMatch(JSON.stringify(draft), /excerpt/);
+  await assert.rejects(store.saveDraft(projectDir, snapshot.mapId, {
+    key: 'bad-key', next: 0, rows: [{ file: 'a.js', outcome: 'changed', excerpt: 'source' }],
+    action: 'generate', instruction: '', baseVersion: 1,
+  }), { code: 'corrupt_snapshot' });
+  assert.equal(MODULE_MAP_RULES_VERSION, 2);
 });
 
 test('modules routes are registered alongside flow routes, enforce loopback/method/validation, and require scope confirmation', async () => {
@@ -192,6 +239,7 @@ test('modules routes are registered alongside flow routes, enforce loopback/meth
     '/api/dsh-business-flow/modules/node-files',
     '/api/dsh-business-flow/modules/open-file',
     '/api/dsh-business-flow/modules/check',
+    '/api/dsh-business-flow/modules/progress',
     '/api/dsh-business-flow/modules/plan',
     '/api/dsh-business-flow/modules/generate',
     '/api/dsh-business-flow/modules/update',
@@ -283,6 +331,10 @@ test('modules router dispatches cleanly to injected store, scanner, and engine',
       },
     },
     engine: {
+      getProgress(realRoot) {
+        calls.push(['getProgress', realRoot]);
+        return { active: true, stage: 'assigning', stageIndex: 3, totalStages: 4 };
+      },
       async planBuild(realRoot, instruction) {
         calls.push(['planBuild', realRoot, instruction]);
         return { candidates: 12, estimatedBatches: 1, estimatedChars: 4200, compatible: true };
@@ -319,6 +371,12 @@ test('modules router dispatches cleanly to injected store, scanner, and engine',
   assert.equal(checked.status, 200);
   assert.equal(checked.body.report.mode, 'quick');
 
+  const progress = await invoke(routes, '/api/dsh-business-flow/modules/progress', {
+    body: { projectPath: projectDir },
+  });
+  assert.equal(progress.status, 200);
+  assert.equal(progress.body.progress.stage, 'assigning');
+
   const planned = await invoke(routes, '/api/dsh-business-flow/modules/plan', {
     body: { projectPath: projectDir, action: 'generate', instruction: 'split gateway' },
   });
@@ -348,5 +406,5 @@ test('modules router dispatches cleanly to injected store, scanner, and engine',
   });
   assert.equal(deleted.status, 200);
   assert.equal(deleted.body.deleted.removedCount, 1);
-  assert.equal(calls.length, 11);
+  assert.equal(calls.length, 12);
 });
