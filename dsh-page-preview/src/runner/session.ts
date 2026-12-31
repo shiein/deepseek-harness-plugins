@@ -229,6 +229,9 @@ export class RunnerSession {
     if (fingerprintJson(this.plan.readiness.assertions ?? null)
       !== fingerprintJson(nextPlan.readiness.assertions ?? null)) return false
     if (Boolean(this.plan.offline) !== Boolean(nextPlan.offline)) return false
+    // P1-4：经 open 切换场景或同场景数据指纹变化必须走停旧启新（就地换场景由 refresh 承担）。
+    if (this.plan.scenario !== nextPlan.scenario) return false
+    if (this.plan.fingerprints.scenario !== nextPlan.fingerprints.scenario) return false
     const oldHandlers = sceneFor(this.context.config.project, this.plan.scenario)?.handlers
     const newHandlers = sceneFor(nextContext.config.project, nextPlan.scenario)?.handlers
     if (oldHandlers !== newHandlers) return false

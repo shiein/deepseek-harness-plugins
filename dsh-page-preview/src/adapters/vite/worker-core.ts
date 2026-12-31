@@ -394,6 +394,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
           const lang = sources.moduleLangs?.get(id)
           return lang === undefined ? code : { code, meta: { vite: { lang } } }
         },
+        // Vite 5 在 load 之后才 _ensureEntryFromUrl 建 ModuleNode，直达虚拟模块（warmup/modulepreload）
+        // 会丢弃 load 返回的 meta；pre-transform 在建节点后、import-analysis 前补写 lang 以保 .js→.ts 解析。
+        transform(code, id) {
+          const lang = sources.moduleLangs?.get(id)
+          return lang === undefined ? null : { code, meta: { vite: { lang } } }
+        },
         handleHotUpdate({ timestamp }) {
           // Vite 把同一 timestamp 发给插件钩子和客户端 update 载荷；module-updated 报告可据此精确核对版本。
           servedBuild = String(timestamp)

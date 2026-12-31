@@ -24,6 +24,7 @@ export interface VitePlugin {
   enforce?: 'pre' | 'post'
   resolveId?(this: { resolve(id: string, importer: string, options: { skipSelf: boolean }): Promise<{ id: string } | null> }, id: string, importer?: string): string | null | Promise<{ id: string } | null>
   load?(id: string): string | { code: string, meta: Record<string, unknown> } | null
+  transform?(code: string, id: string): { code: string, meta: Record<string, unknown> } | null
   config?(config: Record<string, unknown>): void
   configResolved?(config: { cacheDir: string; envDir: string | false; server: { proxy?: Record<string, unknown>; cors?: boolean | Record<string, unknown>; headers?: Record<string, unknown> } }): void
   /** Vite 把同一 timestamp 传给插件钩子与客户端 update 载荷；module-updated 报告按它核对版本（P1-6）。 */
