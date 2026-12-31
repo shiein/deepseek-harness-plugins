@@ -76,7 +76,7 @@ export class RunnerWorkspace {
         }
         if (sameOwner && active.session.canRetarget(plan, { ...context, workspaceRoot: workspace },
           approvalFingerprint)) {
-          const switched = await active.session.retarget(plan, { ...context, workspaceRoot: workspace })
+          const switched = await active.session.retarget(plan, { ...context, workspaceRoot: workspace }, previewId)
           if (switched.kind === 'retargeted') {
             return { kind: 'reused', session: active.session, started: Promise.resolve() }
           }

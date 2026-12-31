@@ -881,6 +881,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 ### 9.2 状态与所有权
 
 同一会话内的 Vite 隔离预览可在执行批准、配置、场景、工具链和就绪条件等相容时复用 Worker 切页。
+Runner 提交切换后先发送内部事件 `retargeted { previewId, requestedId }`，再发布新页面的 `reachable` 状态。
+Host 核对工作区和拥有者后，将本次请求的计划绑定到原预览。取消等待不会撤销已提交的切换。
 切换等待使用 serviceDeadlineMs，目标断言从新页面可访问时起按 targetDeadlineMs 独立计时。
 
 离线更新仍绑定 ownerSessionId，在复核执行指纹后才提交。worker 确认应用后更新 snapshot.variant、清除旧挂载和断言证据。temporary 仅存 Runner 内存，不在计划和状态快照中返回原始配置，停止或失败时释放。
@@ -1182,6 +1184,7 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 | 入口软链接改指新文件，或首次解析后才添加引用的 tsconfig | 下次预检重读入口、样式与配置。无 baseUrl 的 paths 相对声明文件解析 |
 | index.html 混排内联样式、相对路径样式表和打印样式 | 预览从应用根加载本地样式，保留级联顺序和媒体条件，跳过禁用和备选样式表 |
 | Vue 3 组件在 onMounted 中同步抛错 | 等待挂载钩子结束后再确认，发生错误只上报 target-mount-failed，保留原始错误 |
+| 热切页过程中取消 open 等待，Runner 随后完成切换 | status 使用实际生效的目标计划，保持原 previewId，清除上一页证据 |
 | 热切页期间同时刷新、Worker 未应答、新页面断言未通过 | 刷新返回 preview_busy。切页和目标断言分别按期限失败并回收资源 |
 | 静态页面无脚本或同优先级出现两个静态适配器 | 无脚本时 Host 不加载 TypeScript，跳过优先级较低的框架探测。同策略歧义仍需显式配置 |
 | 场景名为空、256 或 257 个字符 | 未启用角色时仅 256 个字符的样例合法，非法场景在配置阶段拒绝 |

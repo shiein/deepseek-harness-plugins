@@ -675,14 +675,14 @@ test('warm retarget enforces a fresh assertion deadline and releases the worker 
   const ctx = await entered.promise
   const next = { ...value, targetId: 'customers' }
   assert.equal(session.canRetarget(next, context), true)
-  await session.retarget(next, context)
+  await session.retarget(next, context, 'next')
   assert.equal(session.state, 'reachable')
   assert.equal(session.canRetarget(value, context), false)
   proof(ctx, 'documentLoaded')
   proof(ctx, 'targetMounted')
   assert.equal(session.state, 'ready')
   assert.equal(session.canRetarget(value, context), true)
-  await session.retarget(value, context)
+  await session.retarget(value, context, 'return')
   assert.equal(session.state, 'reachable')
   await waitState(session, 'failed')
   assert.equal(stops, 1)
@@ -701,7 +701,7 @@ test('warm retarget cannot acknowledge a concurrent refresh or block stop foreve
   }), context)
   const next = plan()
   next.readiness.serviceDeadlineMs = 40
-  const retarget = session.retarget(next, context)
+  const retarget = session.retarget(next, context, 'next')
   const refresh = session.refresh()
   await Promise.all([
     assert.rejects(refresh, /retarget/i),

@@ -711,3 +711,30 @@ test('without a sidebar follower, open does not wait for browser evidence', opti
   assert.ok(Date.now() - started < 10000, 'no browser-mount wait without a follower')
   assert.equal((await f.invoke('stop', { previewId: opened.preview.previewId })).stopped[0].state, 'stopped')
 })
+
+test('cancelled open retains the actual warm target in status when Runner commits the switch', options, async t => {
+  const f = await setup(t)
+  await f.put('src/Next.vue', '<template><main>Next page</main></template>')
+  f.ctx.on('approval/request', async () => 'allowed-once')
+  const opened = await f.invoke('open', openArgs)
+  const id = opened.preview.previewId
+  const abort = new AbortController()
+  const start = f.client.start.bind(f.client)
+  f.client.start = (requested, plan, root, opts) => start(requested, plan, root, { ...opts, signal: abort.signal })
+  let switched = false
+  const off = f.client.onMessage(message => {
+    if (message.type !== 'state' || message.previewId !== id) return
+    if (message.state === 'updating') abort.abort()
+    if (abort.signal.aborted && message.state === 'reachable') switched = true
+  })
+  t.after(off)
+  const result = await f.invoke('open', { ...openArgs, target: { kind: 'file', path: 'src/Next.vue' } })
+  assert.notEqual(result.status, 'ok')
+  assert.ok(abort.signal.aborted)
+  for (let i = 0; i < 100 && !switched; i++) await delay(25)
+  assert.ok(switched)
+  const url = new URL('/@id/__x00__dsh-page-preview:entry', opened.preview.url)
+  assert.match(await fetch(url).then(response => response.text()), /Next\.vue/)
+  const detail = await f.invoke('status', { previewId: id, detail: true })
+  assert.equal(detail.plan.selector.path, 'src/Next.vue')
+})

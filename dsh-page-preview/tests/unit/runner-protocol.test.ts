@@ -42,3 +42,11 @@ test('pageText observations cross IPC only with a strict bounded shape', () => {
   assert.deepEqual(parseRunnerMessage(ack), ack)
   assert.throws(() => parseRunnerMessage({ ...ack, result: { status: 'ok', previews: [{ ...snapshot, pageText: { ...pageText, truncated: 1 } }] } }), /Invalid Runner IPC message/)
 })
+
+test('a committed warm switch identifies two distinct preview bindings without carrying a new plan', () => {
+  const event = { type: 'retargeted', previewId: 'active', requestedId: 'pending' }
+  assert.deepEqual(parseRunnerMessage(event), event)
+  for (const bad of [{ requestedId: '' }, { requestedId: 'active' }, { plan: {} }]) {
+    assert.throws(() => parseRunnerMessage({ ...event, ...bad }), /Invalid Runner IPC message/)
+  }
+})

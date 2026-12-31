@@ -127,9 +127,12 @@ export class RunnerClient {
       if (!ack.result) throw new Error('Runner start result is missing')
       if (ack.result.previewId && ack.result.previewId !== previewId) {
         const prev = this.bindings.get(ack.result.previewId)
+        if (!prev || prev.root !== root || prev.owner !== options.ownerSessionId) {
+          throw new RunnerClientError(DiagnosticCode.ownershipUnverified, 'Runner reuse has no matching caller binding')
+        }
         this.bindings.delete(previewId)
         this.bindings.set(ack.result.previewId, { root, owner: options.ownerSessionId, plan: prepared })
-        if (prev && !isDeepStrictEqual(prev.plan, prepared)) this.diagnostics.delete(ack.result.previewId)
+        if (!isDeepStrictEqual(prev.plan, prepared)) this.diagnostics.delete(ack.result.previewId)
       }
       return ack.result
     } catch (error) {
@@ -299,7 +302,25 @@ export class RunnerClient {
     const connection = new RunnerConnection(child, { ...(this.options.startupTimeoutMs === undefined ? {} : { startupTimeoutMs: this.options.startupTimeoutMs }), ...(this.options.requestTimeoutMs === undefined ? {} : { requestTimeoutMs: this.options.requestTimeoutMs }) })
     const worker: Worker = { root, child, connection, exited, checked: Promise.resolve(), closing: false, dead: false }
     this.live.add(worker)
-    connection.onMessage(message => this.emit(message))
+    connection.onMessage(message => {
+      if (message.type !== 'retargeted') { this.emit(message); return }
+      // 超时或取消只结束等待。新状态可能先于 ack 抵达，必须先按本 Runner、同一拥有者换绑。
+      const current = this.bindings.get(message.previewId)
+      const next = this.bindings.get(message.requestedId)
+      if (!current || !next || current.root !== root || next.root !== root || current.owner !== next.owner) {
+        connection.dispose()
+        if (child.connected) child.disconnect()
+        if (current?.root === root) this.emit({ type: 'diagnostic', previewId: message.previewId, diagnostic: {
+          code: DiagnosticCode.ownershipUnverified, phase: 'update',
+          message: 'Runner retarget has no matching caller binding',
+          hint: 'Call page_preview_status to verify cleanup, then reopen the target',
+        } })
+        return
+      }
+      this.bindings.delete(message.requestedId)
+      this.bindings.set(message.previewId, next)
+      this.diagnostics.delete(message.previewId)
+    })
     let registration: Promise<void>
     registration = (async () => {
       if (!child.pid) throw new Error('Runner PID unavailable')

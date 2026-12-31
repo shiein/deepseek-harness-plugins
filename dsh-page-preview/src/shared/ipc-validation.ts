@@ -31,6 +31,10 @@ export function parseRunnerMessage(value: unknown): RunnerToHost {
     case 'stopped':
       fields(message, ['type', 'previewId', 'residual'])
       return { type: 'stopped', previewId: id(message.previewId), residual: array(message.residual).map(text) }
+    case 'retargeted':
+      fields(message, ['type', 'previewId', 'requestedId'])
+      if (message.previewId === message.requestedId) invalid()
+      return { type: 'retargeted', previewId: id(message.previewId), requestedId: id(message.requestedId) }
     case 'channel-secrets':
       fields(message, ['type', 'previewId', 'secrets'])
       return { type: 'channel-secrets', previewId: id(message.previewId),

@@ -246,7 +246,7 @@ export class RunnerSession {
   }
 
   /** 同应用温 worker 就地切换目标；返回 restart-required 时不破坏旧状态，交调用方回退完整重启。 */
-  async retarget(nextPlan: PreviewPlan, nextContext: SessionContext): Promise<RetargetOutcome> {
+  async retarget(nextPlan: PreviewPlan, nextContext: SessionContext, requestedId: string): Promise<RetargetOutcome> {
     if (!this.handle?.retarget || !['reachable', 'ready', 'degraded'].includes(this.state)
       || this.stageTimer || this.switching || this.updateTask || this.control.signal.aborted) {
       return { kind: 'restart-required', reason: 'Session is not in a retargetable state' }
@@ -279,6 +279,7 @@ export class RunnerSession {
       delete this.startupTiming.assertionSettledMs
       this.freshness = result.freshness
       this.stateBeforeUpdate = undefined
+      this.publish({ type: 'retargeted', previewId: this.previewId, requestedId })
       // start() 的 target.promise 已由上一页结算。新文档必须独立证明断言，超时直接清理。
       if (nextPlan.readiness.assertions?.length) {
         this.armTargetDeadline(nextPlan.readiness.targetDeadlineMs, error => { void this.fail(error) })

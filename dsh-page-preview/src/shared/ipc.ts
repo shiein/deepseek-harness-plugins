@@ -54,6 +54,8 @@ export type HostToRunner =
 
 export type RunnerToHost =
   | { type: 'ack'; requestId: string; ok: boolean; diagnostics?: Diagnostic[]; result?: RunnerReply }
+  // 热切页先通知 Host 采用本次请求的计划，再发布新文档状态。取消等待不撤销已提交的切换。
+  | { type: 'retargeted'; previewId: string; requestedId: string }
   | ({ type: 'state' } & RunnerSnapshot)
   | { type: 'diagnostic'; previewId: string; diagnostic: Diagnostic }
   | { type: 'stopped'; previewId: string; residual: string[] }
