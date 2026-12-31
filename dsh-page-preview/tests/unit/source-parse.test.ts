@@ -81,8 +81,10 @@ test('documentShell preserves #app/#root mount container, inline styles and loca
   const shell = documentShell(html)
   assert.equal(shell.htmlAttributes, ' lang="zh-CN" class="dark"')
   assert.equal(shell.bodyAttributes, ' class="app-body"')
-  assert.deepEqual(shell.localStylesheets, ['/iconfont.css', './reset.css'])
-  assert.deepEqual(shell.inlineStyles, [':root { --bg: #111; } #app { height: 100%; }'])
+  assert.deepEqual(shell.styles, [
+    { media: '', href: '/iconfont.css' }, { media: '', href: '/reset.css' },
+    { media: '', code: ':root { --bg: #111; } #app { height: 100%; }' },
+  ])
   assert.deepEqual(shell.mountContainer, { tag: 'div', attributes: ' id="app" class="shell" data-theme="dark"' })
   const head = renderShellHead(shell)
   assert.ok(head.includes('<link rel="stylesheet" href="/iconfont.css">'))
@@ -93,4 +95,20 @@ test('documentShell preserves #app/#root mount container, inline styles and loca
     '<div id="app" class="shell" data-theme="dark"><div id="__dsh_preview_root" style="display:contents"></div></div>',
   )
   assert.equal(renderShellMount(documentShell('<html><body></body></html>')), '<div id="__dsh_preview_root"></div>')
+})
+
+test('preview stylesheet paths use the project root and preserve cascade and media', () => {
+  const head = renderShellHead(documentShell(`
+    <style>body{color:red}</style>
+    <link rel="stylesheet" href="./theme.css">
+    <link rel="stylesheet" href="styles/site.css" media="screen">
+    <style media="print">body{color:gray}</style>
+    <link rel="stylesheet" href="/unused.css" disabled>
+    <link rel="alternate stylesheet" href="/alternate.css">
+    <link rel="stylesheet" href="/\\outside.invalid/a.css">
+    <link rel="stylesheet" href="/%2e%2e/escape.css">`))
+  assert.ok(head.indexOf('color:red') < head.indexOf('href="/theme.css"'))
+  assert.match(head, /href="\/styles\/site.css" media="screen"/)
+  assert.match(head, /<style media="print">body/)
+  assert.doesNotMatch(head, /unused|alternate|outside|escape/)
 })

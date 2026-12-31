@@ -71,8 +71,7 @@ export interface DocumentShell {
   htmlAttributes: string
   bodyAttributes: string
   inlineScripts: string[]
-  inlineStyles: string[]
-  localStylesheets: string[]
+  styles: Array<{ media: string } & ({ href: string } | { code: string })>
   mountContainer?: { tag: 'div' | 'main' | 'section'; attributes: string }
 }
 
@@ -82,16 +81,20 @@ const escapeAttr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g,
 
 function localStylesheetHref(raw: string): string | undefined {
   const href = raw.trim()
-  if (!href || /<%|\{\{|[\r\n\0]/.test(href)) return undefined
-  if (href.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return undefined
-  if (!href.startsWith('/') && !href.startsWith('./')) return undefined
-  if (/(?:^|\/)\.\.(?:\/|$)/.test(href.split(/[?#]/, 1)[0] ?? '')) return undefined
-  return href
+  if (!href || /<%|\{\{|[\x00-\x1f\\]/.test(href)) return undefined
+  if (/^(?:\/\/|[?#]|[a-z][a-z0-9+.-]*:)/i.test(href)) return undefined
+  const path = href.split(/[?#]/, 1)[0] ?? ''
+  if (/(?:^|\/)(?:\.|%2e){2}(?:\/|$)|%2f|%5c/i.test(path)) return undefined
+  // 预览文档位于自有子目录，项目入口中的相对 URL 须以应用根为基准。
+  const url = new URL(href, 'http://preview.invalid/')
+  if (url.pathname.startsWith('//')) return undefined
+  return url.pathname + url.search + url.hash
 }
 
 export function documentShell(source: string): DocumentShell {
+  let links = 0
   const shell: DocumentShell = {
-    htmlAttributes: '', bodyAttributes: '', inlineScripts: [], inlineStyles: [], localStylesheets: [],
+    htmlAttributes: '', bodyAttributes: '', inlineScripts: [], styles: [],
   }
   const attributes = (element: DefaultTreeAdapterTypes.Element) => element.attrs
     .filter(attr => /^[a-z][a-z0-9-]*$/i.test(attr.name) && !/^on/i.test(attr.name) && !/<%|\{\{/.test(attr.value))
@@ -100,16 +103,19 @@ export function documentShell(source: string): DocumentShell {
   for (const element of elements(parse(source))) {
     if (element.tagName === 'html') shell.htmlAttributes = attributes(element)
     if (element.tagName === 'body') { shell.bodyAttributes = attributes(element); bodyNode = element }
+    const media = element.attrs.find(attr => attr.name === 'media')?.value ?? ''
     if (element.tagName === 'style') {
       const text = element.childNodes.map(node => 'value' in node ? node.value : '').join('')
-      if (text.trim() && !/<%/.test(text)) shell.inlineStyles.push(text.replace(/<\/style/gi, '<\\/style'))
+      if (text.trim() && !/<%/.test(text)) shell.styles.push({ media, code: text.replace(/<\/style/gi, '<\\/style') })
     }
     if (element.tagName === 'link') {
       const attrs = Object.fromEntries(element.attrs.map(value => [value.name, value.value]))
       const rel = (attrs.rel ?? '').toLowerCase().split(/\s+/)
       const href = attrs.href === undefined ? undefined : localStylesheetHref(attrs.href)
-      if (rel.includes('stylesheet') && href !== undefined && shell.localStylesheets.length < 16) {
-        shell.localStylesheets.push(href)
+      if (rel.includes('stylesheet') && !rel.includes('alternate') && attrs.disabled === undefined
+        && href !== undefined && links < 16) {
+        shell.styles.push({ media, href })
+        links++
       }
     }
     if (element.tagName === 'script') {
@@ -139,8 +145,12 @@ export function documentShell(source: string): DocumentShell {
 
 export function renderShellHead(shell: DocumentShell | undefined): string {
   if (!shell) return ''
-  return shell.localStylesheets.map(href => '<link rel="stylesheet" href="' + escapeAttr(href) + '">').join('')
-    + shell.inlineStyles.map(code => '<style>' + code + '</style>').join('')
+  return shell.styles.map(style => {
+    const media = style.media ? ' media="' + escapeAttr(style.media) + '"' : ''
+    return 'href' in style
+      ? '<link rel="stylesheet" href="' + escapeAttr(style.href) + '"' + media + '>'
+      : '<style' + media + '>' + style.code + '</style>'
+  }).join('')
     + shell.inlineScripts.map(code => '<script>' + code + '</script>').join('')
 }
 
