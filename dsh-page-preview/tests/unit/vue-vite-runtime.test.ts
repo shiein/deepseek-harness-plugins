@@ -156,6 +156,64 @@ test('a real browser proves refresh applies the new build in place (R5-3 refresh
   running = undefined
 })
 
+test('Vue 3 async <script setup> mounts via Suspense and render errors report target-mount-failed',
+  { skip: integrationSkip || !chromeAvailable(), timeout: 60000 }, async t => {
+  if (!modules) throw new Error('Explicit DSH_PREVIEW_TEST_MODULES is required')
+  const target = { projectId: 'vue-app', targetId: 'actual', scope: 'component' as const,
+    selector: { kind: 'file' as const, path: 'src/Target.vue' } }
+  const f = await createVueViteFixture(modules)
+  let running: RunningHandle | undefined
+  t.after(async () => { if (running) await running.stop(); await f.cleanup() })
+  await f.put('src/Target.vue', `<script setup>
+  const label = await Promise.resolve('Async Setup Resolved')
+  </script><template><main><h1>{{ label }}</h1></main></template>`)
+  const p1 = await vueViteAdapter.plan(f.input, target)
+  assert.equal(p1.kind, 'plan')
+  f.input.plan = p1.plan
+  running = await vueViteAdapter.start(f.input)
+  const chrome = await launchChrome(t)
+  try {
+    await chrome.navigate(running.url)
+    let text = ''
+    for (let attempt = 0; attempt < 100 && !text.includes('Async Setup Resolved'); attempt++) {
+      try { text = String(await chrome.evaluate('document.body.innerText')) } catch { text = '' }
+      if (!text.includes('Async Setup Resolved')) await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.ok(text.includes('Async Setup Resolved'), 'Suspense must render async <script setup>: ' + text)
+    assert.ok(f.events.some(e => e.type === 'evidence' && e.layer === 'targetMounted'
+      && e.evidence.mountSignal === 'observed'))
+  } finally { await chrome.close() }
+  assert.deepEqual(await running.stop(), { residual: [] })
+  running = undefined
+
+  const f2 = await createVueViteFixture(modules)
+  let running2: RunningHandle | undefined
+  t.after(async () => { if (running2) await running2.stop(); await f2.cleanup() })
+  await f2.put('src/Target.vue', `<script setup>
+  throw new Error('BOOM_IN_SETUP')
+  </script><template><main>unreachable</main></template>`)
+  const p2 = await vueViteAdapter.plan(f2.input, target)
+  assert.equal(p2.kind, 'plan')
+  f2.input.plan = p2.plan
+  running2 = await vueViteAdapter.start(f2.input)
+  const chrome2 = await launchChrome(t)
+  try {
+    await chrome2.navigate(running2.url)
+    let failed = false
+    for (let attempt = 0; attempt < 100 && !failed; attempt++) {
+      failed = f2.events.some(e => e.type === 'evidence' && e.layer === 'targetMounted'
+        && e.evidence.mountSignal === 'failed')
+      if (!failed) await new Promise(resolve => setTimeout(resolve, 100))
+    }
+    assert.ok(failed, 'setup error must report mountSignal=failed rather than mounted')
+    assert.ok(!f2.events.some(e => e.type === 'evidence' && e.layer === 'targetMounted'
+      && e.evidence.mountSignal === 'observed'))
+    assert.ok(f2.events.some(e => e.type === 'diagnostic' && e.diagnostic.message.includes('BOOM_IN_SETUP')))
+  } finally { await chrome2.close() }
+  assert.deepEqual(await running2.stop(), { residual: [] })
+  running2 = undefined
+})
+
 test('dependency pre-bundles persist in the plugin build cache and are reused by the next preview',
   { skip: integrationSkip || !chromeAvailable(), timeout: 90000 }, async t => {
   // 2026-11-03：此前缓存在每预览临时目录、用完即删，大项目每次冷预构建；改为插件数据目录下的持久缓存。

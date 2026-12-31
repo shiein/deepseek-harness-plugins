@@ -122,8 +122,9 @@ export async function startVuePreview(options) {
     if (!Target || typeof Target !== 'object' && typeof Target !== 'function') throw new Error('[dsh-page-preview] target component export is missing or invalid')
     if (context.wrap !== undefined && context.wrap !== null && typeof context.wrap !== 'object' && typeof context.wrap !== 'function') throw new Error('[dsh-page-preview] invalid context.wrap')
     checkSignal(options.signal)
-    var mounting = { props: props, rootOptions: rootOptions, wrap: context.wrap }
-    mounted = options.major === '2' ? runtime.mountVue2(el, Target, mounting) : prepared.mount(el, Target, mounting)
+    var mounting = { props: props, rootOptions: rootOptions, wrap: context.wrap, signal: options.signal }
+    mounted = options.major === '2' ? runtime.mountVue2(el, Target, mounting)
+      : await prepared.mount(el, Target, mounting)
     await runtime.nextTick()
     checkSignal(options.signal)
     if (options.onMounted) options.onMounted({ framework: options.major })
