@@ -112,3 +112,51 @@ test('only hosts with a build long-poll endpoint tell the bootstrap to poll it (
     .transformDocument('<html></html>')
   assert.ok(cli.includes('window.__DSH_BUILD_POLL__=true'))
 })
+
+test('MutationObserver triggers assertion checks without waiting for the 250ms fallback interval', async () => {
+  const reports: BrowserReport[] = []
+  const intervals = new Map<number, () => void>()
+  const timeouts = new Map<number, { fn: () => void; ms: number }>()
+  const listeners = new Map<string, () => void>()
+  let id = 0
+  let onMutate: (() => void) | undefined
+  class FakeObserver {
+    constructor(cb: () => void) { onMutate = cb }
+    observe() {}
+    disconnect() {}
+  }
+  const document = {
+    body: { innerText: '' },
+    addEventListener(name: string, callback: () => void) { listeners.set(name, callback) },
+    querySelectorAll() { return [] },
+  }
+  const window = {
+    addEventListener(name: string, callback: () => void) { listeners.set(name, callback) },
+    getComputedStyle() { return { display: 'block', visibility: 'visible', opacity: '1' } },
+    __DSH_PREVIEW__: undefined as { mounted(detail?: string): void } | undefined,
+  }
+  const assertions: TargetAssertion[] = [{ kind: 'mount-signal' }, { kind: 'text-present', text: 'Ready' }]
+  runInNewContext(script.replace('/*__DSH_PREVIEW_CONFIG__*/ null', JSON.stringify({
+    previewId: 'mut', nonce: 'private-test-only', assertions, targetDeadlineMs: 500,
+  })), {
+    document, window, MutationObserver: FakeObserver, location: { href: documentUrl },
+    navigator: { sendBeacon(_u: string, body: string) { reports.push(JSON.parse(body).report); return true } },
+    setInterval(fn: () => void) { intervals.set(++id, fn); return id },
+    clearInterval(key: number) { intervals.delete(key) },
+    setTimeout(fn: () => void, ms: number) { timeouts.set(++id, { fn, ms }); return id },
+    clearTimeout(key: number) { timeouts.delete(key) },
+  })
+  listeners.get('DOMContentLoaded')!()
+  window.__DSH_PREVIEW__!.mounted()
+  assert.equal(assertionEvidence(assertions, reports.filter(r => r.kind === 'assertions').at(-1)!, documentUrl)?.status,
+    'unverified')
+  document.body.innerText = 'Ready'
+  onMutate!()
+  const quick = [...timeouts.entries()].find(([, entry]) => entry.ms === 16)
+  assert.ok(quick, 'DOM mutation must schedule a 16ms assertion check')
+  timeouts.delete(quick![0])
+  quick![1].fn()
+  assert.equal(assertionEvidence(assertions, reports.filter(r => r.kind === 'assertions').at(-1)!, documentUrl)?.status,
+    'proven')
+  assert.equal(intervals.size, 0, 'assertion interval must stop immediately once proven')
+})

@@ -12,7 +12,7 @@ import type { CapabilitySet, Diagnostic, NetworkCoverage, RefreshMode } from '..
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
 import { projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
-import { installedPackageVersion, readProjectText } from '../../shared/profile.ts'
+import { hashProjectFile, installedPackageVersion, readProjectText } from '../../shared/profile.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
 import { scanProjectFiles } from '../../shared/project-files.ts'
 import { detectReactApp } from './detect.ts'
@@ -249,6 +249,11 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
     if (source !== undefined) files[relative(ctx.appRoot, file)] = createHash('sha256').update(source).digest('hex')
     return source
   }
+  const hashOnly = async (file: string): Promise<void> => {
+    const canonical = await localFile(relative(ctx.appRoot, file) || '.')
+    const digest = await hashProjectFile(canonical)
+    if (digest !== undefined) files[relative(ctx.appRoot, file)] = digest
+  }
   if (scenario !== undefined) {
     if (!scene) issue(DiagnosticCode.configInvalid, 'Requested React scenario was not configured')
     else {
@@ -347,7 +352,7 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
   const config = buildConfig
   const lockfiles = ['package.json', 'tsconfig.json', 'tsconfig.app.json', 'jsconfig.json', 'package-lock.json',
     'pnpm-lock.yaml', 'yarn.lock']
-  await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(text))
+  await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(hashOnly))
   if (config.files.length > 1)
     issue(DiagnosticCode.ambiguousTarget, 'Several build config files exist; selecting one is not implemented')
   if (options?.viewport !== undefined) {
@@ -396,12 +401,12 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
   // 与 worker 共用执行判据，避免目录扫描截断或仅有构建配置引用造成覆盖声明与实际执行不一致。
   const mswDetected = await hasMsw(ctx.appRoot)
   if (mockPluginReady && typeof buildConfig.mockPlugin === 'object') {
-    for (const file of await projectMockFiles(ctx.appRoot, buildConfig.mockPlugin.mockPath)) await text(file)
+    for (const file of await projectMockFiles(ctx.appRoot, buildConfig.mockPlugin.mockPath)) await hashOnly(file)
     const manifest = await projectMockManifest(ctx.appRoot)
     if (manifest !== undefined) files['project-mock:vite-plugin-mock/package.json']
       = createHash('sha256').update(manifest).digest('hex')
   }
-  if (mswDetected) await text(join(ctx.appRoot, 'public/mockServiceWorker.js'))
+  if (mswDetected) await hashOnly(join(ctx.appRoot, 'public/mockServiceWorker.js'))
   const executedMocks = new Set<'vite-plugin-mock'>(mockPluginReady ? ['vite-plugin-mock'] : [])
   const coverage = {
     ...reactCandidateCapabilities('hmr'),

@@ -18,11 +18,13 @@ export interface DeclaredTsPaths {
   paths: Record<string, string[]>
   /** 可直接并入静态别名表的简单前缀条目（如 `@/*` -> `src/*` 映射为 find:`@`, replacement:abs）。 */
   aliases: TsPathEntry[]
+  /** 实际读取的 tsconfig/jsconfig 文件绝对路径（供 stat 缓存失效校验）。 */
+  files: string[]
 }
 
 const CANDIDATES = ['tsconfig.json', 'tsconfig.app.json', 'jsconfig.json'] as const
 
-async function readTsConfig(appRoot: string, relFile: string, depth: number): Promise<{
+async function readTsConfig(appRoot: string, relFile: string, depth: number, visited: Set<string>): Promise<{
   baseUrl?: string
   paths?: Record<string, string[]>
   references?: string[]
@@ -32,6 +34,7 @@ async function readTsConfig(appRoot: string, relFile: string, depth: number): Pr
   try { file = await resolveProjectPath(appRoot, relFile) } catch { return undefined }
   const source = await readProjectText(file, appRoot).catch(() => undefined)
   if (source === undefined) return undefined
+  visited.add(file)
   const parsed = ts.parseConfigFileTextToJson(file, source)
   if (parsed.error || !parsed.config || typeof parsed.config !== 'object') return undefined
   const raw = parsed.config as {
@@ -45,7 +48,7 @@ async function readTsConfig(appRoot: string, relFile: string, depth: number): Pr
     const ext = raw.extends.endsWith('.json') ? raw.extends : raw.extends + '.json'
     const parentRel = relative(appRoot, resolve(dirname(file), ext)).split(sep).join('/')
     if (!parentRel.startsWith('..') && !isAbsolute(parentRel)) {
-      const parent = await readTsConfig(appRoot, parentRel, depth + 1)
+      const parent = await readTsConfig(appRoot, parentRel, depth + 1, visited)
       if (parent?.paths) mergedPaths = { ...parent.paths }
       if (parent?.baseUrl) baseUrl = parent.baseUrl
     }
@@ -105,24 +108,25 @@ function toPrefixAliases(appRoot: string, baseUrl: string, paths: Record<string,
 
 export async function readDeclaredTsPaths(appRoot: string): Promise<DeclaredTsPaths | undefined> {
   appRoot = await realpath(appRoot).catch(() => appRoot)
-  const rootCfg = await readTsConfig(appRoot, 'tsconfig.json', 0)
+  const visited = new Set<string>()
+  const rootCfg = await readTsConfig(appRoot, 'tsconfig.json', 0, visited)
   const candidates = [
     ...(rootCfg?.paths ? [rootCfg] : []),
     ...(await Promise.all((rootCfg?.references ?? [])
       .filter(ref => !/node|vitest|test/i.test(ref))
       .slice(0, 4)
-      .map(ref => readTsConfig(appRoot, ref, 1)))),
+      .map(ref => readTsConfig(appRoot, ref, 1, visited)))),
   ]
   if (!candidates.some(item => item?.paths)) {
     for (const name of CANDIDATES.slice(1)) {
-      const fallback = await readTsConfig(appRoot, name, 0)
+      const fallback = await readTsConfig(appRoot, name, 0, visited)
       if (fallback?.paths) { candidates.push(fallback); break }
     }
   }
   const hit = candidates.find(item => item?.paths && Object.keys(item.paths).length > 0)
   if (!hit?.paths) return undefined
   const baseUrl = hit.baseUrl ?? appRoot
-  return { baseUrl, paths: hit.paths, aliases: toPrefixAliases(appRoot, baseUrl, hit.paths) }
+  return { baseUrl, paths: hit.paths, aliases: toPrefixAliases(appRoot, baseUrl, hit.paths), files: [...visited] }
 }
 
 /** 按 tsconfig paths 解析单条说明符到应用内候选绝对路径（不含扩展名探测）。 */

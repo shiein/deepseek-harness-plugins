@@ -4,7 +4,7 @@ import type { ToolRunContext } from '@deepseek-ai/dsh-tools'
 import {
   collectExecutionItems, executionComponentHashes, executionFingerprint,
 } from '../shared/config/fingerprint.ts'
-import { loadWorkspaceProjects } from '../shared/config/projects.ts'
+import { selectConfig } from '../shared/config/projects.ts'
 import type { EffectiveProjectConfig } from '../shared/config/loader.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import { fingerprintJson } from '../shared/fingerprint.ts'
@@ -132,7 +132,7 @@ export async function requestExecutionApproval(
   }
   if (exec.signal.aborted) return { outcome: 'cancelled' }
   const explicit = config.source.kind === 'explicit' ? config.source.file : undefined
-  const fresh = (await loadWorkspaceProjects(caller.workspaceRoot, explicit, { dataDir })).find(value => value.config.project.id === config.project.id)
+  const fresh = await selectConfig(caller.workspaceRoot, explicit, dataDir, config.project.id)
   if (!fresh || fingerprintJson(fresh.config.project) !== fingerprintJson(config.project)) return { outcome: 'changed' }
   const refreshed = await collectExecutionItems(await resolveProjectPath(caller.workspaceRoot, fresh.config.project.root), fresh.config.project)
   if (executionFingerprint(refreshed, generated?.hash) !== fingerprint) return { outcome: 'changed' }

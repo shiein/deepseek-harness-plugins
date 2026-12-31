@@ -5,7 +5,11 @@
  * 入口在批准后被改动则拒绝执行。生成源码只在 Runner 内作为模块加载，不写入目标项目，也不进工具输出。
  */
 import { createHash } from 'node:crypto'
+import { isAbsolute, join } from 'node:path'
 import { projectRelative } from '../../shared/config/paths.ts'
+import { fingerprintJson } from '../../shared/fingerprint.ts'
+import { fileStatStamp } from '../../shared/profile.ts'
+import { viteResolvableImport } from '../vite/paths.ts'
 import { generateSetupDraft, parseEntryRegistrations } from './entry-replay.ts'
 import type { EntryReplayResult } from './entry-replay.ts'
 import type { VueMajor } from './detect.ts'
@@ -18,6 +22,12 @@ export interface GeneratedSetup {
   replay: EntryReplayResult
 }
 
+interface CachedGenerated {
+  watched: Array<{ file: string; stamp: string | 'missing' }>
+  value: GeneratedSetup
+}
+const setupCache = new Map<string, CachedGenerated>()
+
 /**
  * importPath：绝对文件路径在生成模块中的导入写法（Vite 用裸绝对路径交其解析，webpack 原样）。
  * 无法重放（语法无效、Vue 主版本未知、入口找不到框架绑定或混用 2/3）时返回原因，由调用方走手写 setup 路径。
@@ -26,6 +36,15 @@ export async function buildGeneratedSetup(
   appRoot: string, entry: string, major: VueMajor | 'unknown', importPath?: (file: string) => string,
   config?: Parameters<typeof parseEntryRegistrations>[2],
 ): Promise<GeneratedSetup | { reason: string, replay?: EntryReplayResult }> {
+  const mode = importPath === undefined ? 'default' : importPath === viteResolvableImport ? 'vite' : undefined
+  const key = mode && config ? fingerprintJson({ appRoot, entry, major, mode, config }) : undefined
+  if (key) {
+    const cached = setupCache.get(key)
+    if (cached) {
+      const stamps = await Promise.all(cached.watched.map(item => fileStatStamp(item.file).catch(() => undefined)))
+      if (stamps.every((s, i) => s !== undefined && s === cached.watched[i]!.stamp)) return cached.value
+    }
+  }
   const replay = await parseEntryRegistrations(appRoot, entry, config)
   if (replay.invalid) return { reason: 'Entry syntax is invalid', replay }
   if (major === 'unknown') return { reason: 'Installed Vue major version is unknown', replay }
@@ -35,7 +54,22 @@ export async function buildGeneratedSetup(
   }
   const source = generateSetupDraft(replay, major, importPath ? { importPath } : {})
   const hash = createHash('sha256').update(source).digest('hex')
-  return { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
+  const built: GeneratedSetup = { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
+  if (key) {
+    const localStyles = replay.draft.imports
+      .map(item => item.resolvedSource)
+      .filter(file => isAbsolute(file) && /\.(?:css|scss|sass|less|styl|stylus)$/i.test(file))
+    const files = [...new Set([replay.entryFile, join(appRoot, 'package.json'), ...localStyles])]
+    const stamps = await Promise.all(files.map(file => fileStatStamp(file).catch(() => undefined)))
+    if (stamps.every(s => s !== undefined)) {
+      if (setupCache.size >= 32) setupCache.delete(setupCache.keys().next().value!)
+      setupCache.set(key, {
+        watched: files.map((file, i) => ({ file, stamp: stamps[i]! })),
+        value: built,
+      })
+    }
+  }
+  return built
 }
 
 /** 计划 toolchain.vue 的实际版本 → 生成 setup 所用的 Vue 主版本标记。 */

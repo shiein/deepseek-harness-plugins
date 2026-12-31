@@ -8,7 +8,7 @@
 import ts from 'typescript'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { readProjectText } from '../../shared/profile.ts'
+import { fileStatStamp, readProjectText } from '../../shared/profile.ts'
 import { invalidSyntax } from '../../shared/javascript.ts'
 import { readDeclaredTsPaths } from '../../shared/tsconfig-paths.ts'
 
@@ -283,8 +283,43 @@ function inspectChainWebpack(
   }
 }
 
+interface CachedBuildConfig {
+  watched: Array<{ file: string; stamp: string | 'missing' }>
+  value: ReadonlyBuildConfig
+}
+const BUILD_CONFIG_CACHE_MAX = 64
+const buildConfigCache = new Map<string, CachedBuildConfig>()
+
+function cloneBuildConfig(cfg: ReadonlyBuildConfig): ReadonlyBuildConfig {
+  return {
+    files: [...cfg.files],
+    aliases: cfg.aliases.map(a => ({ ...a })),
+    aliasesUnknown: cfg.aliasesUnknown,
+    entries: [...cfg.entries],
+    entryUnknown: cfg.entryUnknown,
+    ...(cfg.root === undefined ? {} : { root: cfg.root }),
+    imports: [...cfg.imports],
+    opaqueAliases: cfg.opaqueAliases.map(a => ({ ...a })),
+    ...(cfg.mockPlugin === undefined ? {} : {
+      mockPlugin: typeof cfg.mockPlugin === 'object' ? { ...cfg.mockPlugin } : cfg.mockPlugin,
+    }),
+    unresolved: [...cfg.unresolved],
+  }
+}
+
 export async function readBuildConfig(appRoot: string,
   options: ReadBuildConfigOptions): Promise<ReadonlyBuildConfig> {
+  const cacheKey = appRoot + '\0' + options.names.map(n => n + ':' + options.flavorOf(n)).join(',')
+  const cached = buildConfigCache.get(cacheKey)
+  if (cached) {
+    let valid = true
+    const stamps = await Promise.all(cached.watched.map(item =>
+      fileStatStamp(item.file, appRoot).catch(() => undefined)))
+    for (let i = 0; i < cached.watched.length; i++) {
+      if (stamps[i] === undefined || stamps[i] !== cached.watched[i]!.stamp) { valid = false; break }
+    }
+    if (valid) return cloneBuildConfig(cached.value)
+  }
   const result: ReadonlyBuildConfig = {
     files: [], aliases: [], aliasesUnknown: false, entries: [], entryUnknown: false, imports: [], opaqueAliases: [],
     unresolved: [],
@@ -594,5 +629,23 @@ export async function readBuildConfig(appRoot: string,
     'Build aliases contain dynamic or ambiguous configuration; do not assume bare names are third-party')
   if (result.entryUnknown) result.unresolved.push('Build entries require explicit runtime.entry or manual binding')
   result.entries = [...new Set(result.entries)]
+  const watchFiles = [...new Set([
+    ...options.names.map(name => join(appRoot, name)),
+    join(appRoot, 'tsconfig.json'),
+    join(appRoot, 'tsconfig.app.json'),
+    join(appRoot, 'jsconfig.json'),
+    ...(tsPaths?.files ?? []),
+  ])]
+  const watchStamps = await Promise.all(watchFiles.map(file =>
+    fileStatStamp(file, appRoot).catch(() => undefined)))
+  if (watchStamps.every(stamp => stamp !== undefined)) {
+    if (buildConfigCache.size >= BUILD_CONFIG_CACHE_MAX) {
+      buildConfigCache.delete(buildConfigCache.keys().next().value!)
+    }
+    buildConfigCache.set(cacheKey, {
+      watched: watchFiles.map((file, index) => ({ file, stamp: watchStamps[index]! })),
+      value: cloneBuildConfig(result),
+    })
+  }
   return result
 }

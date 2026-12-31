@@ -1,5 +1,6 @@
 /** 应用画像与工作区识别（方案 §5.1、§8、§11）；仅 JSON/YAML/文件元数据，绝不加载构建配置或运行脚本。 */
-import { lstat, open, readFile, realpath } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { lstat, open, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, matchesGlob, relative } from 'node:path'
 import { mapBatches } from './batches.ts'
 import semver from 'semver'
@@ -59,6 +60,69 @@ export async function readProjectHeader(file: string, root: string): Promise<str
     const { buffer, bytesRead } = await handle.read(Buffer.alloc(2048), 0, 2048, 0)
     return buffer.toString('utf8', 0, bytesRead)
   } finally { await handle.close() }
+}
+
+interface HashCacheEntry {
+  dev: bigint
+  ino: bigint
+  size: bigint
+  mtimeNs: bigint
+  ctimeNs: bigint
+  sha256: string
+}
+const HASH_CACHE_MAX = 256
+const fileHashCache = new Map<string, HashCacheEntry>()
+
+function isPreciseStat(mtimeNs: bigint): boolean {
+  return mtimeNs % 1_000_000n !== 0n || (Date.now() - Number(mtimeNs / 1_000_000n)) > 50
+}
+
+/** 返回可用于只读缓存校验的 stat 印章；不存在返回 'missing'，粗粒度刚写入文件返回 undefined（不缓存）。 */
+export async function fileStatStamp(file: string, root?: string): Promise<string | 'missing' | undefined> {
+  const canonical = await checkedFile(file, root)
+  if (!canonical) return 'missing'
+  let info
+  try { info = await stat(canonical, { bigint: true }) }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return 'missing'
+    throw new ProjectReadError(file, error)
+  }
+  if (!info.isFile()) return undefined
+  if (!isPreciseStat(info.mtimeNs)) return undefined
+  return `${canonical}:${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+}
+
+/**
+ * 仅计算文件 SHA-256（不解码 UTF-8 文本），通过精确 stat 印章避免单次 open 内多次重复哈希大 lockfile。
+ * 任何字节、大小、inode 或时间戳变化立即失效重算；绝不绕过 .env 与根边界校验。
+ */
+export async function hashProjectFile(file: string, root?: string): Promise<string | undefined> {
+  const canonical = await checkedFile(file, root)
+  if (!canonical) return undefined
+  let info
+  try { info = await stat(canonical, { bigint: true }) }
+  catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') return undefined
+    throw new ProjectReadError(file, error)
+  }
+  if (!info.isFile()) throw new ProjectReadError(file)
+  const precise = isPreciseStat(info.mtimeNs)
+  const cached = precise ? fileHashCache.get(canonical) : undefined
+  if (cached && cached.dev === info.dev && cached.ino === info.ino && cached.size === info.size
+    && cached.mtimeNs === info.mtimeNs && cached.ctimeNs === info.ctimeNs) {
+    return cached.sha256
+  }
+  let raw: Buffer
+  try { raw = await readFile(canonical) } catch (error) { throw new ProjectReadError(file, error) }
+  const sha256 = createHash('sha256').update(raw).digest('hex')
+  if (precise) {
+    if (fileHashCache.size >= HASH_CACHE_MAX) fileHashCache.delete(fileHashCache.keys().next().value!)
+    fileHashCache.set(canonical, {
+      dev: info.dev, ino: info.ino, size: info.size,
+      mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs, sha256,
+    })
+  }
+  return sha256
 }
 
 async function textFile(file: string, root?: string): Promise<string | undefined> {

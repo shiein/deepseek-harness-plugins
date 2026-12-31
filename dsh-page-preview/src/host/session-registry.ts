@@ -36,7 +36,7 @@ import { previewPlanSchema } from '../shared/plan-schema.ts'
 import type { ExecutionApprovalResult } from './execution-approval.ts'
 import { ExecutionApprovalError } from './execution-approval.ts'
 import type { SetupWriteOutcome } from './setup-write-approval.ts'
-import { loadWorkspaceProjects } from '../shared/config/projects.ts'
+import { loadWorkspaceProject, loadWorkspaceProjects } from '../shared/config/projects.ts'
 import type { WorkspaceProject } from '../shared/config/projects.ts'
 import { ProjectReadError } from '../shared/profile.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
@@ -269,8 +269,16 @@ export class SessionRegistry {
     try {
       exec.signal.throwIfAborted()
       const caller = await this.caller(exec)
-      const projects = await loadWorkspaceProjects(caller.workspaceRoot, undefined, this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir })
-      const selectedProjects = request.projectId === undefined ? projects : projects.filter(value => value.config.project.id === request.projectId)
+      const loadOpts = this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir }
+      let selectedProjects: WorkspaceProject[]
+      if (request.projectId !== undefined && selector !== undefined) {
+        const direct = await loadWorkspaceProject(caller.workspaceRoot, request.projectId, loadOpts)
+        selectedProjects = direct ? [direct] : []
+      } else {
+        const projects = await loadWorkspaceProjects(caller.workspaceRoot, undefined, loadOpts)
+        selectedProjects = request.projectId === undefined
+          ? projects : projects.filter(value => value.config.project.id === request.projectId)
+      }
       if (!selectedProjects.length) return { status: request.projectId === undefined ? 'needs_configuration' : 'not_found', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'detect', 'No matching application was configured or discovered', 'Configure an application root, or provide a discovered project ID')] }
       if (!selector) {
         // R3-4：先取本轮影响分析候选（写完文件后 open 不带 target 的场景）；无候选才退回 discover。

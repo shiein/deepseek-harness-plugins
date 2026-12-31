@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { loadWorkspaceProjects } from '../../src/shared/config/projects.ts'
+import { loadWorkspaceProject, loadWorkspaceProjects } from '../../src/shared/config/projects.ts'
 import { localConfigDirectory } from '../../src/shared/config/loader.ts'
 
 async function setup(t: { after(callback: () => Promise<void>): void }) {
@@ -77,4 +77,13 @@ test('configured application ownership prevents ordinary HTML child folders beco
   const { workspace } = await setup(t)
   await writeFile(join(workspace, 'page-preview.config.json'), document([{ id: 'whole', root: '.', runtime: { adapter: 'static' } }]))
   assert.deepEqual((await loadWorkspaceProjects(workspace)).map(value => value.config.project.id), ['whole'])
+})
+
+test('loadWorkspaceProject skips full workspace detection when explicit projectId matches config', async t => {
+  const { workspace, dataDir } = await setup(t)
+  await writeFile(join(workspace, 'page-preview.config.json'), document([project]))
+  await writeFile(join(workspace, 'pnpm-workspace.yaml'), 'packages: [')
+  const matched = await loadWorkspaceProject(workspace, 'saved', { dataDir })
+  assert.equal(matched?.config.project.id, 'saved')
+  assert.equal(matched?.profile.root, 'app')
 })

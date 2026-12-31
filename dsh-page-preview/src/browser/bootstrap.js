@@ -147,6 +147,7 @@
   var mounted = false
   var assertions = config.assertions || []
   var assertionTimer
+  var assertionQueued
   var assertionDeadline
   var previousAssertions
   function visible(element) {
@@ -182,9 +183,18 @@
   }
   function stopAssertions() {
     if (assertionTimer) clearInterval(assertionTimer)
+    if (assertionQueued) clearTimeout(assertionQueued)
     if (assertionDeadline) clearTimeout(assertionDeadline)
     assertionTimer = undefined
+    assertionQueued = undefined
     assertionDeadline = undefined
+  }
+  function queueAssertionCheck() {
+    if (!assertionTimer || assertionQueued) return
+    assertionQueued = setTimeout(function () {
+      assertionQueued = undefined
+      checkAssertions()
+    }, 16)
   }
   function startObservation() {
     if (assertions.length && !assertionTimer) {
@@ -206,6 +216,7 @@
   var PAGE_TEXT_INTERVAL_MS = 1000
   var firstChange = true
   function queueText() {
+    queueAssertionCheck()
     if (!textTimer) textTimer = setTimeout(sendText, firstChange ? 100 : PAGE_TEXT_INTERVAL_MS)
     firstChange = false
   }

@@ -86,17 +86,31 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
   const context = { workspaceRoot: input.workspaceRoot, appRoot, config, profile: input.profile }
   const strategy = input.strategy !== 'auto' ? input.strategy : runtime.strategy ?? (runtime.command ? 'project' : runtime.origin ? 'attach' : undefined)
   const candidates: Array<{ adapter: PlanInput['adapters'][number]; strategy: Strategy }> = []
-  for (const adapter of input.adapters) {
-    if (runtime.adapter !== undefined && runtime.adapter !== adapter.id || strategy !== undefined && !adapter.strategies.includes(strategy)) continue
-    // static 优先级最高。继续核对同策略歧义，跳过不可能被选中的框架探测。
-    if (!adapter.strategies.includes('static') && candidates.some(item => item.strategy === 'static')) continue
-    const probe = await adapter.probe(context, target)
-    if (!probe.matched) continue
+  const eligible = input.adapters.filter(adapter =>
+    !(runtime.adapter !== undefined && runtime.adapter !== adapter.id
+      || strategy !== undefined && !adapter.strategies.includes(strategy)))
+  const staticAdapters = eligible.filter(adapter => adapter.strategies.includes('static'))
+  const otherAdapters = eligible.filter(adapter => !adapter.strategies.includes('static'))
+  const collectProbe = (adapter: PlanInput['adapters'][number], probe: Awaited<ReturnType<typeof adapter.probe>>) => {
+    if (!probe.matched) return undefined
     const chosen = strategy ?? (adapter.strategies.length === 1 ? adapter.strategies[0] : undefined)
     if (!chosen) return missing(DiagnosticCode.configInvalid, 'The matching adapter needs an explicit strategy')
-    // 无绑定 auto 的初选仅排除明确不能满足的候选，未知能力留给完整计划诊断。
-    if (input.strategy === 'auto' && !runtime.adapter && !strategy && (probe.capabilities.scopes?.[target.scope]?.status === 'unsupported' || requirements.includes('isolated-target') && probe.capabilities.isolatedRender?.status === 'unsupported')) continue
-    candidates.push({ adapter, strategy: chosen })
+    const unsupported = input.strategy === 'auto' && !runtime.adapter && !strategy
+      && (probe.capabilities.scopes?.[target.scope]?.status === 'unsupported'
+        || requirements.includes('isolated-target') && probe.capabilities.isolatedRender?.status === 'unsupported')
+    if (!unsupported) candidates.push({ adapter, strategy: chosen })
+    return undefined
+  }
+  for (const adapter of staticAdapters) {
+    const failed = collectProbe(adapter, await adapter.probe(context, target))
+    if (failed) return failed
+  }
+  if (!candidates.some(item => item.strategy === 'static') && otherAdapters.length) {
+    const probed = await Promise.all(otherAdapters.map(adapter => adapter.probe(context, target)))
+    for (let i = 0; i < otherAdapters.length; i++) {
+      const failed = collectProbe(otherAdapters[i]!, probed[i]!)
+      if (failed) return failed
+    }
   }
   if (!candidates.length) return { kind: 'unsupported', reason: 'No registered adapter matches the requested strategy and application without changing requirements' }
   const order: Strategy[] = ['static', 'isolated', 'project', 'attach']

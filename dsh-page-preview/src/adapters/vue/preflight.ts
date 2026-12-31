@@ -9,7 +9,7 @@ import type { CapabilitySet, Diagnostic, NetworkCoverage, RefreshMode } from '..
 import { DiagnosticCode, RunnerSessionError } from '../../shared/errors.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
 import { projectRelative, resolveProjectPath } from '../../shared/config/paths.ts'
-import { installedPackageVersion, readProjectText } from '../../shared/profile.ts'
+import { hashProjectFile, installedPackageVersion, readProjectText } from '../../shared/profile.ts'
 import { parseScriptSource } from '../../shared/javascript.ts'
 import { parseVueSfc } from '../../shared/vue-sfc.ts'
 import { scanProjectFiles } from '../../shared/project-files.ts'
@@ -235,6 +235,11 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     if (source !== undefined) files[relative(ctx.appRoot, file)] = createHash('sha256').update(source).digest('hex')
     return source
   }
+  const hashOnly = async (file: string): Promise<void> => {
+    const canonical = await localFile(relative(ctx.appRoot, file) || '.')
+    const digest = await hashProjectFile(canonical)
+    if (digest !== undefined) files[relative(ctx.appRoot, file)] = digest
+  }
   const localFile = async (path: string) => resolveProjectPath(ctx.appRoot, path, runtime.dependencyRoots)
   if (scenario !== undefined) {
     if (!scene) issue(DiagnosticCode.configInvalid, 'Requested Vue scenario was not configured')
@@ -348,7 +353,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
   const config = buildConfig
   const lockfiles = ['package.json', 'tsconfig.json', 'tsconfig.app.json', 'jsconfig.json', 'package-lock.json',
     'pnpm-lock.yaml', 'yarn.lock']
-  await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(text))
+  await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(hashOnly))
   if (config.files.length > 1) issue(DiagnosticCode.ambiguousTarget, 'Several build config files exist; selecting one is not implemented')
   const jsxVersion = jsxTarget && host === 'vite'
     ? await installedPackageVersion(ctx.appRoot, ctx.workspaceRoot, '@vitejs/plugin-vue-jsx') : undefined
@@ -415,12 +420,12 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
   // 与 worker 共用执行判据，避免目录扫描截断或仅有构建配置引用造成覆盖声明与实际执行不一致。
   const mswDetected = await hasMsw(ctx.appRoot)
   if (mockPluginReady && typeof buildConfig.mockPlugin === 'object') {
-    for (const file of await projectMockFiles(ctx.appRoot, buildConfig.mockPlugin.mockPath)) await text(file)
+    for (const file of await projectMockFiles(ctx.appRoot, buildConfig.mockPlugin.mockPath)) await hashOnly(file)
     const manifest = await projectMockManifest(ctx.appRoot)
     if (manifest !== undefined) files['project-mock:vite-plugin-mock/package.json']
       = createHash('sha256').update(manifest).digest('hex')
   }
-  if (mswDetected) await text(join(ctx.appRoot, 'public/mockServiceWorker.js'))
+  if (mswDetected) await hashOnly(join(ctx.appRoot, 'public/mockServiceWorker.js'))
   const executedMocks = new Set<'vite-plugin-mock'>(mockPluginReady ? ['vite-plugin-mock'] : [])
   // CLI 的刷新经自有构建长轮询整页重载（R2-P0-2），不是 HMR；能力仍如实保持 unknown。
   const coverage = {

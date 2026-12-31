@@ -40,11 +40,33 @@ export async function loadWorkspaceProjects(workspaceRoot: string, explicit?: st
   return projects
 }
 
+/** 已知显式 projectId 且非自动识别前缀时直接加载对应配置根，避免全工作区 detectApps 扫描。 */
+export async function loadWorkspaceProject(workspaceRoot: string, projectId: string,
+  options: { dataDir?: string } = {}): Promise<WorkspaceProject | undefined> {
+  if (!projectId.startsWith('app-')) {
+    const workspace = await realpath(workspaceRoot)
+    const configured = await loadEffectiveConfigs(workspace, undefined, options)
+    const matchIndex = configured.findIndex(item => item.project.id === projectId)
+    if (matchIndex >= 0) {
+      const roots = await Promise.all(configured.map(value => resolveProjectPath(workspace, value.project.root)))
+      const root = roots[matchIndex]!
+      const nested = roots.filter(child => child !== root && isWithinRoot(root, child))
+      const profile = await inspectApp(workspace, root, nested)
+      return { config: configured[matchIndex]!, profile }
+    }
+  }
+  const all = await loadWorkspaceProjects(workspaceRoot, undefined, options)
+  return all.find(item => item.config.project.id === projectId)
+}
+
 /** Runner 已有选定的计划，只对自动识别的应用重新发现根。 */
-export async function selectConfig(workspace: string, file: string | undefined, dataDir: string, id: string) {
-  const configs = await loadEffectiveConfigs(workspace, file, { dataDir })
+export async function selectConfig(
+  workspace: string, file: string | undefined, dataDir: string | undefined, id: string,
+) {
+  const opts = dataDir === undefined ? {} : { dataDir }
+  const configs = await loadEffectiveConfigs(workspace, file, opts)
   const config = configs.find(item => item.project.id === id)
   if (config) return { config }
   if (file !== undefined || !id.startsWith('app-')) return undefined
-  return (await loadWorkspaceProjects(workspace, file, { dataDir })).find(item => item.config.project.id === id)
+  return (await loadWorkspaceProjects(workspace, file, opts)).find(item => item.config.project.id === id)
 }
