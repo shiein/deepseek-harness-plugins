@@ -30,6 +30,17 @@ async function fixture(t: { after(callback: () => Promise<void>): void }) {
   return { root, put, installed, context, target, plan: () => vueViteAdapter.plan(context, target) }
 }
 
+test('Vue Vite allows a cold start without extending mount assertions or overriding explicit deadlines', async t => {
+  const f = await fixture(t)
+  const initial = await f.plan()
+  assert.equal(initial.kind, 'plan')
+  assert.deepEqual(initial.plan.readiness, { serviceDeadlineMs: 60_000, targetDeadlineMs: 10_000 })
+  f.context.config.project.runtime.readiness = { serviceDeadlineMs: 750, targetDeadlineMs: 350 }
+  const configured = await f.plan()
+  assert.equal(configured.kind, 'plan')
+  assert.deepEqual(configured.plan.readiness, f.context.config.project.runtime.readiness)
+})
+
 test('SFC block AST excludes scripts in template/custom blocks and handles JS/TS/setup/style metadata', () => {
   const parsed = parseVueSfc(`<!-- <script>fake</script> --><template><script>also fake</script></template>
 <script lang="ts">export const Named = {}</script><script setup>const value = 1</script><style src="./theme.css"></style><custom><script>not a block</script></custom>`)

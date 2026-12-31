@@ -12,8 +12,9 @@ export function statusTool(registry: SessionRegistry) {
     name: 'page_preview_status',
     description:
       'Read preview state, readiness evidence, freshness, capability gaps and recent diagnostics. ' +
-      'Omit previewId to list your previews. Read-only. For offline Mock repairs inspect detail, then use ' +
-      'page_preview_refresh temporary with synthetic data for known missing GETs or props. Verify after reload.',
+      'Omit previewId to list your previews. Read-only. For offline Mock repairs inspect detail (unmatched, ' +
+      'envelopeHint, contexts), then use page_preview_refresh temporary with synthetic JSON for missing local ' +
+      'HTTP requests (GET/POST/PUT/PATCH/DELETE, optional envelope) or props. Verify once after reload.',
     parameters: {
       previewId: { type: 'string' },
       detail: { type: 'boolean', description: 'Include up to 32 recent diagnostics. With previewId, include the plan, '

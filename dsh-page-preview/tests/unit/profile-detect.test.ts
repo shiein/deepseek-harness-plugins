@@ -157,6 +157,6 @@ test('bounded scans expose incompleteness and prioritize source dirs ahead of do
   await putBig('src/App.vue', '<template />')
   const prioritized = await scanProjectFiles(big, 12)
   assert.equal(prioritized.limited, true)
-  assert.ok(prioritized.files.some(f => f.endsWith('src/App.vue')),
+  assert.ok(prioritized.files.some(f => f.endsWith(join('src', 'App.vue'))),
     'src/App.vue should be discovered before deferred docs/tests exhaust budget')
 })

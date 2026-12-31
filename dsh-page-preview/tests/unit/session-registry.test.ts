@@ -1302,3 +1302,64 @@ test('trigger: off suppresses every action including inputs-changed', options, a
   const value = (await f.client.status(f.workspace, 'A', 'first')).previews?.[0]
   assert.equal(value?.freshness, 'unverified', 'off mode must not deliver inputs-changed')
 })
+
+test('offline unmatched status hint prioritizes temporary refresh and sidebar hint allows mock fill', async t => {
+  const dir = await realpath(await mkdtemp(join(tmpdir(), 'dsh-offline-hint-')))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const project = {
+    id: 'site', root: '.', runtime: { strategy: 'static', adapter: 'static', publicRoot: 'public' },
+    targets: [{ id: 'index', selector: { kind: 'file', path: 'public/index.html' } }],
+  }
+  await mkdir(join(dir, 'public'), { recursive: true })
+  await writeFile(join(dir, 'public/index.html'), '<h1>offline</h1>')
+  await writeFile(join(dir, 'page-preview.config.json'), JSON.stringify({ schemaVersion: 1, projects: [project] }))
+  const lastNewEntryAt = new Date(1_700_000_000_000).toISOString()
+  const offlinePlan: PreviewPlan = {
+    projectId: 'site', targetId: 'index', selector: { kind: 'file', path: 'public/index.html' },
+    scope: 'page', strategy: 'isolated', adapter: { id: 'vue-vite', version: '0.0.0' },
+    toolchain: {}, requirements: ['mock-only'], process: { kind: 'in-runner' },
+    offline: {
+      permissions: [], roles: [], props: [], directives: [], reads: [],
+      overlay: false, login: false, managed: false,
+      variant: { access: 'all', sample: 'normal', reveal: false },
+    },
+    readiness: { serviceDeadlineMs: 3000, targetDeadlineMs: 3000 },
+    capabilities: {
+      scopes: {}, isolatedRender: unknown, scenarioApply: unknown, scenarioReset: unknown,
+      refresh: unknown, captureCurrentView: unknown, runtimeErrors: unknown, readinessAssertion: unknown,
+      network: [],
+    },
+    fingerprints: { config: fingerprintJson(project) }, missing: [], knownDifferences: [],
+  }
+  const snapshot = {
+    previewId: 'p-off', state: 'reachable' as const, freshness: 'current' as const,
+    url: 'http://127.0.0.1:41234/',
+    readiness: {
+      serviceReachable: { status: 'proven' as const },
+      documentLoaded: { status: 'proven' as const },
+      targetMounted: { status: 'unverified' as const, mountSignal: 'observed' as const },
+    },
+    unmatched: {
+      entries: [{
+        method: 'POST', path: '/vms/camera/listAll', queryKeys: [], count: 1,
+        firstSeen: lastNewEntryAt, lastSeen: lastNewEntryAt,
+      }],
+      dropped: 0, lastNewEntryAt,
+    },
+  }
+  const stub = {
+    onMessage: () => () => {},
+    snapshotOf: () => snapshot,
+    inspect: async () => ({
+      status: 'ok' as const,
+      previews: [{ plan: offlinePlan, snapshot, diagnostics: [], diagnosticsTruncated: 0 }],
+    }),
+  } as unknown as RunnerClient
+  const registry = new SessionRegistry(stub, async () => ({ ownerSessionId: 'A', workspaceRoot: dir }),
+    { now: () => 1_700_000_005_000 })
+  const detailed = await registry.status({ previewId: 'p-off', detail: true },
+    { signal: AbortSignal.timeout(5000) } as never)
+  assert.equal(detailed.status, 'ok')
+  assert.match(detailed.unmatched?.hint ?? '', /page_preview_refresh.*temporary/)
+  assert.match(detailed.unmatched?.hint ?? '', /does not edit project files/)
+})

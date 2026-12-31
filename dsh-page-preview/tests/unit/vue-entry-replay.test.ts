@@ -22,6 +22,29 @@ async function fixture(t: { after(callback: () => Promise<void>): void }) {
   return { root, put }
 }
 
+test('Vue plugin options replay storage reads with literal defaults, never writes or dynamic keys', async t => {
+  const { root, put } = await fixture(t)
+  const entry = `import { createApp } from 'vue'
+import Kit from 'test-ui'
+import locale from 'test-locale/zh'
+const app = createApp({})
+app.use(Kit, { locale, size: localStorage.getItem('size') || 'default' })
+app.use(Kit, { theme: localStorage.getItem('theme') ?? 'light' })
+app.use(Kit, { size: localStorage.setItem('size', 'small') || 'default' })
+app.use(Kit, { size: localStorage.getItem(getKey()) || 'default' })
+app.use(Kit, { size: localStorage.getItem('size') || getSize() })
+app.use(Kit, { size: other.getItem('size') || 'default' })`
+  await put('main.js', entry)
+  const replay = await parseEntryRegistrations(root, 'main.js')
+  assert.deepEqual(replay.registrations.map(item => !!item.replay), [true, true, false, false, false, false])
+  const draft = generateSetupDraft(replay, '3')
+  assert.match(draft, /locale, size: localStorage\.getItem\('size'\) \|\| 'default'/)
+  assert.doesNotMatch(draft, /setItem|getKey|getSize|other\.getItem/)
+  await put('main.js', 'const localStorage = customStorage\n' + entry)
+  const shadowed = await parseEntryRegistrations(root, 'main.js')
+  assert.equal(shadowed.registrations.some(item => item.replay), false)
+})
+
 test('Vue 2 third-party and business registrations keep aliases/options/root instances; App never copied', async t => {
   const { root, put } = await fixture(t)
   await put('src/main.ts', `import Framework from 'vue'

@@ -126,7 +126,7 @@ function previewLines(value: JsonValue): string[] {
   if (offline) {
     lines.push('  offline simulation: ' + fields(offline, ['access', 'sample', 'overlay', 'reveal', 'login'])
       + ' choices=' + JSON.stringify(offline.choices))
-    if (preview.unmatchedCount) lines.push('  Check page_preview_status detail for unmatched GETs. ' +
+    if (preview.unmatchedCount) lines.push('  Check page_preview_status detail for unmatched requests. ' +
       'Use page_preview_refresh temporary with synthetic JSON, then verify the rendered page.')
   }
   if (!offline && preview.scenario === undefined) lines.push('  scenario: none selected')

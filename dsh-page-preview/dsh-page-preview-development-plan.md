@@ -236,7 +236,7 @@ flowchart TD
 
 ### 4.2 工具契约
 
-离线隔离预览的 PreviewSummary.offline 返回 access、sample、reveal、choices、login、overlay。refresh 仅修改显式指定的模拟选项。temporary 是最长 32768 字符的 JSON 字符串，支持 props 和最多 32 个本地 GET 的 path/body。传 "{}" 清除。完整调用见 docs/guide.md。
+离线隔离预览的 PreviewSummary.offline 返回 access、sample、reveal、choices、login、overlay。refresh 仅修改显式指定的模拟选项。temporary 是最长 65536 字符的 JSON 字符串，支持 props、可选 envelope 和最多 32 个本地 HTTP 条目（method 支持 GET/POST/PUT/PATCH/DELETE，默认 GET；支持可选 query、status、:param 路径与单条 envelope: false），不覆盖已配置 fixture，拒绝占位标记与敏感键。传 "{}" 清除。完整调用见 docs/guide.md。
 
 page_preview_open 新增可选 offline 布尔参数。设为 true 时与自动打开、面板和 /page-review 一样仅接受 static 或 isolated，保留已有 requirements 并追加 mock-only。省略时兼容原工具策略。
 
@@ -429,6 +429,10 @@ iframe 中加载的 `127.0.0.1:<port>` 与 DSH Client 是否同站，取决于 C
 
 ### 6.2 执行计划与预检
 
+Vue + Vite 隔离预览的服务启动默认上限为 60 秒，包含加载项目配置和编译插件。
+显式的 `runtime.readiness.serviceDeadlineMs` 优先。目标断言仍默认 10 秒。
+工具的 15 秒启动等待窗结束后可以返回 `starting`，Runner 继续启动，侧栏接收后续状态。
+
 离线 isolated 计划的 offline 保存目标静态读取得到的权限、角色、指令、props、登录依赖、弹窗和 GET 线索及 variant。受 setup 或 roles 管理时不注入模拟身份。静态模式不承诺组件状态控制。
 
 目录打开沿用保存的 requirements 并补齐 `mock-only`，仅允许 static 或 isolated。组合角色仅允许 isolated。文件目标无固定路由时 `PreviewPlan.scenarioRoute=true`，切换时从新场景重算导航（含移除路由）。显式请求路由、目标绑定路由优先。
@@ -595,6 +599,10 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ### 6.9 Vue 隔离适配与 UI 组件库
 
+入口重放保留 `app.use` 或 `Vue.use` 第二个参数对象中直接使用的
+`localStorage.getItem('key') || 'default'` 或 `??` 字符串默认值表达式。
+仅在预览浏览器执行，纳入生成 setup 的审批指纹。动态键、写入或存储变量被遮蔽时不重放该注册。
+
 文件导航绑定新增可选 `setup.navigate({ route, href, context, installation })`，等待原路由后返回实际最终本地 fullPath。`href` 按共享 localRoute 规则具体化；场景准备后调用，path/query/hash 不符或无返回则拒绝挂载。无 route 的旧 setup 不变，CLI/其他组合仍未据此验收；详见 `docs/vue-navigation.md`。
 
 2026-11-01 Element Plus 2.14.2 / Pinia 2.1.7 的原 JS 命名 SFC、全量注册/中文日期/项目主题已通过编译完整入口/IAB。原权限函数在三个独立初始场景中产生只读、可编辑和内容拒绝 UI；editor 的原 Store action 更新计数。315 项完整检查与所有资源清理通过。不是同预览角色切换，scenarioReset 仍 unsupported，resolver/全局 API/Native 未验，profile verified 仍 false。见 `docs/vue-element-pinia.md`。
@@ -714,6 +722,7 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 - **默认实现选择：**`isolated` 与 `static` 路径优先在自有服务中用同源 Mock 中间件处理 fixture，再配合 6.8 的 CSP 阻断跨源请求，不依赖载体对 Service Worker 的支持。项目代码通过环境变量或配置把 API 基址指向跨源地址时，由项目绑定改为预览来源。只有项目已经使用 MSW 时才复用其 worker，并在 Phase 0 确认 iframe 中能注册 Service Worker。
 - 未命中业务请求明确失败并列出诊断，不静默返回空对象或转发真实后端。
 - **fixture 草稿与占位标记（R3-1）。**未命中请求按预览聚合成 `UnmatchedSnapshot`（method/origin/pathname/query 键名/次数/时间，上限 64 条唯一键，超出计 `dropped`；不记录 query 值、请求体、headers、凭据）。`status detail` 据此生成 `fixtureDraft`。**数据来源分层（R5-1b，R5-fix1 修正）**：草稿生成时按 §7.2 上文顺序只读项目来源填响应体——① 项目已有 mock/fixture 数据（`mock`/`mocks`/`fixtures`/`__mocks__` 等候选目录下的 `.json`，按目录相对路径映射请求路径、`.<method>` 文件后缀限定方法，命中后使用来源数据并对凭据保留待填占位）；② OpenAPI/Swagger 文档（文件名含 `openapi`/`swagger` 的 `.json`/`.yaml`，路径含 `{param}` 模板按段匹配）：只有显式写出的 `example`/`examples` 才算真实数据可填响应体；只有 schema 可取样时（本地 `$ref` 解析 ≤4 层的有界样本）不替换占位，取样结构列入 `fixtureDraft.shapeHints` 并注明"值为示例、非真实数据"供 Agent 参考。R5-fix1 删除了按 URL 派生 TS 类型名的第三层（只扫前 120 个 `.ts` 文件、顺序不固定、精度低）与 schema 取样直填响应体的做法——两者都会让合成值绕过占位保护被当作 Mock 写回。命中即写真实来源 `provenance`（`Copied from project mock data file …` / `Copied from the explicit example in OpenAPI …`）；未命中或仅有 shapeHint 时响应体仍为占位标记 `__DSH_PREVIEW_FILL_RESPONSE__`，`provenance` 预填模板注明"由观察到的未命中请求起草"；Agent 必须核对填写并在 `provenance` 写明来源。收集失败（根不可达等）不阻断 status，草稿保持占位。类型和字段名不证明业务语义。`validateConfig` 深度拒绝仍含占位标记的响应体（`config_invalid`，路径指到具体 fixture），未填写的草稿不得被粘贴后当作 mock 成功。观察到的跨源未命中单独列入 `fixtureDraft.crossOrigin` 报告（R5-1c 起也按原 `origin` 生成 fixture——预检已放行显式 `origin` 字段，经同源 remote 通道按原 origin 匹配；纯跨源场景不再强制 `businessPaths`，有同源 fixture 或 handlers 时仍必需）。写方法（POST/PUT/PATCH/DELETE）未命中同时列入 `fixtureDraft.handlerDrafts`：可改造成 `scenario.handlers` default 数组条目的模板，注明"写操作不会反映到后续读取，除非 handler 读写 store"。`businessPaths` 按草稿路径的共同前缀归纳，只是建议，Agent 需核对。**写回（R5-1a）：**Agent 填好数据后调用 `page_preview_write_scenario` 把场景写回 `page-preview.config.json`——仍含占位标记、同名场景已存在或项目由 local/explicit 配置时拒绝；只在用户经官方审批确认后写；已存在文件写前在插件 dataDir 的 `config-backups/<工作区路径哈希>/` 备份（每工作区留最近 10 份，可回滚，dataDir 未配置时如实拒绝，R5-F4），且 commit 前复核 plan 依据的原文件哈希（审批窗口内被改即拒绝，R5-F3）；写回只改配置文件，不写业务源码。**响应包装（R6-1）：**场景可声明 `envelope` 模板（§8），声明后 `fixtureDraft` 的响应体占位标记语义即 data 位置，`configSnippet` 原样带上 envelope，fixture 条目不重复包装；未声明时 `status` 只读扫描源码（有界、脱敏、不进 node_modules/不读 .env*），同一接收者上 `X.code !== N`/`X.code === 0|200` 与 `X.data` 读取都成立才给出 `fixtureDraft.envelopeHint` 模板建议与文件/行/片段证据——只是建议，不自动写入场景，证据不全不给。**调用点上下文（R6-2）：**`status detail` 同处对源码树只读扫描一次（有界：文件数、单文件字节、总耗时、每条目 site/consumer 条数；`.vue` 取 `<script>`；不读 `.env*`、不进 node_modules 等排除目录），为每个未命中条目给出 `fixtureDraft.contexts`：路径字面量命中的请求函数位置与脱敏片段（`match` 标注 exact / 静态模板前缀 / baseURL 前缀不一致的确定性后缀兜底——只认"未命中路径以字面量结尾且边界恰在 /"）、调用方位置与返回值属性链（如 `data.menuList`）、仅当调用点显式写出响应类型时经 TypeScript checker 展开的 `typeHint`（any/unknown 不给，不按 URL 或符号名猜）；收集触顶或失败置 `contextLimited` 并出 `context_incomplete` 信息性诊断，不阻断 status；contexts 只进草稿、永远不作为响应体。**一轮补数据（R6-3、R6-4）：**`unmatched` 汇总附 `lastNewEntryAt`/`sinceLastNewEntryMs`（距最近一次新增未命中键的毫秒数，重复命中不挪动）与可执行 `hint`——首屏仍有请求时可额外查一次；稳定时使用 `write_scenario` 的 `applyTo` 在当前预览应用填好的 fixture，已有场景用 `mode:'merge'` 追加，新场景用 `mode:'create'` 创建（Vite worker 经 refresh+scenario 原会话换绑，未命中列表随场景应用清空；无换绑能力的适配器如实报 `unsupported`、写入本身仍成立）。
+- **离线临时 Mock 协作闭环（2026-12-31）：**在未配置场景的离线隔离预览中，未命中请求仍如实报 `unmatched_request`（不静默返回假响应），同时 `preview_shown_in_sidebar`、`status detail` 的 `unmatched.hint` 与 `/page-review`（含直接命中目标且观测到未命中时的自动转交）统一引导 Agent 查一次 `page_preview_status { detail: true }`，结合扩展后的 `envelopeHint`（新增本地 `code` 别名与解构拦截器识别）和 `contexts`（新增解构、`Promise.all`、同作用域数组遍历及组件库中立的 `.vue` `<template>` 字段提取），通过 `page_preview_refresh { temporary }` 注入内存临时 JSON（支持 `GET`/`POST`/`PUT`/`PATCH`/`DELETE`、`:param`、`query`、`status` 与 `envelope`，上限 64 KiB、不修改目标项目）并复核渲染结果。
 - GraphQL、SSE、WebSocket、浏览器原生桥接按实际使用单独声明支持；HTTP Mock 不自动覆盖这些能力。
 - 模块替身应有明确列表、加载时机与测试，尽量替换外部服务边界，不替换正在验证的业务页面逻辑。
 
@@ -1181,6 +1190,14 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| Windows 上 Vite 统一 cacheDir、envDir 的分隔符 | 相同目录通过，envDir 为 false 仍允许。目录不符时阻断并指出字段 |
+| 服务启动超时 | start_timeout 显示服务等待预算，提示先核对状态和清理结果，慢启动可调整 runtime.readiness.serviceDeadlineMs |
+| Vue Vite 冷启动 | 服务默认上限 60 秒，显式短时限优先，目标断言单独计时 |
+| Vite 使用生成的 setup 且无预构建缓存 | 依赖扫描包含已核验的原入口和目标文件，浏览器仍从隔离入口启动 |
+| Vue.use 或 app.use 的选项从本地存储读取并带字符串默认值 | 保留注册和默认值，拒绝动态键、写入和同名变量 |
+| 离线临时 Mock 传入 POST/PUT/PATCH/DELETE、`:param`、`query`、`status` 或 `envelope` | 合法条目按包装与路径生效并禁止覆盖已配置 fixture；非法状态、双向重叠、占位标记或敏感键拒绝且不改动原场景 |
+| 无 TS 类型的 Vue 离线页面经 `status detail` 收集上下文 | 识别 RuoYi/解构拦截器包装与 `<template>` 绑定字段，离线未配场景 hint 导向 `page_preview_refresh temporary` |
+| 直接 `/page-review` 命中离线目标且观测到未命中请求 | 无 `--scenario` 时自动转交 Agent 补齐内存临时 Mock；有 `--scenario` 或无未命中时保持零模型调用 |
 | 入口软链接改指新文件，或首次解析后才添加引用的 tsconfig | 下次预检重读入口、样式与配置。无 baseUrl 的 paths 相对声明文件解析 |
 | index.html 混排内联样式、相对路径样式表和打印样式 | 预览从应用根加载本地样式，保留级联顺序和媒体条件，跳过禁用和备选样式表 |
 | Vue 3 组件在 onMounted 中同步抛错 | 等待挂载钩子结束后再确认，发生错误只上报 target-mount-failed，保留原始错误 |

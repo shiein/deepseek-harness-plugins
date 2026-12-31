@@ -42,6 +42,7 @@ import { scanProjectFiles } from '../shared/project-files.ts'
 import { readDeclaredTsPaths } from '../shared/tsconfig-paths.ts'
 import { parseVueSfc } from '../shared/vue-sfc.ts'
 import type { CallSiteContext } from '../shared/fixture-draft.ts'
+import { indexVueTemplate, objectLiteralStringValues, type VueTemplateIndex } from './vue-template-fields.ts'
 
 export interface CallSiteBudget {
   /** 扫描的源码文件上限（默认沿用 scanProjectFiles 的 5000）。 */
@@ -60,7 +61,7 @@ const SOURCE_EXT = /\.(?:[cm]?[jt]sx?|vue)$/
 /** 片段行字符上限（转发前再经 redactor 限长）。 */
 const SNIPPET_LIMIT = 160
 /** 每个 consumer 记录的字段链上限。 */
-const MAX_FIELDS = 16
+const MAX_FIELDS = 24
 /** typeHint 展开的深度/字段数上限。 */
 const HINT_MAX_DEPTH = 3
 const HINT_MAX_FIELDS = 24
@@ -82,7 +83,16 @@ type MatchKind = 'exact' | 'template-prefix' | 'suffix'
 interface Entry { method: string; path: string }
 
 interface ParsedBlock { tree: ts.SourceFile; lineOffset: number }
-interface ParsedFile { rel: string; abs: string; raw: string; lines?: string[]; blocks?: ParsedBlock[] }
+interface ParsedFile {
+  rel: string
+  abs: string
+  raw: string
+  lines?: string[]
+  blocks?: ParsedBlock[]
+  templateSource?: string
+  templateIndex?: VueTemplateIndex
+  scriptObjects?: Map<string, string[]>
+}
 
 /** 字面量所在的最内层函数信息；匿名/顶层为 undefined name（不进消费者映射）。 */
 interface FnMeta {
@@ -160,7 +170,7 @@ export async function collectCallSiteContext(
     const file: ParsedFile = { rel, abs, raw }
     parsed.push(file)
     if (!needles.some(needle => raw.includes(needle))) continue
-    file.blocks = blocksOf(abs, raw)
+    file.blocks = blocksOf(file)
     for (const block of file.blocks) {
       // 字面量与模板静态前缀命中 → 记入 hits；非请求语法位置（F1 规则 b/c）整批放弃。
       // 遍历用显式栈而非递归：压缩产物的深层二元表达式会让递归栈溢出（见 shared/javascript.ts）。
@@ -226,7 +236,7 @@ export async function collectCallSiteContext(
   if (fnNames.length) for (const file of parsed) {
     if (now() > deadline) { limited = true; break }
     if (!fnNames.some(name => file.raw.includes(name))) continue
-    const blocks = file.blocks ?? (file.blocks = blocksOf(file.abs, file.raw))
+    const blocks = file.blocks ?? (file.blocks = blocksOf(file))
     for (const block of blocks) {
       const visit = (node: ts.Node) => {
         if (!ts.isCallExpression(node)) return
@@ -236,7 +246,7 @@ export async function collectCallSiteContext(
         const metas = byName.get(calleeName)
         if (metas === undefined) return
         const line = lineOf(block.tree, node) + block.lineOffset
-        const fields = fieldsOf(node)
+        const fields = fieldsOf(node, file, block.tree)
         const seen = new Set<string>()
         for (const meta of metas) {
           for (const key of meta.keys) {
@@ -367,8 +377,9 @@ function deniedCallee(call: ts.CallExpression): boolean {
 const lineOf = (tree: ts.SourceFile, node: ts.Node): number =>
   tree.getLineAndCharacterOfPosition(node.getStart(tree)).line + 1
 
-/** 文件内可解析块：.vue 取各 <script> 块（lang 决定 ScriptKind，带行偏移），其余整块。 */
-function blocksOf(abs: string, raw: string): ParsedBlock[] {
+/** 文件内可解析块：.vue 取各 <script> 块（lang 决定 ScriptKind，带行偏移）并缓存模板源码，其余整块。 */
+function blocksOf(file: ParsedFile): ParsedBlock[] {
+  const { abs, raw } = file
   const kind = (lang: string) =>
     lang === 'tsx' || abs.endsWith('.tsx') || abs.endsWith('.jsx') ? ts.ScriptKind.TSX
       : lang === 'ts' || abs.endsWith('.ts') || abs.endsWith('.mts') || abs.endsWith('.cts') ? ts.ScriptKind.TS
@@ -376,11 +387,12 @@ function blocksOf(abs: string, raw: string): ParsedBlock[] {
   if (!abs.endsWith('.vue')) {
     return [{ tree: ts.createSourceFile(abs, raw, ts.ScriptTarget.Latest, true, kind('')), lineOffset: 0 }]
   }
-  let scripts
-  try { scripts = parseVueSfc(raw).scripts } catch { return [] }
+  let sfc
+  try { sfc = parseVueSfc(raw) } catch { return [] }
+  if (sfc.templateSource !== undefined) file.templateSource = sfc.templateSource
   const out: ParsedBlock[] = []
   let from = 0
-  for (const block of scripts) {
+  for (const block of sfc.scripts) {
     if (block.src !== undefined) continue
     const at = raw.indexOf(block.source, from)
     if (at < 0) continue
@@ -413,53 +425,217 @@ function enclosing(literal: ts.Node): FnMeta {
 const fnAnnotation = (meta: FnMeta): ts.TypeNode | undefined =>
   ts.isFunctionLike(meta.fn) ? meta.fn.type ?? undefined : undefined
 
+const ARRAY_ITERATORS = new Set(['forEach', 'map', 'filter', 'find', 'some', 'every'])
+const SCRIPT_SKIP_FIELDS = new Set([
+  'forEach', 'map', 'filter', 'find', 'some', 'every', 'reduce', 'slice', 'push', 'pop',
+  'length', 'toString', 'valueOf', 'constructor', 'prototype', '__proto__',
+])
+
+function scriptLiteralObjects(file: ParsedFile): Map<string, string[]> {
+  if (file.scriptObjects !== undefined) return file.scriptObjects
+  const objects = new Map<string, string[]>()
+  for (const block of file.blocks ?? []) {
+    for (const stmt of block.tree.statements) {
+      if (!ts.isVariableStatement(stmt)) continue
+      for (const decl of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(decl.name) || !decl.initializer) continue
+        let init: ts.Expression = decl.initializer
+        if (ts.isCallExpression(init) && ts.isIdentifier(init.expression)
+          && ['ref', 'reactive', 'shallowRef'].includes(init.expression.text) && init.arguments[0]) {
+          init = init.arguments[0]
+        }
+        while (ts.isParenthesizedExpression(init) || ts.isAsExpression(init)) init = init.expression
+        if (!ts.isObjectLiteralExpression(init)) continue
+        const values = objectLiteralStringValues(init)
+        if (values.length) objects.set(decl.name.text, values)
+      }
+    }
+  }
+  file.scriptObjects = objects
+  return objects
+}
+
+function exprChain(expr: ts.Expression): string[] | undefined {
+  let node: ts.Expression = expr
+  while (ts.isParenthesizedExpression(node) || ts.isAsExpression(node) || ts.isNonNullExpression(node)) {
+    node = node.expression
+  }
+  if (ts.isBinaryExpression(node) && [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]
+    .includes(node.operatorToken.kind)) {
+    return exprChain(node.left)
+  }
+  const parts: string[] = []
+  while (ts.isPropertyAccessExpression(node)) {
+    parts.unshift(node.name.text)
+    node = node.expression
+  }
+  if (ts.isIdentifier(node)) {
+    parts.unshift(node.text)
+    return parts
+  }
+  if (node.kind === ts.SyntaxKind.ThisKeyword) {
+    parts.unshift('this')
+    return parts
+  }
+  return undefined
+}
+
+function assignedTargetName(lhs: ts.Expression): string | undefined {
+  const parts = exprChain(lhs)
+  if (!parts || !parts.length) return undefined
+  const clean = parts[0] === 'this' ? parts.slice(1) : parts
+  if (!clean.length) return undefined
+  if (clean.length === 2 && clean[1] === 'value') return clean[0]
+  return clean.join('.')
+}
+
 /**
  * consumer 调用对返回值的字段链读取：
- * - `const v = await call()` → 同作用域内 `v.<链>`；
- * - `call().<链>`；
- * - `call().then(v => …)` → 回调体内 `v.<链>`。
+ * - `const v = await call()` / `const { data, rows: list } = await call()`；
+ * - `const [a, b] = await Promise.all([call(), ...])`；
+ * - `call().<链>` / `call().then(v => …)` / `call().then(({ data }) => …)`；
+ * - 同作用域数组遍历及 `.vue` 模板中对已赋值响应式变量的字段读取。
  */
-function fieldsOf(call: ts.CallExpression): string[] {
+function fieldsOf(call: ts.CallExpression, file: ParsedFile, tree: ts.SourceFile): string[] {
   const fields = new Set<string>()
-  const collect = (rootName: string, scope: ts.Node) => {
+  const assigned: Array<{ varName: string; prefix: string }> = []
+  const addField = (chain: string) => {
+    if (!chain || fields.size >= MAX_FIELDS * 2) return
+    fields.add(chain)
+  }
+  const joinPath = (prefix: string, tail: string) => {
+    if (!prefix) return tail
+    return tail.startsWith('[') ? prefix + tail : prefix + '.' + tail
+  }
+
+  const collect = (rootName: string, scope: ts.Node, prefix = '', trackAssign = true) => {
     const stack: ts.Node[] = [scope]
     while (stack.length) {
       const node = stack.pop()!
+      if (trackAssign && ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+        const rhs = exprChain(node.right)
+        if (rhs && rhs[0] === rootName) {
+          const tail = rhs.slice(1).join('.')
+          const targetName = assignedTargetName(node.left)
+          if (targetName) assigned.push({ varName: targetName, prefix: tail ? joinPath(prefix, tail) : prefix })
+        }
+      }
+      if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
+        && ARRAY_ITERATORS.has(node.expression.name.text)) {
+        const base = exprChain(node.expression.expression)
+        const arg = node.arguments[0]
+        if (base && base[0] === rootName && arg && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) {
+          const tail = base.slice(1).filter(part => part !== 'value').join('.')
+          const itemPrefix = (tail ? joinPath(prefix, tail) : prefix) + '[]'
+          collectBinding(arg.parameters[0]?.name, arg.body, itemPrefix, false)
+        }
+      }
+      if (ts.isForOfStatement(node)) {
+        const base = exprChain(node.expression)
+        if (base && base[0] === rootName && ts.isVariableDeclarationList(node.initializer)) {
+          const decl = node.initializer.declarations[0]
+          const tail = base.slice(1).filter(part => part !== 'value').join('.')
+          const itemPrefix = (tail ? joinPath(prefix, tail) : prefix) + '[]'
+          collectBinding(decl?.name, node.statement, itemPrefix, false)
+        }
+      }
       if (ts.isPropertyAccessExpression(node)) {
         const parts: string[] = [node.name.text]
         let inner = node.expression
         while (ts.isPropertyAccessExpression(inner)) { parts.unshift(inner.name.text); inner = inner.expression }
         if (ts.isIdentifier(inner) && inner.text === rootName) {
-          if (parts.length <= MAX_FIELDS) fields.add(parts.join('.'))
+          const isMethod = node.parent !== undefined && ts.isCallExpression(node.parent)
+            && node.parent.expression === node
+          let clean = isMethod ? parts.slice(0, -1) : parts
+          if (!trackAssign && clean[0] === 'value') clean = clean.slice(1)
+          if (clean.length && clean.length <= MAX_FIELDS && !clean.some(p => SCRIPT_SKIP_FIELDS.has(p))) {
+            addField(joinPath(prefix, clean.join('.')))
+          }
           continue
         }
       }
       ts.forEachChild(node, child => { stack.push(child) })
     }
   }
-  let target: ts.Node | undefined = call.parent
+
+  const collectBinding = (name: ts.BindingName | undefined, scope: ts.Node, prefix = '', trackAssign = true) => {
+    if (!name) return
+    if (ts.isIdentifier(name)) {
+      collect(name.text, scope, prefix, trackAssign)
+      return
+    }
+    if (ts.isObjectBindingPattern(name)) {
+      for (const el of name.elements) {
+        if (el.dotDotDotToken) continue
+        const propName = el.propertyName ? propertyText(el.propertyName)
+          : ts.isIdentifier(el.name) ? el.name.text : undefined
+        if (!propName) continue
+        const fieldPath = joinPath(prefix, propName)
+        addField(fieldPath)
+        if (ts.isIdentifier(el.name)) collect(el.name.text, scope, fieldPath, trackAssign)
+        else if (ts.isObjectBindingPattern(el.name)) collectBinding(el.name, scope, fieldPath, trackAssign)
+      }
+    }
+  }
+
   const unwrap = (node: ts.Node | undefined) => node !== undefined
     && (ts.isAwaitExpression(node) || ts.isParenthesizedExpression(node) || ts.isVoidExpression(node))
+  let target: ts.Node | undefined = call.parent
   while (unwrap(target)) target = target!.parent
-  if (target !== undefined && ts.isVariableDeclaration(target) && ts.isIdentifier(target.name)) {
+  if (target !== undefined && ts.isVariableDeclaration(target)) {
     const scope = ownerScope(target)
-    if (scope !== undefined) collect(target.name.text, scope)
+    if (scope !== undefined) collectBinding(target.name, scope)
+  } else if (target !== undefined && ts.isArrayLiteralExpression(target)
+    && target.parent !== undefined && ts.isCallExpression(target.parent)
+    && ts.isPropertyAccessExpression(target.parent.expression)
+    && ts.isIdentifier(target.parent.expression.expression)
+    && target.parent.expression.expression.text === 'Promise'
+    && target.parent.expression.name.text === 'all') {
+    const idx = target.elements.indexOf(call)
+    let up: ts.Node | undefined = target.parent.parent
+    while (unwrap(up)) up = up!.parent
+    if (idx >= 0 && up !== undefined && ts.isVariableDeclaration(up) && ts.isArrayBindingPattern(up.name)) {
+      const el = up.name.elements[idx]
+      const scope = ownerScope(up)
+      if (scope !== undefined && el && ts.isBindingElement(el) && !el.dotDotDotToken) {
+        collectBinding(el.name, scope)
+      }
+    }
   }
   if (target !== undefined && ts.isPropertyAccessExpression(target)) {
     if (['then', 'catch', 'finally'].includes(target.name.text) && target.parent !== undefined
       && ts.isCallExpression(target.parent) && target.parent.expression === target) {
       const arg = target.parent.arguments[0]
       if (arg !== undefined && (ts.isArrowFunction(arg) || ts.isFunctionExpression(arg))) {
-        const param = arg.parameters[0]
-        if (param !== undefined && ts.isIdentifier(param.name)) collect(param.name.text, arg.body)
+        collectBinding(arg.parameters[0]?.name, arg.body)
       }
     } else {
       const parts: string[] = [target.name.text]
       let inner = target.expression
       while (ts.isPropertyAccessExpression(inner)) { parts.unshift(inner.name.text); inner = inner.expression }
-      fields.add(parts.join('.'))
+      addField(parts.join('.'))
     }
   }
+
+  if (assigned.length) {
+    // 同一 <script> 块内对已赋值变量的数组遍历（如 cameraList.value.forEach(c => c.id)）。
+    for (const { varName, prefix } of assigned) {
+      if (!varName.includes('.')) collect(varName, tree, prefix, false)
+    }
+    if (file.templateSource !== undefined) {
+      const tpl = file.templateIndex ?? (file.templateIndex = indexVueTemplate(file.templateSource))
+      const objs = tpl.propsRefs.size ? scriptLiteralObjects(file) : undefined
+      for (const { varName, prefix } of assigned) {
+        const listPrefix = prefix + '[]'
+        for (const item of tpl.itemFields.get(varName) ?? []) addField(joinPath(listPrefix, item))
+        for (const refName of tpl.propsRefs.get(varName) ?? []) {
+          for (const item of objs?.get(refName) ?? []) addField(joinPath(listPrefix, item))
+        }
+        for (const direct of tpl.directFields.get(varName) ?? []) addField(joinPath(prefix, direct))
+      }
+    }
+  }
+
   return [...fields].sort().slice(0, MAX_FIELDS)
 }
 

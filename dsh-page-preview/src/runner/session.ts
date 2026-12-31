@@ -9,7 +9,7 @@ import { sceneFor } from '../shared/roles.ts'
 import { join, relative, sep, posix } from 'node:path'
 import type { Diagnostic, Freshness, PageTextObservation, PreviewPlan, ReadinessEvidence, SessionState } from '../shared/contracts.ts'
 import { PAGE_TEXT_LIMIT } from '../shared/contracts.ts'
-import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
+import { DiagnosticCode, RunnerSessionError, serviceTimeout } from '../shared/errors.ts'
 import { fingerprintJson } from '../shared/fingerprint.ts'
 import { collectEnvPairs, createRedactor, envSecrets } from '../shared/redact.ts'
 import type { Redactor } from '../shared/redact.ts'
@@ -144,7 +144,7 @@ export class RunnerSession {
     this.startedAt = performance.now()
     this.transition('starting')
     const deadline = Date.now() + serviceMs
-    this.stageTimer = setTimeout(() => this.control.abort(sessionError(DiagnosticCode.startTimeout, 'start', 'Service readiness deadline exceeded')), serviceMs)
+    this.stageTimer = setTimeout(() => this.control.abort(serviceTimeout(serviceMs, adapter.id)), serviceMs)
     this.startup = (async () => {
       if (signal?.aborted) abort()
       this.control.signal.throwIfAborted()
@@ -368,7 +368,8 @@ export class RunnerSession {
       const data = temporary ?? (changed ? undefined : this.temporary)
       if (data !== undefined && !module?.applyTemporary(update, data)) {
         throw sessionError(DiagnosticCode.configInvalid, 'scenario',
-          'Invalid temporary data. Use synthetic props and unique local GET paths outside configured fixtures.')
+          'Invalid temporary data. Use synthetic props, optional envelope, '
+            + 'and unique local HTTP paths outside configured fixtures.')
       }
       return this.runUpdate(async () => {
         if (offline) update.variant = variant ?? offline.variant

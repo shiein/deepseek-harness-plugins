@@ -153,7 +153,16 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
   const constants = new Map<string, ts.VariableDeclaration>()
   const unsafe = new Set<string>()
   const names = new Set<string>()
-  const collectNames = (node: ts.Node) => { if (ts.isIdentifier(node)) names.add(node.text); ts.forEachChild(node, collectNames) }
+  let storageShadowed = false
+  const collectNames = (node: ts.Node) => {
+    if (ts.isIdentifier(node)) {
+      names.add(node.text)
+      // 只接受作为属性访问接收者出现的全局名。存在同名声明、解构或重新赋值时保守拒绝。
+      if (node.text === 'localStorage'
+        && !(ts.isPropertyAccessExpression(node.parent) && node.parent.expression === node)) storageShadowed = true
+    }
+    ts.forEachChild(node, collectNames)
+  }
   collectNames(tree)
   result.draft.identifiers = [...names]
   const originOf = (specifier: string): Origin => specifierOrigin(config, dependencies, specifier)
@@ -203,8 +212,26 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     ts.forEachChild(node, mutations)
   }
   mutations(tree)
+  // 仅重放 use 的直接选项。保留原表达式到已核准的浏览器 setup，Host 不读取或推断存储值。
+  const storageOption = (node: ts.Node): boolean => {
+    if (storageShadowed || !ts.isBinaryExpression(node)
+      || ![ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken].includes(node.operatorToken.kind)
+      || !ts.isStringLiteralLike(node.right)) return false
+    const call = node.left
+    if (!ts.isCallExpression(call) || call.questionDotToken || call.arguments.length !== 1
+      || !ts.isStringLiteralLike(call.arguments[0]!)) return false
+    const method = call.expression
+    if (!ts.isPropertyAccessExpression(method) || method.questionDotToken || method.name.text !== 'getItem'
+      || !ts.isIdentifier(method.expression) || method.expression.text !== 'localStorage') return false
+    const property = node.parent
+    if (!ts.isPropertyAssignment(property) || !ts.isObjectLiteralExpression(property.parent)) return false
+    const use = property.parent.parent
+    return ts.isCallExpression(use) && use.arguments[1] === property.parent
+      && ts.isPropertyAccessExpression(use.expression) && use.expression.name.text === 'use'
+  }
   const analyze = (input: ts.Node, seen = new Set<string>()): Dependencies => {
     const node = unwrap(input)
+    if (storageOption(node)) return empty()
     if (ts.isStringLiteralLike(node) || ts.isNumericLiteral(node) || [ts.SyntaxKind.TrueKeyword, ts.SyntaxKind.FalseKeyword, ts.SyntaxKind.NullKeyword].includes(node.kind)) return empty()
     if (ts.isIdentifier(node)) {
       if (node.text === 'undefined' && !constants.has(node.text) && !imports.has(node.text)) return empty()

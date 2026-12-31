@@ -22,8 +22,10 @@ export function refreshTool(registry: SessionRegistry) {
         description: 'Offline GET sample: normal, empty, many, long, loading, error, interactive or schema.' },
       reveal: { type: 'boolean', description: 'Show or hide an offline modal or drawer with a visibility prop.' },
       temporary: { type: 'string',
-        description: 'Offline only. Replace in-memory synthetic JSON, e.g. {"props":{"id":1},' +
-          '"http":[{"path":"/api/orders","body":[]}]}. Local GET only. No secrets. Use {} to clear. ' +
+        description: 'Offline only. Replace in-memory synthetic JSON (max 64 KiB, up to 32 local HTTP entries), ' +
+          'e.g. {"props":{"id":1},"envelope":{"template":{"code":200,"msg":"ok","data":"__DSH_PREVIEW_DATA__"}},' +
+          '"http":[{"method":"GET","path":"/api/orders","body":[{"id":1}]}]}. Supports GET/POST/PUT/PATCH/DELETE, ' +
+          'optional query/status/:param paths, and optional envelope. No secrets or placeholders. Use {} to clear. ' +
           'Cleared on role or scenario change. Check status with detail after mount.' },
       scenario: { type: 'string',
         description: 'Switch to another configured scenario. Omit to reload the current scenario data only.' },

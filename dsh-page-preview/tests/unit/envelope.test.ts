@@ -141,6 +141,36 @@ test('collectEnvelopeHint suggests a template from interceptor evidence only', a
 `)
   const axiosHint = await collectEnvelopeHint(root)
   assert.deepEqual(axiosHint?.template, { code: 0, message: 'ok', data: ENVELOPE_DATA_TOKEN })
+
+  // RuoYi 风格：const code = res.data.code || 200 + res.data.msg + return Promise.resolve(res.data)。
+  await rm(join(root, 'src/http.ts'))
+  await writeFile(join(root, 'src/request.js'), `service.interceptors.response.use((res) => {
+  const code = res.data.code || 200
+  const msg = res.data.msg || 'error'
+  if (code !== 200) return Promise.reject(new Error(msg))
+  return Promise.resolve(res.data)
+})
+`)
+  const ruoyiHint = await collectEnvelopeHint(root)
+  assert.deepEqual(ruoyiHint?.template, { code: 200, msg: 'ok', data: ENVELOPE_DATA_TOKEN })
+
+  // 解构风格：const { code, msg, data } = res.data + code !== 0。
+  await rm(join(root, 'src/request.js'))
+  await writeFile(join(root, 'src/api-client.ts'), `export function unwrap(res) {
+  const { code, msg, data } = res.data
+  if (code !== 0) throw new Error(msg)
+  return data
+}
+`)
+  const destructured = await collectEnvelopeHint(root)
+  assert.deepEqual(destructured?.template, { code: 0, msg: 'ok', data: ENVELOPE_DATA_TOKEN })
+
+  // 只有本地 code 绑定和判断、没有 data 或 msg+return 时不得误报。
+  await rm(join(root, 'src/api-client.ts'))
+  await writeFile(join(root, 'src/only-code.ts'), `const code = res.code || 200
+if (code !== 200) console.log(code)
+`)
+  assert.equal(await collectEnvelopeHint(root), undefined)
 })
 
 async function realpathRoot(): Promise<string> {

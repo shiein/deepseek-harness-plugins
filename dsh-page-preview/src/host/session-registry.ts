@@ -5,7 +5,7 @@
  * 其他 DSH 会话占用时返回 busy，不替换其预览。
  */
 
-import { accessChoices, variantSchema } from '../shared/offline.ts'
+import { accessChoices, TEMPORARY_LIMIT, variantSchema } from '../shared/offline.ts'
 import { roleChoices, roleScene, sceneFor, splitScene } from '../shared/roles.ts'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { randomUUID } from 'node:crypto'
@@ -178,14 +178,21 @@ interface ApprovalGrant {
  */
 const UNMATCHED_SETTLE_MS = 2000
 
-/** 可选复查提示与当前可执行的写回步骤。 */
-function unmatchedStabilityHint(sinceLastNewEntryMs: number, previewId: string, existingScene: boolean): string {
+/** 可选复查提示与当前可执行的补数据步骤。离线未配场景时优先导向内存 temporary。 */
+function unmatchedStabilityHint(
+  sinceLastNewEntryMs: number, previewId: string, existingScene: boolean, offlineTemporary = false,
+): string {
   const mode = existingScene ? 'merge' : 'create'
-  const writeHint = `Fill fixtureDraft.configSnippet and call page_preview_write_scenario with mode '${mode}' `
-    + `and applyTo '${previewId}' to save and apply the fixtures in place`
-  if (sinceLastNewEntryMs >= UNMATCHED_SETTLE_MS) return writeHint
+  const applyHint = offlineTemporary
+    ? `Supply synthetic JSON via page_preview_refresh with previewId '${previewId}' and temporary `
+      + '(in-memory only; supports props, optional envelope, and local GET/POST/PUT/PATCH/DELETE entries; '
+      + `does not edit project files). To persist into page-preview.config.json instead, call `
+      + `page_preview_write_scenario with mode 'create' and applyTo '${previewId}'`
+    : `Fill fixtureDraft.configSnippet and call page_preview_write_scenario with mode '${mode}' `
+      + `and applyTo '${previewId}' to save and apply the fixtures in place`
+  if (sinceLastNewEntryMs >= UNMATCHED_SETTLE_MS) return applyHint
   return 'If the first screen is still making requests, call page_preview_status once more with detail: true. '
-    + writeHint
+    + applyHint
 }
 
 /** not_found 的下一步按选择器形态给出（AGENTS §5 第 12 条：必须可执行）。 */
@@ -438,10 +445,16 @@ export class SessionRegistry {
         if (mountFailed) mount = ' The page failed to mount.'
         else if (isolated) mount = targetMounted.mountSignal === 'observed' || targetMounted.status === 'proven'
           ? ' A browser mount signal was observed.' : ' The page mount is still unconfirmed.'
+        const needsOfflineMock = Boolean(summary.offline && !mountFailed && !summary.scenario
+          && summary.unmatchedCount)
+        const hint = needsOfflineMock
+          ? 'Offline preview observed unmatched requests. Call page_preview_status once with detail: true to '
+            + 'inspect unmatched requests, envelopeHint, and contexts, then supply synthetic JSON via '
+            + 'page_preview_refresh temporary (in-memory only, no project edits) and verify once.'
+          : 'Report the sidebar and the observed mount status, then finish. For an open request do not wait, '
+            + 'poll status, sleep, create fixtures or add assertions.'
         restarted.push(diagnostic(DiagnosticCode.shownInSidebar, 'ready',
-          'The DSH sidebar Browser loaded the preview document.' + mount,
-          'Report the sidebar and the observed mount status, then finish. For an open request do not wait, '
-            + 'poll status, sleep, create fixtures or add assertions.'))
+          'The DSH sidebar Browser loaded the preview document.' + mount, hint))
       }
       if (reply.takenOver !== undefined) {
         restarted.push(diagnostic(DiagnosticCode.previewTakenOver, 'start',
@@ -609,7 +622,10 @@ export class SessionRegistry {
                   hint: unmatchedStabilityHint(
                     Math.max(0, (this.options.now ?? Date.now)()
                       - Date.parse(selected.snapshot.unmatched.lastNewEntryAt)),
-                    args.previewId, draftContext?.scene !== undefined || selected.snapshot.scenario !== undefined),
+                    args.previewId,
+                    draftContext?.scene !== undefined || selected.snapshot.scenario !== undefined,
+                    selected.plan.offline !== undefined
+                      && draftContext?.scene === undefined && selected.snapshot.scenario === undefined),
                 }),
               },
               fixtureDraft: draftFixtures(
@@ -794,7 +810,7 @@ export class SessionRegistry {
         if (!saved || !parsed.success) return invalid('update')
         variant = parsed.data
       }
-      if (temporary !== undefined && (typeof temporary !== 'string' || temporary.length > 32768)) {
+      if (temporary !== undefined && (typeof temporary !== 'string' || temporary.length > TEMPORARY_LIMIT)) {
         return invalid('update')
       }
       const outcome = await this.runRefresh(caller, {

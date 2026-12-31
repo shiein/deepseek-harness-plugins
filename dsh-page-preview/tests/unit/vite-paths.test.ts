@@ -1,7 +1,19 @@
 /** Vite 路径规范化（方案 §6.5）：Windows 盘符路径与 POSIX 路径都要和 Vite 自己的请求、模块图键逐字一致。 */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { isAbsoluteFile, viteFsUrl, viteFsUrlFile, viteGraphFile } from '../../src/adapters/vite/paths.ts'
+import {
+  isAbsoluteFile, matchesOwnedDirectory, viteFsUrl, viteFsUrlFile, viteGraphFile,
+} from '../../src/adapters/vite/paths.ts'
+
+test('owned directories tolerate only Windows separator changes', () => {
+  const owned = 'D:\\预览 1\\cache'
+  assert.equal(matchesOwnedDirectory('D:/预览 1/cache', owned, 'win32'), true)
+  assert.equal(matchesOwnedDirectory(owned, owned, 'win32'), true)
+  for (const path of ['D:/预览 1/cache2', 'E:/预览 1/cache', 'D:/预览 1/link/../cache', 'D:/预览 1/Cache']) {
+    assert.equal(matchesOwnedDirectory(path, owned, 'win32'), false)
+  }
+  assert.equal(matchesOwnedDirectory('/tmp/a/b', '/tmp/a\\b', 'linux'), false)
+})
 
 test('Windows paths become the drive-letter form Vite requests and keys its module graph by', () => {
   const env = 'C:\\Users\\aesc\\proj\\node_modules\\vite\\dist\\client\\env.mjs'

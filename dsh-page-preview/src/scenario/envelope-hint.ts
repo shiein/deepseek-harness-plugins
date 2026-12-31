@@ -31,8 +31,18 @@ const SNIPPET_LIMIT = 160
  * `!==` 视作失败分支（字面量即成功码）；`===` 只认 0/200 两种惯例成功码，避免把
  * 失败码比较（如 `=== 500`）误当成功码。
  */
-const CODE_CHECK =
-  /\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.(code|errno|errcode)\s*(!==|===)\s*(?:"(\d+)"|'(\d+)'|(\d+))\b/g
+const CODE_CHECK = new RegExp(
+  String.raw`\b([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.(code|errno|errcode)`
+  + String.raw`\s*(!==|===)\s*(?:"(\d+)"|'(\d+)'|(\d+))\b`, 'g',
+)
+const CODE_ALIAS = new RegExp(
+  String.raw`\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*`
+  + String.raw`([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\.(code|errno|errcode)\b`, 'g',
+)
+const DESTRUCTURED = new RegExp(
+  String.raw`\b(?:const|let|var)\s*\{([^}]{1,200})\}\s*=\s*`
+  + String.raw`([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\b`, 'g',
+)
 const REQUEST_FILE_HINT = /(?:request|http|axios|fetch|api|service|client|interceptor)/i
 
 export interface EnvelopeHintOptions {
@@ -75,9 +85,55 @@ export async function collectEnvelopeHint(appRoot: string,
   return undefined
 }
 
-/** 单文件内的确定性识别：同一 receiver 上 code/errno/errcode 判断 + data 读取都成立才给建议。 */
+const escapeRe = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function findLocalCodeCheck(
+  text: string, localVar: string, from: number,
+): { code: number | string; index: number } | undefined {
+  const re = new RegExp(
+    String.raw`\b` + escapeRe(localVar) + String.raw`\s*(!==|===)\s*(?:"(\d+)"|'(\d+)'|(\d+))\b`, 'g',
+  )
+  re.lastIndex = from
+  for (const match of text.matchAll(re)) {
+    const [, operator, dq, sq, num] = match
+    const literal = num ?? dq ?? sq
+    if (operator === undefined || literal === undefined) continue
+    if (operator === '===' && literal !== '0' && literal !== '200') continue
+    return { code: num !== undefined ? Number(num) : literal, index: match.index }
+  }
+  return undefined
+}
+
+function parseBindingKeys(raw: string): { codeKey?: string; codeLocal?: string; data: boolean; msg?: string } {
+  let codeKey: string | undefined
+  let codeLocal: string | undefined
+  let data = false
+  let msg: string | undefined
+  for (const part of raw.split(',')) {
+    const cleaned = part.split('=', 1)[0]?.trim()
+    if (!cleaned) continue
+    const [left, right] = cleaned.split(':').map(item => item.trim())
+    const key = left ?? ''
+    const local = right || key
+    if (!/^[A-Za-z_$][\w$]*$/.test(key) || !/^[A-Za-z_$][\w$]*$/.test(local)) continue
+    if ((key === 'code' || key === 'errno' || key === 'errcode') && codeKey === undefined) {
+      codeKey = key
+      codeLocal = local
+    } else if (key === 'data') data = true
+    else if ((key === 'msg' || key === 'message') && msg === undefined) msg = key
+  }
+  return {
+    ...(codeKey === undefined ? {} : { codeKey }),
+    ...(codeLocal === undefined ? {} : { codeLocal }),
+    data,
+    ...(msg === undefined ? {} : { msg }),
+  }
+}
+
+/** 单文件内的确定性识别：同一 receiver 上 code/errno/errcode 判断 + data 读取（或 msg+返回体）成立才给建议。 */
 function detectInFile(file: string, text: string, options: EnvelopeHintOptions): EnvelopeHint | undefined {
   const lines = text.split('\n')
+  const lineAt = (index: number) => text.slice(0, index).split('\n').length
   const snippet = (line: number) => {
     const raw = (lines[line - 1] ?? '').trim().slice(0, SNIPPET_LIMIT)
     return options.redact ? options.redact(raw, SNIPPET_LIMIT) : raw
@@ -86,6 +142,9 @@ function detectInFile(file: string, text: string, options: EnvelopeHintOptions):
   let code: number | string | undefined
   let codeKey = 'code'
   let receiver: string | undefined
+  let data: string | undefined
+  let message: string | undefined
+
   for (const match of text.matchAll(CODE_CHECK)) {
     const [, owner, matchedKey, operator, dq, sq, num] = match
     if (owner === undefined || matchedKey === undefined || operator === undefined) continue
@@ -93,19 +152,57 @@ function detectInFile(file: string, text: string, options: EnvelopeHintOptions):
     if (literal === undefined) continue
     // === 只认 0/200 惯例成功码；!== 接受任意整数字面量（失败分支写法）。
     if (operator === '===' && literal !== '0' && literal !== '200') continue
-    const line = text.slice(0, match.index).split('\n').length
+    const line = lineAt(match.index)
     evidence.push({ file, line, snippet: snippet(line) })
     code = num !== undefined ? Number(num) : literal
     codeKey = matchedKey
     receiver = owner
     if (evidence.length >= 2) break
   }
+
+  if (receiver === undefined) {
+    for (const match of text.matchAll(CODE_ALIAS)) {
+      const [, localVar, owner, matchedKey] = match
+      if (!localVar || !owner || !matchedKey) continue
+      const checked = findLocalCodeCheck(text, localVar, match.index + match[0].length)
+      if (!checked) continue
+      const aliasLine = lineAt(match.index)
+      const checkLine = lineAt(checked.index)
+      evidence.push({ file, line: aliasLine, snippet: snippet(aliasLine) })
+      if (checkLine !== aliasLine) evidence.push({ file, line: checkLine, snippet: snippet(checkLine) })
+      code = checked.code
+      codeKey = matchedKey
+      receiver = owner
+      break
+    }
+  }
+
+  if (receiver === undefined) {
+    for (const match of text.matchAll(DESTRUCTURED)) {
+      const [, keysRaw, owner] = match
+      if (!keysRaw || !owner) continue
+      const parsed = parseBindingKeys(keysRaw)
+      if (!parsed.codeKey || !parsed.codeLocal) continue
+      const checked = findLocalCodeCheck(text, parsed.codeLocal, match.index + match[0].length)
+      if (!checked) continue
+      const bindLine = lineAt(match.index)
+      const checkLine = lineAt(checked.index)
+      evidence.push({ file, line: bindLine, snippet: snippet(bindLine) })
+      if (checkLine !== bindLine) evidence.push({ file, line: checkLine, snippet: snippet(checkLine) })
+      code = checked.code
+      codeKey = parsed.codeKey
+      receiver = owner
+      if (parsed.data) data = 'data'
+      if (parsed.msg) message = parsed.msg
+      break
+    }
+  }
+
   if (receiver === undefined || code === undefined) return undefined
-  const field = new RegExp('\\b' + receiver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.(data|msg|message)\\b', 'g')
-  let data: string | undefined
-  let message: string | undefined
+  const escaped = escapeRe(receiver)
+  const field = new RegExp(String.raw`\b` + escaped + String.raw`\.(data|msg|message)\b`, 'g')
   for (const match of text.matchAll(field)) {
-    const line = text.slice(0, match.index).split('\n').length
+    const line = lineAt(match.index)
     if (match[1] === 'data' && data === undefined) {
       data = 'data'
       evidence.push({ file, line, snippet: snippet(line) })
@@ -114,6 +211,16 @@ function detectInFile(file: string, text: string, options: EnvelopeHintOptions):
       evidence.push({ file, line, snippet: snippet(line) })
     }
     if (evidence.length >= 4) break
+  }
+  if (data === undefined && message !== undefined) {
+    const returned = new RegExp(
+      String.raw`\breturn\s+(?:Promise\.resolve\s*\(\s*)?` + escaped + String.raw`(?:\s*\))?(?:\s*[;,\n}]|$)`,
+    ).exec(text)
+    if (returned) {
+      data = 'data'
+      const line = lineAt(returned.index)
+      if (evidence.length < 4) evidence.push({ file, line, snippet: snippet(line) })
+    }
   }
   if (data === undefined) return undefined
   const template: Record<string, unknown> = { [codeKey]: code }

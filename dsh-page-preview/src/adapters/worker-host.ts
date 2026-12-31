@@ -8,7 +8,7 @@ import type { ManagedProcess } from '../runner/process-tree.ts'
 import { assertionEvidence } from '../runner/response-layer/assertions.ts'
 import { observePageText } from '../runner/response-layer/page-text.ts'
 import { findListeningPids } from '../runner/port-ownership.ts'
-import { DiagnosticCode, RunnerSessionError } from '../shared/errors.ts'
+import { DiagnosticCode, RunnerSessionError, serviceTimeout } from '../shared/errors.ts'
 import { fingerprintJson } from '../shared/fingerprint.ts'
 import type { BrowserReport } from '../runner/response-layer/report-channel.ts'
 import type { PreviewPlan } from '../shared/contracts.ts'
@@ -212,7 +212,7 @@ export async function startWorkerHost<Out extends { type: string }>(
   const check = (): void => {
     ctx.signal.throwIfAborted()
     if (Date.now() >= ctx.deadline) {
-      throw problem(DiagnosticCode.startTimeout, label + ' service startup deadline expired')
+      throw serviceTimeout(currentPlan.readiness.serviceDeadlineMs, label)
     }
   }
   const beforeDeadline = async <T>(promise: Promise<T>): Promise<T> => {
@@ -222,8 +222,7 @@ export async function startWorkerHost<Out extends { type: string }>(
     try {
       return await Promise.race([promise, new Promise<never>((_resolve, reject) => {
         timer = setTimeout(
-          () => reject(problem(DiagnosticCode.startTimeout,
-            label + ' worker did not reach its startup condition before the deadline')),
+          () => reject(serviceTimeout(currentPlan.readiness.serviceDeadlineMs, label)),
           Math.max(1, ctx.deadline - Date.now()))
         aborted = () => reject(ctx.signal.reason)
         ctx.signal.addEventListener('abort', aborted, { once: true })
