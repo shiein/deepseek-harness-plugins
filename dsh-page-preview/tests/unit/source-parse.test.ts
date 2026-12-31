@@ -1,7 +1,7 @@
 /** 只读 HTML/JS AST 解析与注入定位（方案 §5.2、§6.8、§11）；文本样本从不执行。 */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { parseHtmlSource } from '../../src/shared/html.ts'
+import { documentShell, parseHtmlSource, renderShellHead, renderShellMount } from '../../src/shared/html.ts'
 import { parseScriptSource } from '../../src/shared/javascript.ts'
 import { injectBootstrap } from '../../src/runner/response-layer/inject.ts'
 
@@ -57,4 +57,40 @@ test('minified bundles with very deep expressions parse without stack overflow (
   assert.deepEqual(parsed.references.map(value => value.value), ['./first.js', './last.js'])
   assert.deepEqual(parsed.exports, ['total'])
   assert.equal(parsed.invalid, false)
+})
+
+test('documentShell preserves #app/#root mount container, inline styles and local stylesheets only', () => {
+  const html = `<!doctype html>
+  <html lang="zh-CN" class="dark" onclick="evil()">
+    <head>
+      <link rel="stylesheet" href="/iconfont.css">
+      <link rel="stylesheet" href="./reset.css">
+      <link rel="stylesheet" href="https://cdn.example.com/app.css">
+      <link rel="stylesheet" href="//cdn.example.com/proto.css">
+      <link rel="stylesheet" href="/../escape.css">
+      <link rel="stylesheet" href="<%= BASE_URL %>a.css">
+      <style>:root { --bg: #111; } #app { height: 100%; }</style>
+      <style>.tpl { content: "<%= x %>"; }</style>
+    </head>
+    <body class="app-body">
+      <noscript>Enable JS</noscript>
+      <div id="app" class="shell" data-theme="dark" onmouseover="bad()"></div>
+      <script type="module" src="/src/main.ts"></script>
+    </body>
+  </html>`
+  const shell = documentShell(html)
+  assert.equal(shell.htmlAttributes, ' lang="zh-CN" class="dark"')
+  assert.equal(shell.bodyAttributes, ' class="app-body"')
+  assert.deepEqual(shell.localStylesheets, ['/iconfont.css', './reset.css'])
+  assert.deepEqual(shell.inlineStyles, [':root { --bg: #111; } #app { height: 100%; }'])
+  assert.deepEqual(shell.mountContainer, { tag: 'div', attributes: ' id="app" class="shell" data-theme="dark"' })
+  const head = renderShellHead(shell)
+  assert.ok(head.includes('<link rel="stylesheet" href="/iconfont.css">'))
+  assert.ok(head.includes('<style>:root { --bg: #111; } #app { height: 100%; }</style>'))
+  assert.ok(!head.includes('cdn.example.com'))
+  assert.equal(
+    renderShellMount(shell),
+    '<div id="app" class="shell" data-theme="dark"><div id="__dsh_preview_root" style="display:contents"></div></div>',
+  )
+  assert.equal(renderShellMount(documentShell('<html><body></body></html>')), '<div id="__dsh_preview_root"></div>')
 })

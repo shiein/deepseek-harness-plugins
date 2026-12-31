@@ -2,7 +2,7 @@
 import { sceneFor } from '../../../shared/roles.ts'
 import { readFile } from 'node:fs/promises'
 import { join, relative } from 'node:path'
-import { documentShell } from '../../../shared/html.ts'
+import { documentShell, renderShellHead, renderShellMount } from '../../../shared/html.ts'
 import { readProjectText } from '../../../shared/profile.ts'
 import { readReactBuildConfig } from '../readonly-config.ts'
 import { resolveProjectPath } from '../../../shared/config/paths.ts'
@@ -96,9 +96,9 @@ export async function createViteSources(input: ViteWorkerInput,
     + styles.map(file => '<link rel="modulepreload" href="'
       + encodeURI(viteFsImport(file)).replace(/#/g, '%23').replace(/\?/g, '%3F') + '">').join('')
     + ['lifecycle', 'runtime'].map(id => '<link rel="modulepreload" href="' + viteVirtualUrl(id) + '">').join('')
-    + (shell?.inlineScripts ?? []).map(code => '<script>' + code + '</script>').join('')
-    + '</head><body' + (shell?.bodyAttributes ?? '') + '><div id="__dsh_preview_root"></div><script type="module" src="'
-    + viteVirtualUrl('entry') + '"></script></body></html>'
+    + renderShellHead(shell)
+    + '</head><body' + (shell?.bodyAttributes ?? '') + '>' + renderShellMount(shell)
+    + '<script type="module" src="' + viteVirtualUrl('entry') + '"></script></body></html>'
   return {
     modules, moduleLangs, bootstrap: await readFile(asset('bootstrap.js'), 'utf8'), html,
     target: relative(input.appRoot, file),

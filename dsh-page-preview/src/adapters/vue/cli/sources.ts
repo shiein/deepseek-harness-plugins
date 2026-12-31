@@ -6,7 +6,7 @@ import { resolveProjectPath } from '../../../shared/config/paths.ts'
 import { sceneEntry } from '../../shared/scene-entry.ts'
 import { jsonSource, renderEntryTemplate, vueRouteRootModule } from '../vite/sources.ts'
 import { verifiedGeneratedSetup } from '../generated-setup.ts'
-import { documentShell } from '../../../shared/html.ts'
+import { documentShell, renderShellHead, renderShellMount } from '../../../shared/html.ts'
 import { readProjectText } from '../../../shared/profile.ts'
 import { CLI_PAGE_NAME, CLI_PAGE_PATH } from './protocol.ts'
 import type { CliWorkerInput } from './protocol.ts'
@@ -77,8 +77,8 @@ export async function createCliSources(input: CliWorkerInput, originalConfig: st
   const indexHtml = await readProjectText(join(input.appRoot, 'public', 'index.html'), input.appRoot)
   const shell = indexHtml === undefined ? undefined : documentShell(indexHtml)
   await writeFile(html, '<!doctype html><html' + (shell?.htmlAttributes ?? '') + '><head><meta charset="utf-8">'
-    + (shell?.inlineScripts ?? []).map(code => '<script>' + code + '</script>').join('')
-    + '</head><body' + (shell?.bodyAttributes ?? '') + '><div id="__dsh_preview_root"></div></body></html>\n',
+    + renderShellHead(shell)
+    + '</head><body' + (shell?.bodyAttributes ?? '') + '>' + renderShellMount(shell) + '</body></html>\n',
   { mode: 0o600 })
   // is-file-esm 向上查找 package.json 判定模块类型；临时目录需自带一个，否则 readPkgUp 返回 undefined 直接抛错。
   await writeFile(join(root, 'package.json'), '{ "name": "dsh-page-preview-cli-tmp", "private": true }\n', { mode: 0o600 })

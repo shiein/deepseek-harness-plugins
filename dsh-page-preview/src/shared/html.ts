@@ -64,18 +64,54 @@ export function bootstrapInsertionPoint(source: string): number {
 
 /**
  * 预览文档沿用项目入口 HTML 的外壳（§0.3 第 10 条）：<html>/<body> 的静态属性（class、lang、dir、data-* 等，
- * 跳过 on* 事件属性与含模板占位符的值）与内联经典脚本（polyfill 等，按原顺序）。不复制外链资源与模块入口。
+ * 跳过 on* 事件属性与含模板占位符的值）、挂载容器（如 #app/#root）、内联 <style>、同源本地 stylesheet
+ * 与内联经典脚本（polyfill 等，按原顺序）。不复制外链 CDN 资源与模块入口。
  */
-export interface DocumentShell { htmlAttributes: string; bodyAttributes: string; inlineScripts: string[] }
+export interface DocumentShell {
+  htmlAttributes: string
+  bodyAttributes: string
+  inlineScripts: string[]
+  inlineStyles: string[]
+  localStylesheets: string[]
+  mountContainer?: { tag: 'div' | 'main' | 'section'; attributes: string }
+}
+
+const CONTAINER_TAGS = new Set(['div', 'main', 'section'])
+const SAFE_ID = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/
+const escapeAttr = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+
+function localStylesheetHref(raw: string): string | undefined {
+  const href = raw.trim()
+  if (!href || /<%|\{\{|[\r\n\0]/.test(href)) return undefined
+  if (href.startsWith('//') || /^[a-z][a-z0-9+.-]*:/i.test(href)) return undefined
+  if (!href.startsWith('/') && !href.startsWith('./')) return undefined
+  if (/(?:^|\/)\.\.(?:\/|$)/.test(href.split(/[?#]/, 1)[0] ?? '')) return undefined
+  return href
+}
+
 export function documentShell(source: string): DocumentShell {
-  const shell: DocumentShell = { htmlAttributes: '', bodyAttributes: '', inlineScripts: [] }
-  const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+  const shell: DocumentShell = {
+    htmlAttributes: '', bodyAttributes: '', inlineScripts: [], inlineStyles: [], localStylesheets: [],
+  }
   const attributes = (element: DefaultTreeAdapterTypes.Element) => element.attrs
     .filter(attr => /^[a-z][a-z0-9-]*$/i.test(attr.name) && !/^on/i.test(attr.name) && !/<%|\{\{/.test(attr.value))
-    .map(attr => ' ' + attr.name + '="' + escape(attr.value) + '"').join('')
+    .map(attr => ' ' + attr.name + '="' + escapeAttr(attr.value) + '"').join('')
+  let bodyNode: DefaultTreeAdapterTypes.Element | undefined
   for (const element of elements(parse(source))) {
     if (element.tagName === 'html') shell.htmlAttributes = attributes(element)
-    if (element.tagName === 'body') shell.bodyAttributes = attributes(element)
+    if (element.tagName === 'body') { shell.bodyAttributes = attributes(element); bodyNode = element }
+    if (element.tagName === 'style') {
+      const text = element.childNodes.map(node => 'value' in node ? node.value : '').join('')
+      if (text.trim() && !/<%/.test(text)) shell.inlineStyles.push(text.replace(/<\/style/gi, '<\\/style'))
+    }
+    if (element.tagName === 'link') {
+      const attrs = Object.fromEntries(element.attrs.map(value => [value.name, value.value]))
+      const rel = (attrs.rel ?? '').toLowerCase().split(/\s+/)
+      const href = attrs.href === undefined ? undefined : localStylesheetHref(attrs.href)
+      if (rel.includes('stylesheet') && href !== undefined && shell.localStylesheets.length < 16) {
+        shell.localStylesheets.push(href)
+      }
+    }
     if (element.tagName === 'script') {
       const attrs = Object.fromEntries(element.attrs.map(value => [value.name, value.value]))
       const type = (attrs.type ?? '').trim().toLowerCase()
@@ -84,5 +120,32 @@ export function documentShell(source: string): DocumentShell {
       if (text.trim() && !/<%/.test(text)) shell.inlineScripts.push(text.replace(/<\/script/gi, '<\\/script'))
     }
   }
+  if (bodyNode) {
+    const containers = bodyNode.childNodes.filter((node): node is DefaultTreeAdapterTypes.Element =>
+      'tagName' in node && CONTAINER_TAGS.has(node.tagName))
+      .map(el => ({ el, id: el.attrs.find(a => a.name === 'id')?.value }))
+      .filter(item => item.id !== undefined && SAFE_ID.test(item.id) && item.id !== '__dsh_preview_root')
+    const picked = containers.find(item => item.id === 'app' || item.id === 'root')
+      ?? (containers.length === 1 ? containers[0] : undefined)
+    if (picked) {
+      shell.mountContainer = {
+        tag: picked.el.tagName as 'div' | 'main' | 'section',
+        attributes: attributes(picked.el),
+      }
+    }
+  }
   return shell
+}
+
+export function renderShellHead(shell: DocumentShell | undefined): string {
+  if (!shell) return ''
+  return shell.localStylesheets.map(href => '<link rel="stylesheet" href="' + escapeAttr(href) + '">').join('')
+    + shell.inlineStyles.map(code => '<style>' + code + '</style>').join('')
+    + shell.inlineScripts.map(code => '<script>' + code + '</script>').join('')
+}
+
+export function renderShellMount(shell: DocumentShell | undefined): string {
+  if (!shell?.mountContainer) return '<div id="__dsh_preview_root"></div>'
+  const { tag, attributes } = shell.mountContainer
+  return '<' + tag + attributes + '><div id="__dsh_preview_root" style="display:contents"></div></' + tag + '>'
 }
