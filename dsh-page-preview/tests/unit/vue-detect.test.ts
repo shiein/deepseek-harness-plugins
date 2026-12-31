@@ -280,3 +280,15 @@ export default { plugins: [viteMockServe(), viteMockServe({ mockPath: 'x' })] }`
 export default { plugins: [other({ mockPath: 'nope' })] }`)
   assert.equal((await readVueBuildConfig(root, 'vite')).mockPlugin, undefined)
 })
+
+test('tsconfig aliases follow newly created referenced configs and resolve from their declaring directory', async t => {
+  const { root, put } = await fixture(t)
+  await put('tsconfig.json', { references: [{ path: './client' }] })
+  assert.deepEqual((await readVueBuildConfig(root, 'vite')).aliases, [])
+  await put('client/tsconfig.json', { compilerOptions: { paths: { '@ui/*': ['./src/*'] } } })
+  assert.deepEqual((await readVueBuildConfig(root, 'vite')).aliases,
+    [{ find: '@ui', replacement: join(root, 'client/src') }])
+  await put('client/tsconfig.json', { compilerOptions: { paths: { '@ui/*': ['./components/*'] } } })
+  assert.deepEqual((await readVueBuildConfig(root, 'vite')).aliases,
+    [{ find: '@ui', replacement: join(root, 'client/components') }])
+})

@@ -44,3 +44,25 @@ test('the document shell keeps static html/body attributes and inline classic sc
   assert.equal(shell.bodyAttributes, ' data-shell="app"')
   assert.deepEqual(shell.inlineScripts, ['window.a = 1', 'var s = "', 'window.b = 2'])
 })
+
+test('cached setup follows an entry symlink when the original file still exists', async t => {
+  const { symlink, unlink } = await import('node:fs/promises')
+  const { readVueBuildConfig } = await import('../../src/adapters/vue/readonly-config.ts')
+  const { root, put } = await fixture(t)
+  const entry = (size: string) => `import { createApp } from 'vue'
+    import App from './App.vue'
+    import Kit from 'test-ui'
+    createApp(App).use(Kit, { size: '${size}' }).mount('#app')`
+  await put('src/a.js', entry('large'))
+  await put('src/b.js', entry('small'))
+  const config = await readVueBuildConfig(root, 'vite')
+  const link = join(root, 'src/main.js')
+  await symlink('a.js', link)
+  const load = () => buildGeneratedSetup(root, 'src/main.js', '3', undefined, config)
+  const first = await load()
+  assert.ok('source' in first && first.source.includes('large'))
+  await unlink(link)
+  await symlink('b.js', link)
+  const second = await load()
+  assert.ok('source' in second && second.source.includes('small'))
+})

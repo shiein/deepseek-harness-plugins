@@ -7,6 +7,7 @@
  * 原始表达式仅用于本地草稿，不放入诊断或模型可见工具结果；本模块不保存或批准 setup。
  */
 import ts from 'typescript'
+import type { WatchInput } from '../../shared/plan-inputs.ts'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { parseScriptSource } from '../../shared/javascript.ts'
@@ -130,8 +131,9 @@ export function resolveModuleSpecifier(config: ReadonlyBuildConfig, dependencies
 
 /** entryFile 相对应用根；绝对路径也必须通过同一真实范围检查。 */
 export async function parseEntryRegistrations(appRoot: string, entryFile: string,
-  provided?: Awaited<ReturnType<typeof readReactBuildConfig>>): Promise<EntryReplayResult> {
+  provided?: Awaited<ReturnType<typeof readReactBuildConfig>>, watch?: WatchInput): Promise<EntryReplayResult> {
   const root = await realpath(appRoot)
+  if (watch) await Promise.all([watch(resolve(root, entryFile)), watch(join(root, 'package.json'))])
   const file = await resolveProjectPath(root, relative(root, resolve(root, entryFile)) || '.')
   const source = await readProjectText(file, root)
   if (source === undefined) throw new Error('React entry is missing')
@@ -464,6 +466,7 @@ export async function parseEntryRegistrations(appRoot: string, entryFile: string
     if (style(item.source)) {
       const resolved = resolvedSource(item.source)
       const projectResolved = opaqueSpecifier(config, item.source)
+      if (watch && !projectResolved && resolved && isAbsolute(resolved)) await watch(resolved)
       const local = !projectResolved && resolved && isAbsolute(resolved)
         ? await resolveProjectPath(root, relative(root, resolved) || '.').catch(() => undefined) : undefined
       const available = projectResolved || (local ? await readProjectText(local, root) !== undefined

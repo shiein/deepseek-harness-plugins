@@ -5,10 +5,9 @@
  * 入口在批准后被改动则拒绝执行。生成源码只在 Runner 内作为模块加载，不写入目标项目，也不进工具输出。
  */
 import { createHash } from 'node:crypto'
-import { isAbsolute, join } from 'node:path'
 import { projectRelative } from '../../shared/config/paths.ts'
 import { fingerprintJson } from '../../shared/fingerprint.ts'
-import { fileStatStamp } from '../../shared/profile.ts'
+import { planInputs } from '../../shared/plan-inputs.ts'
 import { viteResolvableImport } from '../vite/paths.ts'
 import { generateSetupDraft, parseEntryRegistrations } from './entry-replay.ts'
 import type { EntryReplayResult } from './entry-replay.ts'
@@ -23,7 +22,7 @@ export interface GeneratedSetup {
 }
 
 interface CachedGenerated {
-  watched: Array<{ file: string; stamp: string | 'missing' }>
+  inputs: ReturnType<typeof planInputs>
   value: GeneratedSetup
 }
 const setupCache = new Map<string, CachedGenerated>()
@@ -38,14 +37,10 @@ export async function buildGeneratedSetup(
 ): Promise<GeneratedSetup | { reason: string, replay?: EntryReplayResult }> {
   const mode = importPath === undefined ? 'default' : importPath === viteResolvableImport ? 'vite' : undefined
   const key = mode && config ? fingerprintJson({ appRoot, entry, major, mode, config }) : undefined
-  if (key) {
-    const cached = setupCache.get(key)
-    if (cached) {
-      const stamps = await Promise.all(cached.watched.map(item => fileStatStamp(item.file).catch(() => undefined)))
-      if (stamps.every((s, i) => s !== undefined && s === cached.watched[i]!.stamp)) return cached.value
-    }
-  }
-  const replay = await parseEntryRegistrations(appRoot, entry, config)
+  const cached = key ? setupCache.get(key) : undefined
+  if (cached && await cached.inputs.unchanged()) return cached.value
+  const inputs = key ? planInputs(appRoot) : undefined
+  const replay = await parseEntryRegistrations(appRoot, entry, config, inputs?.watch)
   if (replay.invalid) return { reason: 'Entry syntax is invalid', replay }
   if (major === 'unknown') return { reason: 'Installed Vue major version is unknown', replay }
   const family = major === '3' ? '3' : '2'
@@ -55,19 +50,9 @@ export async function buildGeneratedSetup(
   const source = generateSetupDraft(replay, major, importPath ? { importPath } : {})
   const hash = createHash('sha256').update(source).digest('hex')
   const built: GeneratedSetup = { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
-  if (key) {
-    const localStyles = replay.draft.imports
-      .map(item => item.resolvedSource)
-      .filter(file => isAbsolute(file) && /\.(?:css|scss|sass|less|styl|stylus)$/i.test(file))
-    const files = [...new Set([replay.entryFile, join(appRoot, 'package.json'), ...localStyles])]
-    const stamps = await Promise.all(files.map(file => fileStatStamp(file).catch(() => undefined)))
-    if (stamps.every(s => s !== undefined)) {
-      if (setupCache.size >= 32) setupCache.delete(setupCache.keys().next().value!)
-      setupCache.set(key, {
-        watched: files.map((file, i) => ({ file, stamp: stamps[i]! })),
-        value: built,
-      })
-    }
+  if (key && inputs && await inputs.unchanged()) {
+    if (setupCache.size >= 32) setupCache.delete(setupCache.keys().next().value!)
+    setupCache.set(key, { inputs, value: built })
   }
   return built
 }
