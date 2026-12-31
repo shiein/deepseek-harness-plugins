@@ -14,8 +14,9 @@
  */
 
 import ts from 'typescript'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { readProjectText } from '../../../shared/profile.ts'
+import { readDeclaredTsPaths, resolveTsPathCandidates } from '../../../shared/tsconfig-paths.ts'
 import { parseVueSfc } from '../../../shared/vue-sfc.ts'
 import { readVueBuildConfig } from '../readonly-config.ts'
 import { buildModuleGraph, resolveModuleSpecifier } from './module-graph.ts'
@@ -120,30 +121,18 @@ function propertyValue(object: ts.Expression | undefined, name: string): ts.Expr
   return undefined
 }
 
-/** 只为页面查找读取本地 TypeScript 路径声明，无法静态确认的构建别名仍留给 Runner。 */
-async function declaredSourcePaths(appRoot: string) {
-  const file = join(appRoot, 'tsconfig.json')
-  const source = await readProjectText(file, appRoot)
-  if (source === undefined) return undefined
-  const parsed = ts.parseConfigFileTextToJson(file, source)
-  if (parsed.error) return undefined
-  const { options } = ts.convertCompilerOptionsFromJson(parsed.config?.compilerOptions ?? {}, appRoot, file)
-  if (!options.paths) return undefined
-  return { base: options.baseUrl ?? appRoot, paths: options.paths }
-}
-
 /**
  * routes 表达式 → 数组字面量：数组字面量 / 同文件 const / 经 import 绑定的跨文件导出。
  * 跨文件只解析一跳并限深，防止环。
  */
 export async function readRouteMap(appRoot: string, entry: string | undefined, graph?: ModuleGraph,
-  options?: { searchByTitle?: boolean }): Promise<RouteMap> {
+  _options?: { searchByTitle?: boolean }): Promise<RouteMap> {
   const gaps: string[] = []
   const note = (text: string) => { if (gaps.length < 50 && !gaps.includes(text)) gaps.push(text) }
   graph ??= await buildModuleGraph(appRoot)
   const config = await readVueBuildConfig(appRoot)
   const files = graph.files
-  const sourcePaths = options?.searchByTitle ? await declaredSourcePaths(appRoot) : undefined
+  const sourcePaths = await readDeclaredTsPaths(appRoot).catch(() => undefined)
   const asts = new Map<string, Promise<ModuleAst | undefined>>()
   const astOf = (rel: string) => {
     let pending = asts.get(rel)
@@ -168,20 +157,11 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
     if (resolution.kind === 'file') return resolution.path
     if (sourcePaths && resolution.kind !== 'outside') {
       const candidates = new Set<string>()
-      for (const [pattern, bindings] of Object.entries(sourcePaths.paths)) {
-        if (!Array.isArray(bindings) || bindings.some(binding => typeof binding !== 'string')) continue
-        const [prefix, suffix, extra] = pattern.split('*')
-        if (prefix === undefined || extra !== undefined) continue
-        if (suffix === undefined ? specifier !== prefix
-          : !specifier.startsWith(prefix) || !specifier.endsWith(suffix)
-            || specifier.length < prefix.length + suffix.length) continue
-        const wildcard = suffix === undefined ? '' : specifier.slice(prefix.length, specifier.length - suffix.length)
-        for (const binding of bindings) {
-          const path = toRel(appRoot, resolve(sourcePaths.base, binding.replace('*', () => wildcard)))
-          if (isAbsolute(path) || path.startsWith('../')) continue
-          const match = resolveModuleSpecifier(appRoot, fromRel, '/' + path, files, config)
-          if (match.kind === 'file') candidates.add(match.path)
-        }
+      for (const abs of resolveTsPathCandidates(appRoot, sourcePaths, specifier)) {
+        const path = toRel(appRoot, abs)
+        if (isAbsolute(path) || path.startsWith('../')) continue
+        const match = resolveModuleSpecifier(appRoot, fromRel, '/' + path, files, config)
+        if (match.kind === 'file') candidates.add(match.path)
       }
       if (candidates.size === 1) return [...candidates][0]
     }

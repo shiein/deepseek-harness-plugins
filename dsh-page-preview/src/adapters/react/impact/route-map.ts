@@ -12,8 +12,9 @@
  * 动态 path（含 :param/*）原样保留；只能作为候选的导航上下文。
  */
 import ts from 'typescript'
-import { join, relative, sep } from 'node:path'
+import { isAbsolute, join, relative, sep } from 'node:path'
 import { readProjectText } from '../../../shared/profile.ts'
+import { readDeclaredTsPaths, resolveTsPathCandidates } from '../../../shared/tsconfig-paths.ts'
 import { readReactBuildConfig } from '../readonly-config.ts'
 import { buildModuleGraph, resolveModuleSpecifier } from './module-graph.ts'
 import type { ModuleGraph } from './module-graph.ts'
@@ -114,6 +115,7 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   graph ??= await buildModuleGraph(appRoot)
   const config = await readReactBuildConfig(appRoot)
   const files = graph.files
+  const sourcePaths = await readDeclaredTsPaths(appRoot).catch(() => undefined)
   const asts = new Map<string, Promise<ModuleAst | undefined>>()
   const astOf = (rel: string) => {
     let pending = asts.get(rel)
@@ -127,6 +129,16 @@ export async function readRouteMap(appRoot: string, entry: string | undefined, g
   const resolveSpecifier = async (fromRel: string, specifier: string): Promise<string | undefined> => {
     const resolution = resolveModuleSpecifier(appRoot, fromRel, specifier, files, config)
     if (resolution.kind === 'file') return resolution.path
+    if (sourcePaths && resolution.kind !== 'outside') {
+      const candidates = new Set<string>()
+      for (const abs of resolveTsPathCandidates(appRoot, sourcePaths, specifier)) {
+        const path = toRel(appRoot, abs)
+        if (isAbsolute(path) || path.startsWith('../')) continue
+        const match = resolveModuleSpecifier(appRoot, fromRel, '/' + path, files, config)
+        if (match.kind === 'file') candidates.add(match.path)
+      }
+      if (candidates.size === 1) return [...candidates][0]
+    }
     if (resolution.kind === 'unresolved')
       note(fromRel + ': route component specifier "' + specifier + '" ' +
         (resolution.reason === 'opaque-alias' ? 'matches a build alias that cannot be evaluated statically'

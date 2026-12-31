@@ -346,7 +346,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     if (!/\.(css|scss|sass|less|styl|stylus)$/i.test(file) || await text(file) === undefined) issue(DiagnosticCode.dependencyMissing, 'Configured Vue style must be an existing stylesheet')
   }
   const config = buildConfig
-  const lockfiles = ['package.json', 'tsconfig.json', 'jsconfig.json', 'package-lock.json',
+  const lockfiles = ['package.json', 'tsconfig.json', 'tsconfig.app.json', 'jsconfig.json', 'package-lock.json',
     'pnpm-lock.yaml', 'yarn.lock']
   await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(text))
   if (config.files.length > 1) issue(DiagnosticCode.ambiguousTarget, 'Several build config files exist; selecting one is not implemented')

@@ -345,7 +345,7 @@ export async function planReact(ctx: AdapterContext, target: ResolvedTarget, _ho
       issue(DiagnosticCode.dependencyMissing, 'Configured React style must be an existing stylesheet')
   }
   const config = buildConfig
-  const lockfiles = ['package.json', 'tsconfig.json', 'jsconfig.json', 'package-lock.json',
+  const lockfiles = ['package.json', 'tsconfig.json', 'tsconfig.app.json', 'jsconfig.json', 'package-lock.json',
     'pnpm-lock.yaml', 'yarn.lock']
   await Promise.all([...config.files, ...lockfiles.map(path => join(ctx.appRoot, path))].map(text))
   if (config.files.length > 1)

@@ -52,12 +52,15 @@ const STYLE_IMPORT = /@(?:import|use|forward)\s+['"]([^'"]+)['"]/g
 const toRel = (appRoot: string, file: string) => relative(appRoot, file).split(sep).join('/')
 const normalize = (rel: string) => rel.split('\\').join('/')
 
-/** 字面量别名替换：specifier === find 或以 find + '/' 开头；replacement 解析为应用内相对路径。 */
+/** 字面量别名替换：支持 `@` 与带尾斜杠的 `@/`；replacement 解析为应用内相对路径。 */
 function applyAliases(specifier: string, aliases: readonly ConfigAlias[], appRoot: string)
   : string | 'outside' | undefined {
   for (const alias of aliases) {
-    const rest = specifier === alias.find ? ''
-      : specifier.startsWith(alias.find + '/') ? specifier.slice(alias.find.length + 1) : undefined
+    const trailing = alias.find.endsWith('/')
+    let rest: string | undefined
+    if (trailing) rest = specifier.startsWith(alias.find) ? specifier.slice(alias.find.length) : undefined
+    else if (specifier === alias.find) rest = ''
+    else if (specifier.startsWith(alias.find + '/')) rest = specifier.slice(alias.find.length + 1)
     if (rest === undefined) continue
     // 相对 replacement 含 '..' 片段 → 指向应用外，如实终止而不重新锚定回应用根。
     if (!isAbsolute(alias.replacement) && /(?:^|\/)\.\.(?:\/|$)/.test(alias.replacement)) return 'outside'
@@ -71,9 +74,11 @@ function applyAliases(specifier: string, aliases: readonly ConfigAlias[], appRoo
 
 function opaqueMatched(specifier: string,
   opaque: Array<{ pattern: string, flags: string } | { find: string }>): boolean {
-  return opaque.some(alias => 'pattern' in alias
-    ? new RegExp(alias.pattern, alias.flags).test(specifier)
-    : specifier === alias.find || specifier.startsWith(alias.find + '/'))
+  return opaque.some(alias => {
+    if ('pattern' in alias) return new RegExp(alias.pattern, alias.flags).test(specifier)
+    if (alias.find.endsWith('/')) return specifier.startsWith(alias.find)
+    return specifier === alias.find || specifier.startsWith(alias.find + '/')
+  })
 }
 
 /** 应用内相对说明符 → 存在的图内文件；未命中返回 undefined。 */
@@ -95,15 +100,13 @@ export type SpecifierResolution =
   /** candidate：应用内说明符归一化后的候选基路径（未经扩展名探测），供断链追溯。 */
   | { kind: 'unresolved', reason: 'missing' | 'opaque-alias', candidate?: string }
 
-/** 供 route-map 等消费者复用的统一说明符解析（相对/绝对 → 别名 → 裸说明符），不执行项目解析器。 */
+/** 供 route-map 等消费者复用的统一说明符解析（相对 → 别名 → 根斜杠 → 裸说明符），不执行项目解析器。 */
 export function resolveModuleSpecifier(appRoot: string, fromRel: string, specifier: string,
   files: ReadonlySet<string>, config: Pick<ReadonlyBuildConfig, 'aliases' | 'opaqueAliases'>,
   resolveExts: readonly string[]): SpecifierResolution {
-  if (specifier.startsWith('/') || /^\.{1,2}\//.test(specifier)) {
+  if (/^\.{1,2}\//.test(specifier)) {
     // 不以 '/' 重锚：'..' 逃出应用根时保持 unresolved，而不是错配到同名的应用内文件。
-    const candidate = specifier.startsWith('/')
-      ? normalize(join('/', specifier)).replace(/^\//, '')
-      : normalize(join(dirname(fromRel), specifier))
+    const candidate = normalize(join(dirname(fromRel), specifier))
     if (candidate.startsWith('..')) return { kind: 'unresolved', reason: 'missing' }
     const target = resolveToFile(candidate, files, resolveExts)
     return target === undefined ? { kind: 'unresolved', reason: 'missing', candidate }
@@ -117,6 +120,13 @@ export function resolveModuleSpecifier(appRoot: string, fromRel: string, specifi
       : { kind: 'file', path: target }
   }
   if (opaqueMatched(specifier, config.opaqueAliases)) return { kind: 'unresolved', reason: 'opaque-alias' }
+  if (specifier.startsWith('/')) {
+    const candidate = normalize(join('/', specifier)).replace(/^\//, '')
+    if (candidate.startsWith('..')) return { kind: 'unresolved', reason: 'missing' }
+    const target = resolveToFile(candidate, files, resolveExts)
+    return target === undefined ? { kind: 'unresolved', reason: 'missing', candidate }
+      : { kind: 'file', path: target }
+  }
   return { kind: 'bare' }
 }
 

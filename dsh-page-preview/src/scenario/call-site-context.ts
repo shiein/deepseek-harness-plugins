@@ -35,11 +35,11 @@
  * - 结果只进 fixtureDraft，永远不作为响应体；typeHint 与 shapeHints 同级，值是示例。
  */
 
-import { join } from 'node:path'
-import { projectRelative } from '../shared/config/paths.ts'
 import ts from 'typescript'
+import { projectRelative } from '../shared/config/paths.ts'
 import { readProjectText } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
+import { readDeclaredTsPaths } from '../shared/tsconfig-paths.ts'
 import { parseVueSfc } from '../shared/vue-sfc.ts'
 import type { CallSiteContext } from '../shared/fixture-draft.ts'
 
@@ -475,14 +475,8 @@ interface TsPathOptions {
 }
 
 async function declaredTsPaths(appRoot: string): Promise<TsPathOptions> {
-  const file = join(appRoot, 'tsconfig.json')
-  const source = await readProjectText(file, appRoot).catch(() => undefined)
-  if (source === undefined) return {}
-  const parsed = ts.parseConfigFileTextToJson(file, source)
-  if (parsed.error) return {}
-  const { options } = ts.convertCompilerOptionsFromJson(parsed.config?.compilerOptions ?? {}, appRoot, file)
-  if (!options.paths) return {}
-  return { baseUrl: options.baseUrl ?? appRoot, paths: options.paths }
+  const declared = await readDeclaredTsPaths(appRoot).catch(() => undefined)
+  return declared === undefined ? {} : { baseUrl: declared.baseUrl, paths: declared.paths }
 }
 
 /**

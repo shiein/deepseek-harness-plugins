@@ -84,6 +84,7 @@ function toPrefixAliases(appRoot: string, baseUrl: string, paths: Record<string,
   for (const [pattern, bindings] of Object.entries(paths)) {
     if (bindings.length !== 1) continue
     const target = bindings[0]!
+    if (/\.d\.[cm]?ts$/i.test(target)) continue
     if (pattern.endsWith('/*') && target.endsWith('/*')
       && pattern.indexOf('*') === pattern.length - 1 && target.indexOf('*') === target.length - 1) {
       const find = pattern.slice(0, -2)

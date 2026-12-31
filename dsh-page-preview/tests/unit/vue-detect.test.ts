@@ -70,8 +70,13 @@ module.exports = { configureWebpack: { resolve: { alias: { '@': path.join(__dirn
 
 test('dynamic, mutated, duplicate, malformed and missing-page-entry configurations do not gain certainty', async t => {
   const { root, put } = await fixture(t)
+  await put('vite.config.ts', `export default ({ mode }) => ({ resolve: { alias: aliasesFor(mode) } })`)
+  const dynAlias = await readVueBuildConfig(root, 'vite')
+  assert.equal(dynAlias.aliasesUnknown, true)
+  assert.equal(dynAlias.entryUnknown, false)
   for (const source of [
-    `export default ({ mode }) => ({ resolve: { alias: aliasesFor(mode) } })`,
+    `export default ({ mode }) => mode === 'prod' ? { root: './a' } : { root: './b' }`,
+    `export default ({ mode }) => ({ build: { rollupOptions: { input: inputFor(mode) } } })`,
     `const config = {}; config.resolve = makeAliases(); export default config`,
     `export default { resolve: { alias: { ...otherAliases } }, build: { rollupOptions: { input: getInput() } } }`,
     `export default { build: { rollupOptions: { input: 'a.js', input: 'b.js' } } }`,
@@ -85,6 +90,59 @@ test('dynamic, mutated, duplicate, malformed and missing-page-entry configuratio
   assert.equal((await readVueBuildConfig(root, 'vue-cli')).entryUnknown, true)
   assert.equal((await readVueBuildConfig(root)).entryUnknown, true)
 })
+
+test('functional Vite defineConfig, chainWebpack partial degradation and tsconfig.app.json paths resolve statically',
+  async t => {
+    const { root, put } = await fixture(t)
+    await put('vite.config.ts', `import { defineConfig, loadEnv } from 'vite'
+import { resolve } from 'node:path'
+export default defineConfig(({ mode }) => {
+  const env = loadEnv(mode, process.cwd())
+  const srcDir = resolve(__dirname, 'src')
+  return {
+    base: env.VITE_BASE || '/',
+    resolve: { alias: { '@': srcDir, '@/': srcDir + '/' } },
+  }
+})`)
+    await put('tsconfig.json', JSON.stringify({ references: [{ path: './tsconfig.app.json' }] }))
+    await put('tsconfig.app.json', JSON.stringify({
+      compilerOptions: { paths: { '@/*': ['./fallback/*'], '@api/*': ['./src/api/*'] } },
+    }))
+    const viteCfg = await readVueBuildConfig(root, 'vite')
+    assert.equal(viteCfg.entryUnknown, false)
+    assert.equal(viteCfg.aliasesUnknown, false)
+    assert.deepEqual(viteCfg.aliases, [
+      { find: '@', replacement: join(root, 'src') },
+      { find: '@/', replacement: join(root, 'src') + '/' },
+      { find: '@api', replacement: join(root, 'src/api') },
+    ])
+    await put('vite.config.ts', `import { defineConfig } from 'vite'
+export default defineConfig(({ mode }) => {
+  const cfg = { resolve: { alias: { '@': '/abs' } } }
+  if (mode === 'prod') cfg.root = './dist'
+  return cfg
+})`)
+    const mutatedFn = await readVueBuildConfig(root, 'vite')
+    assert.equal(mutatedFn.entryUnknown, true)
+    assert.equal(mutatedFn.aliasesUnknown, true)
+    await rm(join(root, 'vite.config.ts'))
+    await put('vue.config.js', `const { resolve } = require('path')
+const { defineConfig } = require('@vue/cli-service')
+module.exports = defineConfig({
+  chainWebpack(config) {
+    config.resolve.alias.set('@views', resolve(__dirname, 'src/views')).end()
+    config.module.rule('svg').exclude.add(resolve(__dirname, 'src/icons')).end()
+  },
+})`)
+    const cliCfg = await readVueBuildConfig(root, 'vue-cli')
+    assert.equal(cliCfg.entryUnknown, false)
+    assert.equal(cliCfg.aliasesUnknown, false)
+    assert.ok(cliCfg.aliases.some(a => a.find === '@views' && a.replacement === join(root, 'src/views')))
+    await put('vue.config.js', `module.exports = { chainWebpack(config) { applyCustom(config) } }`)
+    const escapedCli = await readVueBuildConfig(root, 'vue-cli')
+    assert.equal(escapedCli.entryUnknown, true)
+    assert.equal(escapedCli.aliasesUnknown, true)
+  })
 
 test('Vue 3 workspace versions and active HTML module entry are metadata, not execution proof', async t => {
   const { root, put, installed } = await fixture(t)

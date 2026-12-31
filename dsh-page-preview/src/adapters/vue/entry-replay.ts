@@ -83,20 +83,22 @@ const unknown = (): Dependencies => ({ ...empty(), unknown: true })
 const style = (source: string) => /\.(?:css|scss|sass|less|styl|stylus)$/i.test(source)
 const packageName = (source: string) => /^(?:@[a-z0-9_.-]+\/[a-z0-9_.-]+|[a-z0-9_.-]+)(?=\/|$)/i.exec(source)?.[0]
 
+const matchAlias = (find: string, specifier: string): boolean =>
+  find.endsWith('/') ? specifier.startsWith(find) : specifier === find || specifier.startsWith(find + '/')
+
 /** 正则/非字面量替换的别名：命中者属于项目自定义解析，保留原说明符交给项目构建器在运行时解析。 */
 const opaqueSpecifier = (config: ReadonlyBuildConfig, specifier: string): boolean =>
   config.opaqueAliases.some(alias => {
-  if ('find' in alias) return specifier === alias.find || specifier.startsWith(alias.find + '/')
-  try { return new RegExp(alias.pattern, alias.flags.replace(/[gy]/g, '')).test(specifier) } catch { return false }
-})
+    if ('find' in alias) return matchAlias(alias.find, specifier)
+    try { return new RegExp(alias.pattern, alias.flags.replace(/[gy]/g, '')).test(specifier) } catch { return false }
+  })
 
 function specifierOrigin(config: ReadonlyBuildConfig, dependencies: ReadonlySet<string>, specifier: string): Origin {
   if (specifier.startsWith('.') || isAbsolute(specifier)
     || specifier.startsWith('@/') || specifier.startsWith('~/')) return 'business'
   if (opaqueSpecifier(config, specifier)) return 'business'
   if (config.aliasesUnknown) return 'unresolved'
-  const aliases = config.aliases.filter(alias => specifier === alias.find
-    || specifier.startsWith(alias.find + '/'))
+  const aliases = config.aliases.filter(alias => matchAlias(alias.find, specifier))
   if (aliases.length > 1) return 'unresolved'
   if (aliases[0]) {
     const replacement = aliases[0].replacement
@@ -117,10 +119,10 @@ export function resolveModuleSpecifier(config: ReadonlyBuildConfig, dependencies
   root: string, importerFile: string, specifier: string): string | undefined {
   if (specifier.startsWith('.')) return resolve(dirname(importerFile), specifier)
   if (opaqueSpecifier(config, specifier)) return specifier
-  const alias = config.aliases.find(alias => specifier === alias.find
-    || specifier.startsWith(alias.find + '/'))
+  const alias = config.aliases.find(alias => matchAlias(alias.find, specifier))
   if (alias && (isAbsolute(alias.replacement) || alias.replacement.startsWith('.'))) {
-    return resolve(root, alias.replacement + specifier.slice(alias.find.length))
+    const tail = specifier.slice(alias.find.length).replace(/^\/+/, '')
+    return tail ? resolve(root, alias.replacement, tail) : resolve(root, alias.replacement)
   }
   return specifierOrigin(config, dependencies, specifier) === 'third-party' ? specifier : undefined
 }

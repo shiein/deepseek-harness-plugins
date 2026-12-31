@@ -10,6 +10,7 @@ import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { readProjectText } from '../../shared/profile.ts'
 import { invalidSyntax } from '../../shared/javascript.ts'
+import { readDeclaredTsPaths } from '../../shared/tsconfig-paths.ts'
 
 export interface ConfigAlias { find: string, replacement: string }
 export interface ReadonlyBuildConfig {
@@ -69,6 +70,219 @@ export function property(node: ts.Node | undefined, key: string): ts.Node | unde
   return found === undefined ? undefined : ts.isPropertyAssignment(found) ? found.initializer : 'unknown'
 }
 
+function collectBindingNames(name: ts.BindingName, target: Set<string>): void {
+  if (ts.isIdentifier(name)) { target.add(name.text); return }
+  for (const element of name.elements) {
+    if (ts.isBindingElement(element)) collectBindingNames(element.name, target)
+  }
+}
+
+function propertyNameText(name: ts.PropertyName | undefined): string | undefined {
+  if (!name) return undefined
+  return ts.isIdentifier(name) || ts.isStringLiteralLike(name) ? name.text : undefined
+}
+
+function requireSpecifier(initializer: ts.Expression): string | undefined {
+  const value = unwrap(initializer)
+  if (!ts.isCallExpression(value) || !ts.isIdentifier(value.expression)) return undefined
+  if (value.expression.text !== 'require') return undefined
+  const arg = value.arguments[0]
+  return arg && ts.isStringLiteralLike(arg) ? arg.text : undefined
+}
+
+interface ExtractedConfig {
+  object: ts.ObjectLiteralExpression
+  constants: Map<string, ts.Expression>
+  shadowed: Set<string>
+}
+
+function extractFunctionConfig(
+  fn: ts.ArrowFunction | ts.FunctionExpression | ts.FunctionDeclaration,
+  outerConstants: Map<string, ts.Expression>,
+): ExtractedConfig | undefined {
+  const shadowed = new Set<string>()
+  for (const param of fn.parameters) collectBindingNames(param.name, shadowed)
+  const localConstants = new Map<string, ts.Expression>()
+  for (const [key, value] of outerConstants) if (!shadowed.has(key)) localConstants.set(key, value)
+  if (!fn.body) return undefined
+  if (!ts.isBlock(fn.body)) {
+    const ret = unwrap(fn.body)
+    if (ts.isObjectLiteralExpression(ret)) return { object: ret, constants: localConstants, shadowed }
+    if (ts.isIdentifier(ret) && !shadowed.has(ret.text) && localConstants.has(ret.text)) {
+      const resolved = unwrap(localConstants.get(ret.text)!)
+      if (ts.isObjectLiteralExpression(resolved)) return { object: resolved, constants: localConstants, shadowed }
+    }
+    return undefined
+  }
+  const returns: ts.ReturnStatement[] = []
+  const stack: ts.Node[] = [...fn.body.statements]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (ts.isFunctionLike(node)) continue
+    if (ts.isReturnStatement(node)) returns.push(node)
+    ts.forEachChild(node, child => { stack.push(child) })
+  }
+  const statements = fn.body.statements
+  const last = statements[statements.length - 1]
+  if (returns.length !== 1 || !last || !ts.isReturnStatement(last) || !last.expression) return undefined
+  let hasEffects = false
+  for (const stmt of statements.slice(0, -1)) {
+    if (ts.isVariableStatement(stmt) || ts.isFunctionDeclaration(stmt)
+      || ts.isTypeAliasDeclaration(stmt) || ts.isInterfaceDeclaration(stmt)
+      || ts.isEmptyStatement(stmt)) continue
+    if (ts.isExpressionStatement(stmt) && ts.isStringLiteralLike(stmt.expression)) continue
+    hasEffects = true
+  }
+  for (const stmt of statements.slice(0, -1)) {
+    if (ts.isFunctionDeclaration(stmt) && stmt.name) {
+      shadowed.add(stmt.name.text); localConstants.delete(stmt.name.text)
+    } else if (ts.isVariableStatement(stmt)) {
+      const isConst = Boolean(stmt.declarationList.flags & ts.NodeFlags.Const)
+      for (const decl of stmt.declarationList.declarations) {
+        if (isConst && !hasEffects && ts.isIdentifier(decl.name) && decl.initializer) {
+          shadowed.delete(decl.name.text); localConstants.set(decl.name.text, decl.initializer)
+        } else {
+          const bound = new Set<string>()
+          collectBindingNames(decl.name, bound)
+          for (const id of bound) { shadowed.add(id); localConstants.delete(id) }
+        }
+      }
+    }
+  }
+  const ret = unwrap(last.expression)
+  if (ts.isObjectLiteralExpression(ret)) {
+    if (hasEffects) localConstants.clear()
+    return { object: ret, constants: localConstants, shadowed }
+  }
+  if (!hasEffects && ts.isIdentifier(ret) && !shadowed.has(ret.text) && localConstants.has(ret.text)) {
+    const resolved = unwrap(localConstants.get(ret.text)!)
+    if (ts.isObjectLiteralExpression(resolved)) return { object: resolved, constants: localConstants, shadowed }
+  }
+  return undefined
+}
+
+function inspectChainWebpack(
+  config: ts.ObjectLiteralExpression,
+  evalString: (node: ts.Node) => string | undefined,
+  result: ReadonlyBuildConfig,
+): void {
+  const hasOpaque = config.properties.some(value => ts.isSpreadAssignment(value)
+    || Boolean(value.name && ts.isComputedPropertyName(value.name)))
+  const matches = config.properties.filter(value => propertyNameText(value.name) === 'chainWebpack')
+  if (!matches.length) {
+    if (hasOpaque) { result.entryUnknown = true; result.aliasesUnknown = true }
+    return
+  }
+  if (hasOpaque || matches.length > 1) { result.entryUnknown = true; result.aliasesUnknown = true; return }
+  const prop = matches[0]!
+  let fn: ts.FunctionLikeDeclarationBase | undefined
+  if (ts.isMethodDeclaration(prop)) fn = prop
+  else if (ts.isPropertyAssignment(prop)) {
+    const init = unwrap(prop.initializer)
+    if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) fn = init
+  }
+  if (!fn || !fn.body) { result.entryUnknown = true; result.aliasesUnknown = true; return }
+  if (fn.parameters.length === 0) {
+    const stack: ts.Node[] = [fn.body]
+    while (stack.length) {
+      const node = stack.pop()!
+      if (ts.isIdentifier(node) && node.text === 'arguments') {
+        result.entryUnknown = true; result.aliasesUnknown = true; return
+      }
+      ts.forEachChild(node, child => { stack.push(child) })
+    }
+    return
+  }
+  const firstParam = fn.parameters[0]!
+  if (!ts.isIdentifier(firstParam.name)) { result.entryUnknown = true; result.aliasesUnknown = true; return }
+  const param = firstParam.name.text
+  const rootOfChain = (expr: ts.Expression): ts.Expression => {
+    let cur = unwrap(expr) as ts.Expression
+    for (;;) {
+      if (ts.isPropertyAccessExpression(cur) || ts.isElementAccessExpression(cur) || ts.isCallExpression(cur)) {
+        cur = unwrap(cur.expression) as ts.Expression
+        continue
+      }
+      return cur
+    }
+  }
+  const isParamRoot = (expr: ts.Expression): boolean => {
+    const root = rootOfChain(expr)
+    return ts.isIdentifier(root) && root.text === param
+  }
+  const isAliasRoot = (node: ts.PropertyAccessExpression): boolean =>
+    node.name.text === 'alias'
+    && ts.isPropertyAccessExpression(node.expression)
+    && node.expression.name.text === 'resolve'
+    && ts.isIdentifier(node.expression.expression)
+    && node.expression.expression.text === param
+
+  const handledAliasNodes = new Set<ts.Node>()
+  const stack: ts.Node[] = [fn.body]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (ts.isFunctionLike(node)) {
+      const redeclared = node.parameters.some(p => {
+        const names = new Set<string>()
+        collectBindingNames(p.name, names)
+        return names.has(param)
+      })
+      if (redeclared) continue
+    }
+    if (ts.isIdentifier(node) && node.text === 'arguments') {
+      result.entryUnknown = true; result.aliasesUnknown = true
+    } else if (ts.isIdentifier(node) && node.text === param) {
+      const parent = node.parent
+      const isPropName = ts.isPropertyAccessExpression(parent) && parent.name === node
+      const isObjKey = ts.isPropertyAssignment(parent) && parent.name === node
+      if (!isPropName && !isObjKey) {
+        const isPropBase = ts.isPropertyAccessExpression(parent) && parent.expression === node
+        if (!isPropBase) { result.entryUnknown = true; result.aliasesUnknown = true }
+      }
+    } else if (ts.isElementAccessExpression(node) && isParamRoot(node.expression)) {
+      result.entryUnknown = true; result.aliasesUnknown = true
+    } else if (ts.isPropertyAccessExpression(node) && isParamRoot(node.expression)) {
+      const name = node.name.text
+      if (name === 'entry' || name === 'entryPoints') result.entryUnknown = true
+      else if (name === 'when' || name === 'batch' || name === 'merge' || name === 'clear') {
+        result.entryUnknown = true; result.aliasesUnknown = true
+      } else if (name === 'alias' && !handledAliasNodes.has(node)) {
+        handledAliasNodes.add(node)
+        if (!isAliasRoot(node)) { result.aliasesUnknown = true }
+        else {
+          let cur: ts.Node = node
+          let count = 0
+          let valid = true
+          for (;;) {
+            const p = cur.parent
+            if (ts.isPropertyAccessExpression(p) && p.expression === cur && p.name.text === 'set'
+              && ts.isCallExpression(p.parent) && p.parent.expression === p) {
+              const call = p.parent
+              const key = call.arguments[0] ? evalString(call.arguments[0]) : undefined
+              const val = call.arguments[1] ? evalString(call.arguments[1]) : undefined
+              if (key !== undefined && val !== undefined) result.aliases.push({ find: key, replacement: val })
+              else if (key !== undefined) result.opaqueAliases.push({ find: key })
+              else result.aliasesUnknown = true
+              count++
+              cur = call
+              continue
+            }
+            if (ts.isPropertyAccessExpression(p) && p.expression === cur && p.name.text === 'end'
+              && ts.isCallExpression(p.parent) && p.parent.expression === p && p.parent.arguments.length === 0) {
+              cur = p.parent
+              break
+            }
+            break
+          }
+          if (count === 0 || !ts.isExpressionStatement(cur.parent)) valid = false
+          if (!valid) result.aliasesUnknown = true
+        }
+      }
+    }
+    ts.forEachChild(node, child => { stack.push(child) })
+  }
+}
+
 export async function readBuildConfig(appRoot: string,
   options: ReadBuildConfigOptions): Promise<ReadonlyBuildConfig> {
   const result: ReadonlyBuildConfig = {
@@ -94,6 +308,7 @@ export async function readBuildConfig(appRoot: string,
     }
     const bindings = new Map<string, { source: string, imported: string }>()
     const constants = new Map<string, ts.Expression>()
+    const functions = new Map<string, ts.FunctionDeclaration>()
     for (const statement of tree.statements) {
       if (ts.isImportDeclaration(statement) && ts.isStringLiteralLike(statement.moduleSpecifier)
         && statement.importClause && !statement.importClause.isTypeOnly) {
@@ -108,29 +323,86 @@ export async function readBuildConfig(appRoot: string,
             { source: specifier, imported: element.propertyName?.text ?? element.name.text })
         }
       }
+      if (ts.isFunctionDeclaration(statement) && statement.name) {
+        functions.set(statement.name.text, statement)
+      }
       if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
         for (const declaration of statement.declarationList.declarations) {
-          if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue
-          const value = unwrap(declaration.initializer)
-          const isRequire = ts.isCallExpression(value) && ts.isIdentifier(value.expression)
-            && value.expression.text === 'require' && value.arguments[0]
-            && ts.isStringLiteralLike(value.arguments[0])
-          if (isRequire) bindings.set(declaration.name.text,
-            { source: ((value as ts.CallExpression).arguments[0] as ts.StringLiteral).text, imported: '*' })
-          else constants.set(declaration.name.text, declaration.initializer)
+          if (!declaration.initializer) continue
+          const req = requireSpecifier(declaration.initializer)
+          if (ts.isIdentifier(declaration.name)) {
+            if (req !== undefined) bindings.set(declaration.name.text, { source: req, imported: '*' })
+            else constants.set(declaration.name.text, declaration.initializer)
+          } else if (ts.isObjectBindingPattern(declaration.name) && req !== undefined) {
+            for (const element of declaration.name.elements) {
+              if (element.dotDotDotToken || !ts.isIdentifier(element.name)) continue
+              const imported = propertyNameText(element.propertyName) ?? element.name.text
+              bindings.set(element.name.text, { source: req, imported })
+            }
+          }
         }
       }
     }
     for (const { source: specifier } of bindings.values()) {
       if (!result.imports.includes(specifier)) result.imports.push(specifier)
     }
+    const vite = options.flavorOf(name) === 'vite'
+    let rawExport: ts.Node | undefined
+    for (const statement of tree.statements) {
+      const isExportsAssign = ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression)
+        && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        && statement.expression.left.getText(tree) === 'module.exports'
+      let value: ts.Node | undefined = ts.isExportAssignment(statement) && !statement.isExportEquals
+        ? unwrap(statement.expression)
+        : isExportsAssign ? unwrap((statement.expression as ts.BinaryExpression).right) : undefined
+      if (!value) continue
+      if (ts.isIdentifier(value) && constants.has(value.text)) value = unwrap(constants.get(value.text)!)
+      if (ts.isCallExpression(value)) {
+        const fn = value.expression
+        const binding = ts.isIdentifier(fn) ? bindings.get(fn.text) : undefined
+        const viteDefine = vite
+          && (binding?.source === 'vite' || binding?.source === 'vitest/config')
+          && binding.imported === 'defineConfig'
+        const cliDefine = !vite
+          && binding?.source === '@vue/cli-service'
+          && binding.imported === 'defineConfig'
+        if ((viteDefine || cliDefine) && value.arguments[0]) value = unwrap(value.arguments[0])
+      }
+      if (ts.isIdentifier(value)) {
+        if (constants.has(value.text)) value = unwrap(constants.get(value.text)!)
+        else if (functions.has(value.text)) value = functions.get(value.text)!
+      }
+      if (rawExport) { rawExport = undefined; break }
+      rawExport = value
+    }
+    let extracted: ExtractedConfig | undefined
+    if (rawExport && ts.isObjectLiteralExpression(rawExport)) {
+      extracted = { object: rawExport, constants, shadowed: new Set() }
+    } else if (rawExport && (ts.isArrowFunction(rawExport) || ts.isFunctionExpression(rawExport)
+      || ts.isFunctionDeclaration(rawExport))) {
+      extracted = extractFunctionConfig(rawExport, constants)
+    }
+    if (!extracted) {
+      result.entryUnknown = true; result.aliasesUnknown = true
+      result.unresolved.push('Build configuration is not a static object: ' + name)
+      continue
+    }
+    const config = extracted.object
+    const scopeConstants = extracted.constants
+    const shadowed = extracted.shadowed
     const string = (input: ts.Node, seen = new Set<string>()): string | undefined => {
       const node = unwrap(input)
       if (ts.isStringLiteralLike(node)) return node.text
+      if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.PlusToken) {
+        const left = string(node.left, seen)
+        const right = string(node.right, seen)
+        return left !== undefined && right !== undefined ? left + right : undefined
+      }
       if (ts.isIdentifier(node)) {
-        if (node.text === '__dirname' && !constants.has(node.text) && !bindings.has(node.text)) return dirname(file)
-        if (seen.has(node.text)) return undefined
-        const value = constants.get(node.text)
+        if (node.text === '__dirname' && !shadowed.has(node.text)
+          && !scopeConstants.has(node.text) && !bindings.has(node.text)) return dirname(file)
+        if (shadowed.has(node.text) || seen.has(node.text)) return undefined
+        const value = scopeConstants.get(node.text)
         if (value) return string(value, new Set([...seen, node.text]))
       }
       if (ts.isCallExpression(node)) {
@@ -139,9 +411,9 @@ export async function readBuildConfig(appRoot: string,
         // 项目配置在那里执行时取值即应用根；process 被本地绑定遮蔽时不解释。
         if (ts.isPropertyAccessExpression(fn) && fn.name.text === 'cwd' && ts.isIdentifier(fn.expression)
           && fn.expression.text === 'process' && !node.arguments.length
-          && !constants.has('process') && !bindings.has('process')) return appRoot
-        const binding = ts.isIdentifier(fn) ? bindings.get(fn.text)
-          : ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression)
+          && !shadowed.has('process') && !scopeConstants.has('process') && !bindings.has('process')) return appRoot
+        const binding = ts.isIdentifier(fn) && !shadowed.has(fn.text) ? bindings.get(fn.text)
+          : ts.isPropertyAccessExpression(fn) && ts.isIdentifier(fn.expression) && !shadowed.has(fn.expression.text)
             ? bindings.get(fn.expression.text) : undefined
         const method = ts.isIdentifier(fn) ? binding?.imported
           : ts.isPropertyAccessExpression(fn) ? fn.name.text : undefined
@@ -157,7 +429,7 @@ export async function readBuildConfig(appRoot: string,
           const argument = node.arguments[0]
           const isNewUrl = argument !== undefined && ts.isNewExpression(argument)
             && ts.isIdentifier(argument.expression) && argument.expression.text === 'URL'
-            && !constants.has('URL') && !bindings.has('URL')
+            && !shadowed.has('URL') && !scopeConstants.has('URL') && !bindings.has('URL')
           if (isNewUrl) {
             const [path, base] = (argument as ts.NewExpression).arguments ?? []
             const isImportMetaUrl = base !== undefined && ts.isPropertyAccessExpression(base)
@@ -174,29 +446,6 @@ export async function readBuildConfig(appRoot: string,
       }
       return undefined
     }
-    let config: ts.Node | undefined
-    for (const statement of tree.statements) {
-      const isExportsAssign = ts.isExpressionStatement(statement) && ts.isBinaryExpression(statement.expression)
-        && statement.expression.operatorToken.kind === ts.SyntaxKind.EqualsToken
-        && statement.expression.left.getText(tree) === 'module.exports'
-      let value = ts.isExportAssignment(statement) && !statement.isExportEquals ? unwrap(statement.expression)
-        : isExportsAssign ? unwrap((statement.expression as ts.BinaryExpression).right) : undefined
-      if (!value) continue
-      if (ts.isIdentifier(value) && constants.has(value.text)) value = unwrap(constants.get(value.text)!)
-      if (ts.isCallExpression(value)) {
-        const fn = value.expression
-        const binding = ts.isIdentifier(fn) ? bindings.get(fn.text) : undefined
-        if (binding?.source === 'vite' && binding.imported === 'defineConfig' && value.arguments[0])
-          value = unwrap(value.arguments[0])
-      }
-      if (config) { config = undefined; break }
-      config = value
-    }
-    if (!config || !ts.isObjectLiteralExpression(config)) {
-      result.entryUnknown = true; result.aliasesUnknown = true
-      result.unresolved.push('Build configuration is not a static object: ' + name)
-      continue
-    }
     // 配置对象在导出前后被赋值/调用改写时，不能将初始字面量当作最终配置。
     const mutated = tree.statements.some(statement => ts.isExpressionStatement(statement)
       && !ts.isStringLiteralLike(statement.expression)
@@ -209,7 +458,6 @@ export async function readBuildConfig(appRoot: string,
     }
     const get = (input: ts.Node | undefined | 'unknown', key: string) => input === 'unknown'
       ? 'unknown' as const : property(input, key)
-    const vite = options.flavorOf(name) === 'vite'
     const root = property(config, 'root')
     if (vite && root) {
       const value = root === 'unknown' ? undefined : string(root)
@@ -326,9 +574,20 @@ export async function readBuildConfig(appRoot: string,
         addEntries(shorthand ? item.initializer : entry)
       }
       else if (pages) result.entryUnknown = true
-      if (property(config, 'chainWebpack') !== undefined || property(config, 'configureWebpack') === 'unknown') {
+      if (property(config, 'configureWebpack') === 'unknown') {
         result.entryUnknown = true; result.aliasesUnknown = true
       }
+      inspectChainWebpack(config, node => string(node), result)
+    }
+  }
+  const tsPaths = await readDeclaredTsPaths(appRoot).catch(() => undefined)
+  if (tsPaths?.aliases.length) {
+    const taken = new Set<string>([
+      ...result.aliases.map(alias => alias.find),
+      ...result.opaqueAliases.flatMap(alias => 'find' in alias ? [alias.find] : []),
+    ])
+    for (const alias of tsPaths.aliases) {
+      if (!taken.has(alias.find)) { taken.add(alias.find); result.aliases.push(alias) }
     }
   }
   if (result.aliasesUnknown) result.unresolved.push(
