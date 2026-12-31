@@ -18,17 +18,21 @@ import type {
   PanelStopReply,
   PanelSuggestionOpen,
 } from '../client/protocol.ts'
+import { mappedPageOpener } from './mapped-page.ts'
+import type { MappedPage, MappedReply } from '../client/protocol.ts'
 import { resolvePreviewCaller } from './caller.ts'
 import type { PreviewCaller } from './caller.ts'
 import type { SessionRegistry } from './session-registry.ts'
 
 export class PanelService extends TypertRemoteService {
+  private readonly openMapped: ReturnType<typeof mappedPageOpener>
   private readonly registry: SessionRegistry
   private readonly sessions: Pick<SessionStore, 'get'>
 
   constructor(ctx: Context, registry: SessionRegistry, sessions?: Pick<SessionStore, 'get'>) {
     super(ctx, 'pagePreview')
     this.registry = registry
+    this.openMapped = mappedPageOpener(ctx, registry)
     this.sessions = sessions ?? ctx.sessions
   }
 
@@ -72,6 +76,12 @@ export class PanelService extends TypertRemoteService {
         version = next
       }
     } finally { release() }
+  }
+
+  async openMappedPage(sessionId: string, request: MappedPage, signal?: AbortSignal): Promise<MappedReply> {
+    const session = this.sessions.get(SessionId(sessionId))
+    if (!session) return { status: 'not_found', diagnostics: [] }
+    return this.openMapped(session, request, signal)
   }
 
   async catalog(sessionId: string): Promise<Catalog> {

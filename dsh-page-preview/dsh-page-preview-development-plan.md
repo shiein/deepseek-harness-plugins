@@ -190,6 +190,7 @@ flowchart TD
 
 | 核对项 | 证据与结论 |
 | --- | --- |
+| 模块地图预览 | 锁定版本 0.4.0-rc.1 类型及本地 Agent Loop 实测。通过当前会话的空闲 Agent 执行 followup，在 agent/pre-step 内申请审批，消费专用空消息，不将其发送给模型。 |
 | 工具与审批 | SDK 源码与测试。用 `tools.setRoot(new NativeToolRegistry())` 安装测试用原生注册表，`tools.execute` 自建执行管线。插件仍向宿主注册六个工具。审批服务、取消、拒绝及 `/page-review` 活动轮次见 `tests/unit/execution-approval.test.mjs` 与 `page-review.test.mjs`。 |
 | 会话 | 类型与实测。`dsh-session` 提供接口，`dsh-session-store` 提供实现。开发探针使用内存日志和 `prepare → enter → announce`，测试使用官方 `createLiveSession`。产品继续按 `sessions.get` 与 `session.header.cwd` 确认身份和工作区。 |
 | R7 候选审批 | 锁定版 0.4.0-rc.1 的 Agent Loop 和 ApprovalService 本地实测。仅需询问时为同一 Agent 排入空 followup，在 agent/pre-step 完成审批并消费消息。拒绝、取消和批准期间改源均未启动预览，模型调用为零。桌面弹窗未验收。 |
@@ -349,6 +350,8 @@ setup 样式诊断补充：`setup_missing_styles` 表示已配置 `runtime.setup
 **Agent 可用的验证信号。**截图只是手段之一。按 4.1 的核对，文档没有说明 Tool 能否返回图片，也没有说明当前模型能否理解图片，因此首版以文本信号为主：编译错误、运行错误、阻断或未命中的请求、目标就绪断言，以及在有采集能力时提供的可见文本或无障碍树摘要（限长）。`capture` 只有在 Phase 0 确认图片能到达模型后，才宣称能“让 Agent 看到画面”；否则截图只供用户查看。
 
 ### 4.3 展示载体与打包
+
+可选的 `pagePreview/openMappedPage(sessionId, { expectedRealRoot, file, sha256 }, signal)` 只接受工作区相对文件与内容指纹。Host 核对当前会话真实根、侧栏跟随、目录唯一匹配和文件内容。只走离线目录路径并保护已有预览，沿用执行前审批。返回面板打开结果，另有 `root_mismatch`、`session_busy`、`stale_page`、`panel_unavailable`。路由缺参或多义时返回 `needs_selection`，不猜值也不进入意图分析。
 
 新增 pagePreview/followV2 订阅。pendingRequest 含 requestId、startedAt（毫秒时间戳）和 stage，阶段为 resolve、plan、approval、start、observe。客户端在请求开始 150 ms 后展示尚未完成的阶段。仅发送给当前 owner，原 follow 不投影进度和新增正文状态。Host、Client、Runner 随同一个包升级。
 
@@ -1196,6 +1199,7 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| 模块地图指定页面、跨项目、指纹过期、取消及动态路由缺参 | 仅当前项目匹配成功的明确页面可进入离线预览，其他情况不调用 Runner 或模型，见 `tests/unit/mapped-page.test.mjs` |
 | R7 软登录、强制登录、改名与更换响应包装 | 真实页面显示姓名、角色和五条数据，撤回后可观察阻塞，额外写操作不匹配 |
 | R7 路由参数与查询、热切页、取消 | 复核真实叶子与路由参数，不使用前页正文或跨 owner 进度 |
 | R7 标题补查达限与错误摘要 | 不自动打开局部匹配，编译错误不被等待提示挤掉，不把完整页面和配置片段发给模型 |

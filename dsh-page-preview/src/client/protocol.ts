@@ -128,6 +128,18 @@ export const panelOpenReplySchema = z.strictObject({
   url: z.url().exactOptional(),
   diagnostics: z.array(panelDiagnosticSchema).max(16),
 })
+// 模块地图只允许已核实的工作区相对页面文件，禁止传入任意 OpenArgs。
+export const mappedPageSchema = z.strictObject({
+  expectedRealRoot: z.string().min(1).max(4096),
+  file: z.string().min(1).max(2048),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+})
+export const mappedReplySchema = panelOpenReplySchema.extend({
+  status: z.enum([...panelOpenReplySchema.shape.status.options,
+    'root_mismatch', 'session_busy', 'stale_page', 'panel_unavailable']),
+})
+export type MappedPage = z.infer<typeof mappedPageSchema>
+export type MappedReply = z.infer<typeof mappedReplySchema>
 export const panelRefreshReplySchema = z.strictObject({
   status: z.enum(['ok', 'error', 'not_found', 'busy', 'unsupported']),
   previewId: z.string().min(1).max(128),
@@ -163,6 +175,7 @@ const openRequestCodec = codec(z.strictObject({
   scenario: z.string().min(1).max(256).exactOptional(), catalog: z.boolean().exactOptional(),
   projectId: z.string().min(1).max(512), target: z.string().min(1).max(2048),
 }), 'PanelOpenRequest')
+const mappedCodec = codec(mappedPageSchema, 'MappedPage')
 const chooseRequestCodec = codec(panelChooseRequestSchema, 'PanelChooseRequest')
 const refreshRequestCodec = codec(z.strictObject({
   clearTemporary: z.literal(true).exactOptional(),
@@ -200,6 +213,13 @@ const spec = {
       cancellation: { parameter: 'signal' },
       result: codec(panelOpenReplySchema, 'PanelOpenReply'),
     },
+    'pagePreview/openMappedPage': {
+      service: 'pagePreview', invocation: { kind: 'direct' },
+      parameters: [sessionParameter,
+        { name: 'request', source: 'json', codec: mappedCodec, strictCodec: mappedCodec }],
+      cancellation: { parameter: 'signal' },
+      result: codec(mappedReplySchema, 'MappedReply'),
+    },
     'pagePreview/choose': {
       service: 'pagePreview', invocation: { kind: 'direct' },
       parameters: [sessionParameter,
@@ -236,6 +256,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
       open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
+      openMappedPage(sessionId: string, request: MappedPage, signal?: AbortSignal): Promise<RemoteResult<MappedReply>>
       choose(sessionId: string, request: PanelChooseRequest,
         signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
       refresh(sessionId: string, request: PanelRefreshRequest): Promise<RemoteResult<PanelRefreshReply>>

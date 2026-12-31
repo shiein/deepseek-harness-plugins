@@ -15,7 +15,7 @@ test('wire descriptors expose catalog/followV2/stop/open/choose/refresh under th
   assert.deepEqual(ids.sort(), [
     'dsh-page-preview#pagePreview/catalog', 'dsh-page-preview#pagePreview/choose',
     'dsh-page-preview#pagePreview/follow', 'dsh-page-preview#pagePreview/followV2',
-    'dsh-page-preview#pagePreview/open',
+    'dsh-page-preview#pagePreview/open', 'dsh-page-preview#pagePreview/openMappedPage',
     'dsh-page-preview#pagePreview/refresh', 'dsh-page-preview#pagePreview/stop',
   ])
   const follow = remoteInfo.descriptors.find(value => value.method === 'follow')
@@ -28,6 +28,9 @@ test('wire descriptors expose catalog/followV2/stop/open/choose/refresh under th
   const open = remoteInfo.descriptors.find(value => value.method === 'open')
   assert.equal(open?.mode, undefined)
   assert.deepEqual(open?.parameters.map(value => value.wire ?? value.name), ['sessionId', 'request'])
+  const mapped = remoteInfo.descriptors.find(value => value.method === 'openMappedPage')
+  assert.equal(mapped?.cancellation?.parameter, 'signal')
+  assert.deepEqual(mapped?.parameters.map(value => value.wire ?? value.name), ['sessionId', 'request'])
   const choose = remoteInfo.descriptors.find(value => value.method === 'choose')
   assert.equal(choose?.mode, undefined)
   assert.equal(choose?.cancellation?.parameter, 'signal')
