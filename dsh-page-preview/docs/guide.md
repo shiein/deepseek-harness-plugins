@@ -24,10 +24,11 @@
 
 ## 2. 第一次预览一个页面
 
-支持 DSH 命令服务的版本可以直接输入 `/page-review 预览应用中心界面`、`/page-review /apps`、
+支持 DSH 命令服务的版本可以直接输入 `/page-review`、`/page-review 预览应用中心界面`、`/page-review /apps`、
 `/page-review /dashboard`、`/page-review web/src/views/apps/index.vue` 或 `/page-review web:app-center`。
 Vue 页面标题可匹配路由表或视图顶部注释。Vue 和 React Router 的本地路由按声明匹配，支持具体参数、查询串和片段，例如 `/orders/42?view=open#detail`。
-使用路由预览会应用导航上下文。隔离预览需要相应的 `setup.navigate`，缺少绑定时会提示配置。多个匹配须明确指定项目或文件。
+使用路由预览会应用导航上下文。隔离预览需要相应的 `setup.navigate`，缺少绑定时会提示配置。
+命令留空、输入自然语言描述、静态未命中或匹配到多个页面时，会交给当前会话的 Agent 结合对话、最近改动与项目路由自行分析，再调用 `page_preview_open` 离线打开，同时保留 `--scenario`、`--verify` 与已指定的 `项目ID:` 约束。
 `项目ID:文件` 使用应用内相对路径；
 直接传文件使用工作区相对路径。`--scenario <场景 ID>`（或 `--scenario=<场景 ID>`）与 `--verify`
 可写在命令任意位置；结果会注明当前 Mock 场景，未传时依次回落到目标 `defaultScenario`

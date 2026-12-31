@@ -6,10 +6,14 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
+import { mountAgentLoopTestDependencies, mountAgentLoopTestHarness } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { LlmAdapter, ToolCallId, createUserMessage } from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import { default as CommandRuntime } from '@deepseek-ai/dsh-commands'
 import { installSessions, liveSession } from '../support/dsh.ts'
 import { resolveTarget } from '../../src/core/target/resolve.ts'
 import { registerPageReviewCommand, resolvePageReviewTarget } from '../../src/host/page-review.ts'
+import { registerTools } from '../../src/host/tools/index.ts'
 import { loadWorkspaceProjects } from '../../src/shared/config/projects.ts'
 import { installApproval } from '../support/execute-tool.ts'
 
@@ -69,7 +73,7 @@ test('review resolves Vue route titles and declared paths, IDs, and explicit fil
   assert.deepEqual(await resolvePageReviewTarget('web/src/Apps.vue', root), {
     target: { kind: 'file', path: 'web/src/Apps.vue' },
   })
-  assert.match(await resolvePageReviewTarget('任意未知页面', root), /找不到可静态定位/)
+  assert.equal((await resolvePageReviewTarget('任意未知页面', root)).kind, 'analyze')
 })
 
 test('review keeps shared-component paths, concrete params, query and fragment through target resolution', async t => {
@@ -84,7 +88,7 @@ test('review keeps shared-component paths, concrete params, query and fragment t
     assert.deepEqual(result.target.selector, { kind: 'route', path })
   }
   assert.match(await resolvePageReviewTarget('/apps/:id', root), /具体参数/)
-  assert.match(await resolvePageReviewTarget('/apps/missing/route', root), /找不到可静态定位/)
+  assert.equal((await resolvePageReviewTarget('/apps/missing/route', root)).kind, 'analyze')
 })
 
 test('review resolves React router routes and skips missing scenario value cleanly', async t => {
@@ -119,7 +123,229 @@ test('review matches a dynamic Vue page by its unique view header and preserves 
     projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' },
   })
   await put('web/src/views/other/Role.vue', rolePage)
-  assert.match(await resolvePageReviewTarget('预览角色管理界面', root), /匹配到多个页面/)
+  const ambiguous = await resolvePageReviewTarget('预览角色管理界面', root)
+  assert.equal(ambiguous.kind, 'analyze')
+  assert.deepEqual(ambiguous.candidates.sort(), ['web:src/views/other/Role.vue', 'web:src/views/system/role/index.vue'])
+})
+
+test('empty, scoped, prose and missing-file reviews ask for analysis, invalid input stays local', async t => {
+  const { root } = await setup(t)
+  for (const input of [
+    '', '  ', '--verify', '--scenario=ops', 'web: --verify', '刚改的权限管理页',
+    '帮我看看刚改的 Apps.vue', 'Apps.vue', 'src/Apps.vue',
+  ]) {
+    const resolved = await resolvePageReviewTarget(input, root)
+    assert.equal(resolved.kind, 'analyze', input)
+    assert.deepEqual(resolved.projects, [{ id: 'web', root: 'web' }], input)
+  }
+  const proseColon = await resolvePageReviewTarget('todo: 刚改的权限管理页', root)
+  assert.equal(proseColon.kind, 'analyze')
+  assert.equal(proseColon.selection, 'todo: 刚改的权限管理页')
+  assert.equal(proseColon.options.projectId, undefined)
+  assert.deepEqual(await resolvePageReviewTarget('web:src/Apps.vue', root), {
+    projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' },
+  })
+  for (const input of [
+    '--scenario', '--scenar', 'web://example.org', 'web:http://example.org',
+    'web:../../outside.vue', '/users/:id', 'a\nb', 'a'.repeat(1025),
+  ]) {
+    assert.equal(typeof await resolvePageReviewTarget(input, root), 'string', input)
+  }
+})
+
+test('real AgentLoop analyzes an implicit page and uses the scoped offline tool only in that turn', async t => {
+  const { root } = await setup(t)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  const commands = new CommandRuntime(ctx)
+  const opens = []
+  const requests = []
+  const registry = { async open(args, exec, offline) {
+    opens.push({ args, session: exec.agent.session.id, offline })
+    return { status: 'ok', diagnostics: [] }
+  } }
+  registerTools(ctx, registry)
+  registerPageReviewCommand(ctx, registry)
+  const driver = await mountAgentLoopTestHarness(ctx)
+  const target = { kind: 'file', path: 'src/Apps.vue' }
+  class ReviewModel extends LlmAdapter {
+    providerInfo(id) { return { id, name: id } }
+    async listModels(provider) { return [{ provider, id: 'local', name: 'Local' }] }
+    async *stream(request) {
+      requests.push(request)
+      if (requests.length === 1 || requests.length === 3) {
+        const block = { type: 'tool-call', id: ToolCallId('preview-' + requests.length),
+          name: 'page_preview_open', arguments: JSON.stringify({ target }) }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: '已检查工具结果' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.effect(() => ctx.llm.registerAdapter(['fixture'], new ReviewModel()))
+  const agent = await driver.create(SessionId('preview-ai'), { provider: 'fixture', model: 'local' }, { cwd: root })
+  const execute = line => commands.execute(agent, line, [], new AbortController().signal)
+  const outcome = await execute('/page-review web:刚调整的应用列表 --scenario ops --verify')
+  await agent.whenIdle()
+  assert.equal(outcome.result.kind, 'success')
+  assert.match(outcome.result.text, /Agent/)
+  assert.doesNotMatch(outcome.result.text, /已打开|已挂载/)
+  assert.equal(requests.length, 2)
+  const { messages, tools } = requests[0]
+  assert.ok(tools.some(tool => tool.name === 'page_preview_open'))
+  const prompts = messages.filter(m => m.source.kind === 'dsh-page-review-analysis')
+  assert.equal(prompts.length, 1)
+  assert.doesNotMatch(JSON.stringify(messages), /dsh-page-review-command/)
+  for (const term of ['刚调整的应用列表', 'page_preview_open', 'offline', 'web', 'ops', 'assertions']) {
+    assert.ok(prompts[0].content[0].text.includes(term), term)
+  }
+  assert.deepEqual(opens, [{ session: agent.id, offline: true,
+    args: { projectId: 'web', target, scenario: 'ops', waitFor: 'assertions' } }])
+  agent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '其他请求' }] }))
+  await agent.whenIdle()
+  assert.deepEqual(opens[1], { session: agent.id, offline: false, args: { target } })
+  assert.equal((await execute('/page-review /apps')).result.kind, 'success')
+  await agent.whenIdle()
+  assert.equal(requests.length, 4)
+  assert.equal(opens.length, 3)
+  assert.equal(opens[2].args.target.kind, 'route')
+  const empty = await execute('/page-review')
+  await agent.whenIdle()
+  assert.equal(empty.result.kind, 'success')
+  assert.equal(requests.length, 5)
+  assert.match(requests[4].messages.at(-1).content[0].text, /最近|改动/)
+  assert.equal(opens.length, 3)
+})
+
+test('active /page-review rejects conflicting open arguments and isolates other sessions', async t => {
+  const { root } = await setup(t)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  const commands = new CommandRuntime(ctx)
+  const opens = []
+  const toolResults = []
+  const registry = { async open(args, exec, offline) {
+    opens.push({ args, session: exec.agent.session.id, offline })
+    return { status: 'ok', diagnostics: [] }
+  } }
+  registerTools(ctx, registry)
+  registerPageReviewCommand(ctx, registry)
+  ctx.on('tools/result', (exec, result) => {
+    if (exec.name === 'page_preview_open') toolResults.push(result.value)
+    return undefined
+  })
+  const driver = await mountAgentLoopTestHarness(ctx)
+  const target = { kind: 'file', path: 'src/Apps.vue' }
+  const badCalls = [
+    { target, offline: false },
+    { target, strategy: 'project' },
+    { target, strategy: 'attach' },
+    { target, projectId: 'other' },
+    { target, scenario: 'other' },
+    { target, waitFor: 'mount' },
+    { target, writeSetupTo: 'preview/setup.js' },
+  ]
+  let turnSteps = 0
+  class ConflictModel extends LlmAdapter {
+    providerInfo(id) { return { id, name: id } }
+    async listModels(provider) { return [{ provider, id: 'local', name: 'Local' }] }
+    async *stream(request) {
+      const isOther = request.messages.some(m => m.content.some(b => b.type === 'text' && b.text === '普通会话'))
+      if (isOther) {
+        if (request.messages.some(m => m.role === 'tool')) {
+          yield { type: 'text-delta', index: 0, text: 'done' }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+        const block = { type: 'tool-call', id: ToolCallId('other-open'),
+          name: 'page_preview_open', arguments: JSON.stringify({ target }) }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      turnSteps += 1
+      if (turnSteps <= badCalls.length) {
+        const block = { type: 'tool-call', id: ToolCallId('bad-' + turnSteps),
+          name: 'page_preview_open', arguments: JSON.stringify(badCalls[turnSteps - 1]) }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      if (turnSteps === badCalls.length + 1) {
+        const block = { type: 'tool-call', id: ToolCallId('good-open'),
+          name: 'page_preview_open', arguments: JSON.stringify({ target, offline: true }) }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: '已离线打开' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.effect(() => ctx.llm.registerAdapter(['fixture'], new ConflictModel()))
+  const reviewAgent = await driver.create(SessionId('review-a'), { provider: 'fixture', model: 'local' }, { cwd: root })
+  const otherAgent = await driver.create(SessionId('other-b'), { provider: 'fixture', model: 'local' }, { cwd: root })
+  const outcome = await commands.execute(
+    reviewAgent, '/page-review web:登录页 --scenario ops --verify', [], new AbortController().signal,
+  )
+  otherAgent.followup(createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: '普通会话' }] }))
+  await Promise.all([reviewAgent.whenIdle(), otherAgent.whenIdle()])
+  assert.equal(outcome.result.kind, 'success')
+  const rejected = toolResults.filter(v => v?.status === 'error')
+  assert.equal(rejected.length, badCalls.length)
+  for (const item of rejected) assert.equal(item.diagnostics[0].code, 'config_invalid')
+  assert.deepEqual(opens.find(item => item.session === reviewAgent.id), {
+    session: reviewAgent.id, offline: true,
+    args: { projectId: 'web', target, scenario: 'ops', waitFor: 'assertions' },
+  })
+  assert.deepEqual(opens.find(item => item.session === otherAgent.id), {
+    session: otherAgent.id, offline: false, args: { target },
+  })
+})
+
+test('analysis command drops stray runtime-context on late abort and settles cleanly on pre-step reject', async t => {
+  const { root } = await setup(t)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  const commands = new CommandRuntime(ctx)
+  installSessions(ctx)
+  const session = await liveSession(ctx, 'page-review-late-abort', root)
+  registerPageReviewCommand(ctx, { async open() { return { status: 'ok', diagnostics: [] } } })
+  const ac = new AbortController()
+  let queued
+  const agent = { id: session.id, ctx, session, whenIdle: () => new Promise(() => {}),
+    followup(message) { queued = message } }
+  const runtimeContext = createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'ctx' }] })
+  const pending = commands.execute(agent, '/page-review 未知页面', [], ac.signal)
+  const decision = await agentEvents(ctx, agent).waterfall('agent/pre-step', {
+    messages: [queued], turn: 1, step: 1,
+    modelSelection: { provider: 'fixture', model: 'unused' }, signal: new AbortController().signal,
+  }, async () => {
+    ac.abort()
+    return { kind: 'enter', messages: [queued, runtimeContext] }
+  })
+  assert.deepEqual(decision, { kind: 'enter', messages: [] })
+  await assert.rejects(pending, { name: 'AbortError' })
+
+  const pendingReject = commands.execute(agent, '/page-review 未知页面', [], new AbortController().signal)
+  const rejected = await agentEvents(ctx, agent).waterfall('agent/pre-step', {
+    messages: [queued], turn: 2, step: 1,
+    modelSelection: { provider: 'fixture', model: 'unused' }, signal: new AbortController().signal,
+  }, async () => ({ kind: 'reject' }))
+  assert.deepEqual(rejected, { kind: 'reject' })
+  assert.equal((await pendingReject)?.result.kind, 'error')
 })
 
 test('native review executes exactly one open inside an auditable turn and consumes its model input', async t => {

@@ -8,7 +8,7 @@ import { stopTool } from './stop.ts'
 import { writeScenarioTool } from './write-scenario.ts'
 
 export function registerTools(ctx: Context, registry: SessionRegistry) {
-  ctx.tools.register(openTool(registry))
+  ctx.tools.register(openTool(registry, ctx))
   ctx.tools.register(statusTool(registry))
   ctx.tools.register(refreshTool(registry))
   ctx.tools.register(captureTool(registry))

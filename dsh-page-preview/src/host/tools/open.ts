@@ -10,12 +10,24 @@
  * Phase 0 已验证协作取消；原生产品中的耗时/截止时间仍须在安装验收时核对。
  */
 
+import type { Context } from '@deepseek-ai/cordis'
+import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { DiagnosticCode } from '../../shared/errors.ts'
 import { renderResult, toJson } from '../output.ts'
+import type { ReviewOptions } from '../page-review.ts'
 import type { SessionRegistry } from '../session-registry.ts'
 import { targetParameterSchema } from './target-schema.ts'
 
-export function openTool(registry: SessionRegistry) {
+export function openTool(registry: SessionRegistry, ctx: Context) {
+  // 只约束实际进入模型请求的命令轮次，普通工具调用继续使用原有项目策略。
+  const reviews = new WeakMap<Session, ReviewOptions>()
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'turn/start' || event.type === 'turn/end') reviews.delete(session)
+    if (event.type === 'user/message' && event.data.source.kind === 'dsh-page-review-analysis') {
+      reviews.set(session, event.data.source.options)
+    }
+  })
   return defineTool({
     name: 'page_preview_open',
     description:
@@ -73,6 +85,21 @@ export function openTool(registry: SessionRegistry) {
     },
     async execute(args, exec) {
       const { offline, ...request } = args
+      const review = exec.agent && reviews.get(exec.agent.session)
+      if (review) {
+        const conflict = (['projectId', 'scenario', 'waitFor'] as const).some(key =>
+          review[key] !== undefined && request[key] !== undefined && review[key] !== request[key])
+        const unsafeStrategy = request.strategy === 'project' || request.strategy === 'attach'
+        if (conflict || offline === false || unsafeStrategy || request.writeSetupTo !== undefined) {
+          return toJson({ status: 'error', diagnostics: [{
+            code: DiagnosticCode.configInvalid, phase: 'resolve',
+            message: 'Preview arguments conflict with the active /page-review command.',
+            hint: 'Retry page_preview_open with the requested project, scenario and waitFor, ' +
+              'offline:true and no writes.',
+          }] })
+        }
+        return toJson(await registry.open({ ...request, ...review }, exec, true))
+      }
       return toJson(await registry.open(request, exec, offline === true))
     },
   })
