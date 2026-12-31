@@ -84,11 +84,26 @@ export const panelSuggestionSchema = z.strictObject({
     target: z.string().min(1).max(2048),
   }).exactOptional(),
 })
+export const pendingCandidateSchema = z.strictObject({
+  candidateId: z.string().min(1).max(64),
+  projectId: z.string().min(1).max(512),
+  label: z.string().min(1).max(512),
+  reason: z.string().min(1).max(256).exactOptional(),
+})
+export type PendingCandidate = z.infer<typeof pendingCandidateSchema>
 export const pendingRequestSchema = z.strictObject({
   requestId: z.uuid(), startedAt: z.int().nonnegative(),
-  stage: z.enum(['resolve', 'plan', 'approval', 'start', 'observe']),
+  stage: z.enum(['resolve', 'choose', 'plan', 'approval', 'start', 'observe']),
+  targetLabel: z.string().min(1).max(256).exactOptional(),
+  candidates: z.array(pendingCandidateSchema).max(3).exactOptional(),
+  expiresAt: z.int().nonnegative().exactOptional(),
 })
 export type PendingRequest = z.infer<typeof pendingRequestSchema>
+export const panelChooseRequestSchema = z.strictObject({
+  requestId: z.uuid(),
+  candidateId: z.string().min(1).max(64),
+})
+export type PanelChooseRequest = z.infer<typeof panelChooseRequestSchema>
 export const panelSnapshotSchema = z.strictObject({
   pendingRequest: pendingRequestSchema.exactOptional(),
   previews: z.array(panelPreviewSchema).max(64),
@@ -148,6 +163,7 @@ const openRequestCodec = codec(z.strictObject({
   scenario: z.string().min(1).max(256).exactOptional(), catalog: z.boolean().exactOptional(),
   projectId: z.string().min(1).max(512), target: z.string().min(1).max(2048),
 }), 'PanelOpenRequest')
+const chooseRequestCodec = codec(panelChooseRequestSchema, 'PanelChooseRequest')
 const refreshRequestCodec = codec(z.strictObject({
   clearTemporary: z.literal(true).exactOptional(),
   variant: variantSchema.exactOptional(),
@@ -184,6 +200,14 @@ const spec = {
       cancellation: { parameter: 'signal' },
       result: codec(panelOpenReplySchema, 'PanelOpenReply'),
     },
+    'pagePreview/choose': {
+      service: 'pagePreview', invocation: { kind: 'direct' },
+      parameters: [sessionParameter,
+        { name: 'request', source: 'json', codec: chooseRequestCodec, strictCodec: chooseRequestCodec }],
+      // R7：候选选择走真实审批与离线 open，保留 transport 取消信号。
+      cancellation: { parameter: 'signal' },
+      result: codec(panelOpenReplySchema, 'PanelOpenReply'),
+    },
     'pagePreview/refresh': {
       service: 'pagePreview', invocation: { kind: 'direct' },
       parameters: [sessionParameter,
@@ -212,6 +236,8 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
       follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
       open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
+      choose(sessionId: string, request: PanelChooseRequest,
+        signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
       refresh(sessionId: string, request: PanelRefreshRequest): Promise<RemoteResult<PanelRefreshReply>>
     }
   }

@@ -1,7 +1,9 @@
 /** 面板纯逻辑（方案 §10）：Remote 绑定、行投影与可停止判定；不依赖 React，可独立单测。 */
 import type { RemoteResult, RemoteStreamHandle } from '@deepseek-ai/dsh-typert-protocol'
+import { DiagnosticCode } from '../shared/errors.ts'
 import type {
   Catalog,
+  PanelChooseRequest,
   PanelOpenReply,
   PanelPreview,
   PanelRefreshReply,
@@ -17,6 +19,8 @@ export interface PanelRemote {
   stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
   open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
   refresh(sessionId: string, request: PanelRefreshRequest): Promise<RemoteResult<PanelRefreshReply>>
+  /** R7 歧义候选选择（§4.3）：仅传 requestId/candidateId；旧版 Host 可缺省。 */
+  choose?(sessionId: string, request: PanelChooseRequest, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>
 }
 
 /** slots inject 返回给 body 的实例：所有 Remote 调用在此绑定面板所在会话。 */
@@ -27,6 +31,8 @@ export interface PanelController {
   readonly stop: (previewId: string) => Promise<RemoteResult<PanelStopReply>>
   /** R5-6：建议候选一键打开；点击即授权意图，执行指纹审批仍在 Host 走官方接缝。 */
   readonly open: (request: PanelSuggestionOpen, signal?: AbortSignal) => Promise<RemoteResult<PanelOpenReply>>
+  /** R7：点击歧义候选仅回传 requestId/candidateId；Host 未暴露该 RPC 时安全返回 unsupported。 */
+  readonly choose: (request: PanelChooseRequest, signal?: AbortSignal) => Promise<RemoteResult<PanelOpenReply>>
   readonly refresh: (request: PanelRefreshRequest) => Promise<RemoteResult<PanelRefreshReply>>
   /** 在 DSH Browser 页签中打开预览地址（Client UI 动作，不经 Host Remote）。 */
   readonly openInBrowser: (url: string) => void
@@ -42,6 +48,19 @@ export function createPanelController(remote: PanelRemote, sessionId: string,
     follow: signal => follow(sessionId, signal),
     stop: previewId => remote.stop(sessionId, previewId),
     open: (request, signal) => remote.open(sessionId, request, signal),
+    choose: (request, signal) => typeof remote.choose === 'function'
+      ? remote.choose(sessionId, request, signal)
+      : Promise.resolve({
+          ok: true,
+          value: {
+            status: 'unsupported',
+            diagnostics: [{
+              code: DiagnosticCode.unsupportedCapability,
+              phase: 'resolve',
+              message: 'Host does not support pagePreview/choose',
+            }],
+          },
+        }),
     refresh: request => remote.refresh(sessionId, request),
     openInBrowser,
   }

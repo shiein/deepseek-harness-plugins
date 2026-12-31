@@ -480,3 +480,28 @@ test('R7 local title discovery never treats partial coverage as a unique match',
   assert.equal(result.kind, 'analyze')
   assert.equal(result.incomplete, true)
 })
+
+test('R7 keeps --verify and --scenario when an ambiguous title is resolved by a click', async t => {
+  const { root, put } = await setup(t)
+  for (const file of ['First', 'Second']) {
+    await put('web/src/views/' + file + '.vue', '<template><h1>报表</h1></template>')
+  }
+  const { SessionRegistry } = await import('../../src/host/session-registry.ts')
+  const session = { id: 'test' }
+  const { realpath } = await import('node:fs/promises')
+  const caller = { workspaceRoot: await realpath(root), ownerSessionId: session.id }
+  const registry = new SessionRegistry({ onMessage() {}, channelSecrets: () => [] }, async () => caller, { r7: true })
+  const attempt = t.mock.method(registry, 'openAttempt', async () => ({ status: 'ok', diagnostics: [] }))
+  const result = await registry.open({ intent: '报表 --scenario ops --verify', waitFor: 'mount' },
+    { signal: AbortSignal.timeout(5000) })
+  assert.equal(result.status, 'needs_selection', JSON.stringify(result))
+  assert.equal(attempt.mock.callCount(), 0)
+  const { requestId, candidates } = registry.pendingRequest(session.id)
+  assert.equal(candidates.length, 2)
+  const chosen = await registry.chooseCandidate(session, caller, { requestId, candidateId: candidates[1].candidateId })
+  assert.equal(chosen.status, 'ok', JSON.stringify(chosen))
+  const [request] = attempt.mock.calls[0].arguments
+  assert.equal(request.waitFor, 'assertions')
+  assert.equal(request.scenario, 'ops')
+  assert.equal(request.target.path, candidates[1].label)
+})

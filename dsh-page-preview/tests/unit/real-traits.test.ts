@@ -98,7 +98,7 @@ test('real-traits envelope: data-only fixtures cross the interceptor into the su
 // envelopeHint 给出 code:0 建议）→ write_scenario create → write_scenario {merge, applyTo}
 // → headless Chrome 进入成功分支显示 fixture 数据，未命中列表清空。证据为 headless Chrome，
 // 非 DSH 载体。
-for (const mode of ['baseline', 'optional', 'strict', 'renamed']) test(mode === 'baseline'
+for (const mode of ['baseline', 'optional', 'strict', 'renamed', 'on-mounted']) test(mode === 'baseline'
   ? 'real-traits one-round fill: status draft, apply fixtures and render the success branch in Chrome'
   : 'R7 real-traits with ' + mode + ' startup login',
   { skip, timeout: 180000 }, async t => {
@@ -170,6 +170,45 @@ for (const mode of ['baseline', 'optional', 'strict', 'renamed']) test(mode === 
         await writeFile(target, rename(await readFile(target, 'utf8')))
       }
     }
+    if (mode === 'on-mounted') {
+      const apiPath = join(f.input.appRoot, 'src/api/user.ts')
+      const api = await readFile(apiPath, 'utf8')
+      await writeFile(apiPath, api.replace("export function getMenuList() {\n  return getRequest('/api/menu/list')\n}",
+        "export function queryCatalog(params) {\n  return postRequest('/catalog/search', params)\n}\n"
+        + "export function querySecondary(params) {\n  return postRequest('/catalog/secondary', params)\n}"))
+      await writeFile(join(f.input.appRoot, 'src/views/HomeView.vue'), `<script setup lang="ts">
+import { ref, onMounted as mounted } from 'vue'
+import { getUserInfo, queryCatalog, querySecondary } from '/@/api/user.js'
+const userName = ref('')
+const roles = ref([])
+const menus = ref([])
+const secondary = ref([])
+const loadError = ref('')
+getUserInfo().then((data) => {
+  userName.value = data.name
+  roles.value = data.roles
+}).catch(() => { loadError.value = 'load-failed' })
+mounted(async () => {
+  const data = await queryCatalog({ page: 1 })
+  menus.value = data.records
+})
+mounted(() => {
+  querySecondary({ page: 1 }).then(data => { secondary.value = data.records })
+})
+</script>
+<template>
+  <article>
+    <p v-if="loadError" class="load-error">{{ loadError }}</p>
+    <template v-else>
+      <h1>real-traits {{ userName }}</h1>
+      <p class="roles">{{ roles.join(',') }}</p>
+      <ul><li v-for="item in menus" :key="item.id">{{ item.title }}</li></ul>
+      <ul class="secondary"><li v-for="item in secondary" :key="item.id">{{ item.title }}</li></ul>
+    </template>
+  </article>
+</template>
+`)
+    }
     await writeFile(path, entry)
     const release = registry.trackFollower(session.id)
     const chrome = await launchChrome(t)
@@ -191,6 +230,9 @@ for (const mode of ['baseline', 'optional', 'strict', 'renamed']) test(mode === 
     assert.match(body, /preview/)
     assert.match(body, /示例 5/)
     assert.doesNotMatch(body, /load-failed/)
+    if (mode === 'on-mounted') {
+      assert.equal(await chrome.evaluate('document.querySelectorAll("li").length'), 10)
+    }
     const info = await invoke('status', { previewId, detail: true }) as unknown as StatusResult
     assert.deepEqual(info.unmatched?.entries.filter(item => item.path !== '/favicon.ico') ?? [], [])
     assert.equal((await readFile(path, 'utf8')), entry)

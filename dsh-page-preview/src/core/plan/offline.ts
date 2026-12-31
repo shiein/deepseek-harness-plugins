@@ -29,19 +29,33 @@ function scriptKindOf(file: string, lang = ''): ts.ScriptKind {
   return ts.ScriptKind.JSX
 }
 
-export function parseScripts(file: string, text: string, parents = false): ts.SourceFile[] {
+export interface ParsedScript {
+  tree: ts.SourceFile
+  /** 仅 Vue SFC `<script setup>` 块为 true；普通 `<script>` 与非 `.vue` 文件均为 false。 */
+  setup: boolean
+}
+
+export function parseScriptBlocks(file: string, text: string, parents = false): ParsedScript[] {
   const opts: ts.CreateSourceFileOptions = {
     languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
   }
-  if (!/\.vue$/i.test(file)) return [ts.createSourceFile(file, text, opts, parents, scriptKindOf(file))]
+  if (!/\.vue$/i.test(file)) {
+    return [{ tree: ts.createSourceFile(file, text, opts, parents, scriptKindOf(file)), setup: false }]
+  }
   let scripts
   try { scripts = parseVueSfc(text).scripts } catch { return [] }
   const inline = scripts.filter(block => block.src === undefined)
   if (!inline.length && !/<(?:template|script|style)\b/i.test(text)) {
-    return [ts.createSourceFile(file + '.ts', text, opts, false, ts.ScriptKind.TS)]
+    return [{ tree: ts.createSourceFile(file + '.ts', text, opts, false, ts.ScriptKind.TS), setup: false }]
   }
-  return inline.map((block, index) =>
-    ts.createSourceFile(file + '#' + index, block.source, opts, parents, scriptKindOf(file, block.lang)))
+  return inline.map((block, index) => ({
+    tree: ts.createSourceFile(file + '#' + index, block.source, opts, parents, scriptKindOf(file, block.lang)),
+    setup: block.setup,
+  }))
+}
+
+export function parseScripts(file: string, text: string, parents = false): ts.SourceFile[] {
+  return parseScriptBlocks(file, text, parents).map(block => block.tree)
 }
 
 export function walkAst(root: ts.Node, visit: (node: ts.Node) => void): void {

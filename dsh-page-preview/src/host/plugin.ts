@@ -20,6 +20,7 @@ import { PanelService } from './panel-service.ts'
 import { ImpactService } from './impact-service.ts'
 import { registerTools } from './tools/index.ts'
 import { TurnTracker } from './turn-tracker.ts'
+import { chooseApprovalTurn } from './choose-approval.ts'
 import { requestExecutionApproval } from './execution-approval.ts'
 import { requestConfigWriteApproval, requestSetupWriteApproval } from './setup-write-approval.ts'
 import { registerPageReviewCommand } from './page-review.ts'
@@ -63,12 +64,16 @@ export function apply(ctx: Context, config: Config = {}) {
   const runner = new RunnerClient(config)
   // R3-4：影响分析服务——open 无 target / status suggestions / turn/end 分析共用同一份轮次状态。
   const impact = new ImpactService(dataDir === undefined ? {} : { dataDir })
+  const chooseApproval = config.r7 && dataDir !== undefined ? chooseApprovalTurn(ctx) : undefined
   const registry = new SessionRegistry(runner, undefined, {
     ...config,
     impact,
     triggerMode: config.trigger ?? DEFAULT_TRIGGER_MODE,
-    ...(dataDir === undefined ? {} : { requestApproval: (caller, project, exec, previous, generated) =>
-      requestExecutionApproval(ctx.get('approval'), dataDir, caller, project, exec, previous, generated) }),
+    ...(dataDir === undefined ? {} : { requestApproval: (caller, project, exec, previous, generated) => {
+      const approve = (current: ToolRunContext) =>
+        requestExecutionApproval(ctx.get('approval'), dataDir, caller, project, current, previous, generated)
+      return chooseApproval && exec.name === 'pagePreview/choose' ? chooseApproval(exec, approve) : approve(exec)
+    } }),
     fullAccess: exec => sessionHasFullAccess(ctx, exec),
     requestSetupWrite: (caller, projectId, file, exec) =>
       requestSetupWriteApproval(ctx.get('approval'), caller, projectId, file, exec),

@@ -1,20 +1,45 @@
 /** R7-2 只读两跳具名导入。入口和目标必须有实际调用，接口、请求层和消费形状必须相符。 */
 import ts from 'typescript'
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import { resolveProjectPath } from '../../shared/config/paths.ts'
 import { readProjectText } from '../../shared/profile.ts'
 import { readDeclaredTsPaths, resolveTsPathCandidates } from '../../shared/tsconfig-paths.ts'
 import { recipeSchema, type Recipe } from '../../shared/offline.ts'
-import { cleanReadPath, parseScripts, resolveImportedModule, walkAst } from './offline.ts'
+import { cleanReadPath, parseScriptBlocks, parseScripts, resolveImportedModule, walkAst } from './offline.ts'
+
+export interface NamedImportBinding {
+  specifier: string
+  name: string
+}
+
+export interface InitCallContext {
+  tree: ts.SourceFile
+  /** 入口文件（如 main.ts）启动链扫描为 true，组件扫描为 false。 */
+  startup: boolean
+  /** 仅 Vue SFC `<script setup>` 块为 true。 */
+  scriptSetup: boolean
+  /** 当前脚本块的非类型具名导入表（本地名 → 来源模块与导出名）。 */
+  bindings: ReadonlyMap<string, NamedImportBinding>
+}
+
+export type InitCallOrigin = 'top-level' | 'entry-startup' | 'vue-on-mounted'
 
 type Module = { file: string; tree: ts.SourceFile }
 const denied = /delete|remove|update|create|save|submit|logout|reset|upload|publish|mutate|rpc|graphql|write/i
 const changes =
   /cancel|pay|refund|approve|reject|close|revoke|clear|sync|archive|import|export|send|trigger|exec|dispatch/i
-const storage = /\b(?:localStorage|sessionStorage|indexedDB|cookie|credentials|authorization|setToken)\b/i
+const storage =
+  /localStorage|sessionStorage|indexedDB|cookie|credentials?|authorization|token|password|secret|api[_-]?key/i
+const mutation = /^(?:add|edit|modify|patch|insert|upsert|destroy|confirm|commit|post|login|grant|assign|bind)$/i
 const read = /^(?:get|query|search|fetch|list|load|read|find)/i
 
-function imports(tree: ts.SourceFile) {
-  const names = new Map<string, { specifier: string; name: string }>()
+function writeOperation(name: string) {
+  return denied.test(name) || changes.test(name) || /sign[-_]?in/i.test(name)
+    || name.replace(/([a-z])([A-Z])/g, '$1 $2').split(/[\W_]+/).some(word => mutation.test(word))
+}
+
+function imports(tree: ts.SourceFile): Map<string, NamedImportBinding> {
+  const names = new Map<string, NamedImportBinding>()
   for (const stmt of tree.statements) {
     if (!ts.isImportDeclaration(stmt) || !ts.isStringLiteral(stmt.moduleSpecifier)) continue
     const bindings = stmt.importClause?.namedBindings
@@ -38,7 +63,7 @@ function returned(body?: ts.Block) {
 }
 
 // 仅识别同一函数内的失败抛错和拆包，不从仓库中其它拦截器借用成功码。
-function transport(tree: ts.SourceFile, name: string) {
+function transport(tree: ts.SourceFile, name: string, mounted: boolean) {
   const wrapper = declaration(tree, name)
   const call = returned(wrapper?.body)
   if (!wrapper?.body || storage.test(wrapper.body.getText()) || !call
@@ -62,6 +87,10 @@ function transport(tree: ts.SourceFile, name: string) {
   const body = sender?.body
   const result = returned(body)
   if (!body || storage.test(body.getText())) return
+  // 挂载读取只接受直接透传，拒绝在包装层改写请求或另行发起操作。
+  if (mounted && ((method === 'POST' && wrapper.body.statements.length !== 1)
+    || body.statements.some(stmt => !ts.isVariableStatement(stmt) && !ts.isIfStatement(stmt)
+      && !ts.isReturnStatement(stmt)))) return
   if (!body.statements.some(stmt => ts.isVariableStatement(stmt) && stmt.declarationList.declarations.some(d => {
     const expr = d.initializer
     if (!expr || !ts.isAwaitExpression(expr) || !ts.isCallExpression(expr.expression)) return false
@@ -86,16 +115,92 @@ function transport(tree: ts.SourceFile, name: string) {
   return { method, wrapper: { key: check.left.name.text, success, payload: result.name.text } }
 }
 
-// 只接受顶层执行或由入口直接调用的初始化器。事件处理函数与 RPC 操作码不属于预览读取。
-function duringStartup(call: ts.CallExpression, tree: ts.SourceFile, startup: boolean) {
+function bindingHasName(name: ts.BindingName, target: string): boolean {
+  if (ts.isIdentifier(name)) return name.text === target
+  if (ts.isObjectBindingPattern(name) || ts.isArrayBindingPattern(name)) {
+    return name.elements.some(element => !ts.isOmittedExpression(element) && bindingHasName(element.name, target))
+  }
+  return false
+}
+
+function declaresLocalName(statement: ts.Statement, target: string): boolean {
+  if (ts.isVariableStatement(statement)) {
+    return statement.declarationList.declarations.some(declaration => bindingHasName(declaration.name, target))
+  }
+  return (ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement))
+    && statement.name?.text === target
+}
+
+/** 静态保守检查局部遮蔽；只在调用词法祖先的块、函数参数和 catch 绑定中查找。 */
+function isShadowedIdentifier(node: ts.Node, target: string, localOnly = false): boolean {
+  for (let current = node; current.parent; current = current.parent) {
+    const parent = current.parent
+    if (localOnly && ts.isSourceFile(parent)) break
+    if (ts.isFunctionLike(parent)) {
+      if ((ts.isFunctionExpression(parent) || ts.isFunctionDeclaration(parent))
+        && parent.name?.text === target) return true
+      if (parent.parameters.some(parameter => bindingHasName(parameter.name, target))) return true
+    }
+    if (ts.isBlock(parent) || ts.isSourceFile(parent)) {
+      if (parent.statements.some(statement => declaresLocalName(statement, target))) return true
+    }
+    if (ts.isCatchClause(parent) && parent.variableDeclaration
+      && bindingHasName(parent.variableDeclaration.name, target)) return true
+  }
+  return false
+}
+
+/**
+ * 判定调用是否位于 Vue 3 `<script setup>` 中直接导入自 `'vue'` 的 `onMounted` 初始化回调内。
+ * 只接受顶层 `onMounted(fn)`，且 API 调用直接位于该回调的初始化语句或表达式主体；
+ * 事件回调、其它嵌套函数、非 vue 包装和局部遮蔽都不算首屏初始化。
+ */
+export function isVueOnMountedInitCall(call: ts.CallExpression, context: InitCallContext): boolean {
+  if (!context.scriptSetup || context.startup || !ts.isIdentifier(call.expression)) return false
+  if (isShadowedIdentifier(call, call.expression.text)) return false
+  let callback: ts.ArrowFunction | ts.FunctionExpression | undefined
+  for (let node: ts.Node | undefined = call.parent; node; node = node.parent) {
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      callback = node
+      break
+    }
+    if (ts.isFunctionLike(node) || node === context.tree) return false
+  }
+  if (!callback?.body || callback.asteriskToken || callback.parameters.length) return false
+  const mounted = callback.parent
+  if (!ts.isCallExpression(mounted) || mounted.arguments.length !== 1 || mounted.arguments[0] !== callback) return false
+  if (!ts.isIdentifier(mounted.expression) || isShadowedIdentifier(mounted, mounted.expression.text)) return false
+  const lifecycle = context.bindings.get(mounted.expression.text)
+  if (lifecycle?.specifier !== 'vue' || lifecycle.name !== 'onMounted') return false
+  if (!ts.isExpressionStatement(mounted.parent) || mounted.parent.parent !== context.tree) return false
+  const parent = call.parent
+  if (ts.isAwaitExpression(parent) && ts.isVariableDeclaration(parent.parent)) {
+    const statement = parent.parent.parent.parent
+    return ts.isVariableStatement(statement) && statement.parent === callback.body
+  }
+  if (!ts.isPropertyAccessExpression(parent) || parent.name.text !== 'then'
+    || !ts.isCallExpression(parent.parent)) return false
+  let chain = parent.parent
+  const next = chain.parent
+  if (ts.isPropertyAccessExpression(next) && next.name.text === 'catch'
+    && ts.isCallExpression(next.parent)) chain = next.parent
+  return chain === callback.body || (ts.isExpressionStatement(chain.parent) && chain.parent.parent === callback.body)
+}
+
+// 只接受顶层执行、入口直接调用初始化器，或 Vue 3 `<script setup>` 中 `onMounted` 初始化调用。
+// 事件处理函数与 RPC 操作码不属于预览读取。
+export function classifyInitCall(call: ts.CallExpression, context: InitCallContext): InitCallOrigin | undefined {
+  if (isVueOnMountedInitCall(call, context)) return 'vue-on-mounted'
   for (let n: ts.Node = call; n.parent; n = n.parent) {
     if (!ts.isFunctionLike(n)) continue
-    if (!ts.isFunctionDeclaration(n) || n.parent !== tree || !n.name) return false
+    if (!ts.isFunctionDeclaration(n) || n.parent !== context.tree || !n.name) return undefined
     const name = n.name.text
-    return startup && tree.statements.some(s => ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
+    const invoked = context.startup && context.tree.statements.some(s =>
+      ts.isExpressionStatement(s) && ts.isCallExpression(s.expression)
       && s.expression.expression.getText() === name && !s.expression.arguments.length)
+    return invoked ? 'entry-startup' : undefined
   }
-  return true
+  return 'top-level'
 }
 
 function postKeys(call: ts.CallExpression, request: ts.CallExpression, fn: ts.FunctionDeclaration) {
@@ -114,8 +219,51 @@ function postKeys(call: ts.CallExpression, request: ts.CallExpression, fn: ts.Fu
   return keys.length ? keys.sort() : undefined
 }
 
-function consumption(call: ts.CallExpression, source: string) {
-  source = /<template\b[^>]*>([\s\S]*)<\/template>/i.exec(source)?.[1] ?? ''
+function walkConsumptionScope(root: ts.Node, visit: (node: ts.Node) => void): void {
+  const walk = (node: ts.Node): void => {
+    visit(node)
+    if (ts.isFunctionLike(node)) return
+    node.forEachChild(walk)
+  }
+  walk(root)
+}
+
+/** 字段须在对应列表的渲染范围内使用，注释、事件属性和其他循环的同名变量都不作证据。 */
+function templateLists(source: string) {
+  const lists = new Map<string, Set<string>>()
+  const fieldsFor = (name: string) => {
+    if (!lists.has(name)) lists.set(name, new Set())
+    return lists.get(name)!
+  }
+  type Loop = { member: RegExp; fields: Set<string> }
+  function visit(node: DefaultTreeAdapterTypes.ChildNode, loop?: Loop, table?: string) {
+    const collect = (expression: string) => {
+      if (loop) for (const match of expression.matchAll(loop.member)) loop.fields.add(match[1]!)
+    }
+    if ('value' in node) {
+      for (const match of node.value.matchAll(/\{\{([\s\S]*?)\}\}/g)) collect(match[1]!)
+    }
+    if (!('tagName' in node) || ['script', 'style'].includes(node.tagName)) return
+    const attrs = Object.fromEntries(node.attrs.map(attr => [attr.name, attr.value.trim()]))
+    if (attrs['v-for'] !== undefined) {
+      const binding = /^\(?(\w+)(?:\s*,\s*\w+\))?\s+in\s+(\w+)$/.exec(attrs['v-for'])
+      loop = binding ? { fields: fieldsFor(binding[2]!), member: new RegExp('\\b' + binding[1] + '\\.(\\w+)', 'g') }
+        : undefined
+    }
+    for (const attr of node.attrs) {
+      if (/^(?::|v-bind:|v-text$)/.test(attr.name)) collect(attr.value)
+    }
+    table = attrs[':data'] ?? attrs['v-bind:data'] ?? table
+    if (table && node.tagName.endsWith('column') && attrs.prop) fieldsFor(table).add(attrs.prop)
+    for (const child of ('content' in node ? node.content : node).childNodes) visit(child, loop, table)
+  }
+  for (const node of parseFragment(source).childNodes) {
+    if ('content' in node && node.tagName === 'template') visit(node)
+  }
+  return lists
+}
+
+function consumption(call: ts.CallExpression, lists: Map<string, Set<string>>, mounted: boolean) {
   const parent = call.parent
   let data: string
   let scope: ts.Node
@@ -132,23 +280,19 @@ function consumption(call: ts.CallExpression, source: string) {
   const fields = new Set<string>()
   let listKey: string | undefined
   let list = false
-  walkAst(scope, node => {
+  walkConsumptionScope(scope, node => {
     if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return
+    if (mounted && node !== scope && !(ts.isExpressionStatement(node.parent) && node.parent.parent === scope)) return
     const right = node.right
     const key = ts.isPropertyAccessExpression(right) && right.expression.getText() === data ? right.name.text : ''
     if (!key && right.getText() !== data) return
     if (['name', 'roles', 'permissions', 'id'].includes(key)) fields.add(key)
     if (key && !/^(list|records|rows|items|results)$/.test(key)) return
     const target = node.left.getText().replace(/\.value$/, '')
-    if (!/^\w+$/.test(target)) return
-    const pattern = 'v-for=["\\\']\\s*\\(?(\\w+)(?:\\s*,\\s*\\w+\\))?\\s+in\\s+' + target + '\\s*["\\\']'
-    const binding = new RegExp(pattern).exec(source)
-    if (binding) {
-      const member = new RegExp('\\b' + binding[1] + '\\.(\\w+)', 'g')
-      for (const match of source.matchAll(member)) fields.add(match[1]!)
-    } else if (new RegExp(':data=["\\\']' + target + '["\\\']').test(source)) {
-      for (const match of source.matchAll(/<[^<>]*column\b[^<>]*\bprop=["'](\w+)["']/g)) fields.add(match[1]!)
-    } else return
+    if (!/^\w+$/.test(target) || (mounted && isShadowedIdentifier(node, target, true))) return
+    const members = lists.get(target)
+    if (!members?.size) return
+    for (const field of members) fields.add(field)
     listKey = key || undefined
     list = true
   })
@@ -190,9 +334,11 @@ export async function inferRecipes(root: string, file: string, source: string, e
   }
   const result = new Map<string, Recipe | null>()
   async function scan(from: string, text: string, startup: boolean) {
-    for (const tree of parseScripts(from, text, true)) {
+    let lists: ReturnType<typeof templateLists> | undefined
+    for (const { tree, setup } of parseScriptBlocks(from, text, true)) {
       if (storage.test(tree.text)) return false
       const bindings = imports(tree)
+      const initContext: InitCallContext = { tree, startup, scriptSetup: setup, bindings }
       const calls: ts.CallExpression[] = []
       walkAst(tree, n => {
         countEndpoint(n)
@@ -214,19 +360,27 @@ export async function inferRecipes(root: string, file: string, source: string, e
         if (!read.test(ref.name) || denied.test(ref.name) || !fn.body || fn.body.statements.length !== 1) continue
         const binding = imports(api.tree).get(request.expression.text)
         const mod = binding && await load(api.file, binding.specifier)
-        const http = binding && mod && transport(mod.tree, binding.name)
+        const initOrigin = classifyInitCall(call, initContext)
+        const mounted = initOrigin === 'vue-on-mounted'
+        const http = binding && mod && transport(mod.tree, binding.name, mounted)
         if (!http) continue
         const key = http.method + ':' + path.text
         const bodyKeys = http.method === 'POST' ? postKeys(call, request, fn) : undefined
-        if (http.method === 'POST' && (!bodyKeys || !duringStartup(call, tree, startup)
-          || changes.test(ref.name) || changes.test(path.text))) {
+        const unsafePost = http.method === 'POST' && (!bodyKeys || changes.test(ref.name) || changes.test(path.text))
+        if (!initOrigin || unsafePost
+          || (mounted && [ref.name, call.expression.getText(), path.text].some(writeOperation))) {
           result.set(key, null)
           continue
         }
         const shape = startup
           ? ts.isAwaitExpression(call.parent) && ts.isExpressionStatement(call.parent.parent)
             && /(?:login|auth|session|identity)/i.test(ref.name) ? { kind: 'bootstrap', fields: [] } : undefined
-          : consumption(call, text)
+          : consumption(call, lists ??= templateLists(text), mounted)
+        if (mounted && (shape?.kind !== 'list'
+          || (http.method === 'POST' && !bodyKeys?.some(key => /^(page|pageSize|pageNo|limit|offset)$/i.test(key))))) {
+          result.set(key, null)
+          continue
+        }
         const parsed = recipeSchema.safeParse({ ...shape, ...http, bodyKeys, path: path.text })
         const previous = result.get(key)
         const same = previous === undefined || JSON.stringify(previous) === JSON.stringify(parsed.data)

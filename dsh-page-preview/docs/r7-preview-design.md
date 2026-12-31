@@ -174,9 +174,9 @@ Host 负责决策，Runner 拥有实际运行状态。所有项目代码仅在�
 
 命令结果承担文本总结。Host 收到请求立即发布 requestId、阶段、开始时间、脱敏目标名和最多 3 个候选，取得 previewId 后和真实预览关联。Client 在本次请求开始 150 ms 后仍无内容时展示当前阶段，计入已过去的时间，不在收到事件后再等 150 ms。阶段可为定位、待选择、预检、审批、编译、补数据、复核。取消、失败或替换时清理。
 
-现有 [PanelSnapshot](../src/client/protocol.ts#L86-L93) 使用严格 schema，[follow](../src/host/panel-service.ts#L33-L45) 依赖快照变化。保留旧流原样，新增版本化 `pagePreview/followV2`，把 `pendingRequest` 与预览快照分开发送。Host 阶段变化按 owner 唤醒订阅，不等 [Runner inspect](../src/host/session-registry.ts#L933-L945)。订阅重连先发当前请求，旧 requestId 的迟到状态不能覆盖新请求。没有 V2 时仅给文本和可复制命令，不能宣称有进度条。
+现有 [PanelSnapshot](../src/client/protocol.ts#L107-L115) 使用严格 schema，[follow](../src/host/panel-service.ts#L35-L75) 依赖快照变化。保留旧流原样，新增版本化 `pagePreview/followV2`，把 `pendingRequest` 与预览快照分开发送。Host 阶段变化按 owner 唤醒订阅，不等 [Runner inspect](../src/host/session-registry.ts#L1262)。订阅重连先发当前请求，旧 requestId 的迟到状态不能覆盖新请求。没有 V2 时仅给文本和可复制命令，不能宣称有进度条。
 
-点击候选只回传 requestId 和 candidateId。新增 `pagePreview/choose` 由 Host 校验会话、有效期和输入指纹，并以原请求的离线策略继续 open。复用同一预算，重复点击幂等。新增 `pagePreview/revertSimulation` 校验 previewId 和 revision，`pagePreview/clearAdaptationCache` 只接受当前会话的 projectId。三者返回状态和脱敏诊断，禁止接受目录或脚本。
+点击候选只回传 requestId 和 candidateId。新增 `pagePreview/choose` 由 Host 校验会话、owner、工作区、120 秒有效期、请求代次、防重放和输入/来源指纹，并以原请求的离线策略继续 open。原请求的 scope、strategy、requirements、scenario、waitFor 与 viewport 不变，执行审批和取消语义复用同一 open 路径。原轮次结束后若需要审批，由同一会话的 Agent 在正式轮次内请求审批，不向模型转发占位消息。动态路由缺少具体参数时不提供点选，Host 不猜值。新请求替换、过期、跨 owner 或来源变化都必须拒绝，重复点击幂等且不得重复启动。后续计划用 `pagePreview/revertSimulation` 校验 previewId 和 revision，`pagePreview/clearAdaptationCache` 只接受当前会话的 projectId。三者返回状态和脱敏诊断，禁止接受目录或脚本。
 
 ## 5. 让真实页面脱离业务系统
 
@@ -205,6 +205,7 @@ Host 负责决策，Runner 拥有实际运行状态。所有项目代码仅在�
 槽位由本地证据产生，例如 `query2` 已绑定当前项目的 `POST /orders/search`、所需 query/body 匹配、响应包装及 `data.records` 路径。模型无权填写 URL、文件、请求头、凭据或任意代码。首版仅处理本地 GET 与有调用证据的本地 POST。POST 需区分只读查询、预览身份初始化与业务写入，未知类型和真实写入都不自动应答。登录模拟凭证只能由本地身份适配器在隔离上下文内产生，不接收、不复制真实 token。
 
 - 本地提取页面实际消费的字段、类型、必要枚举、列表列和分页，复用 [call-site-context](../src/scenario/call-site-context.ts) 与 [envelope-hint](../src/scenario/envelope-hint.ts)。首轮只追踪目标、初始化器和直接调用链，最多 2 跳、16 个模块、512 KiB，命中缓存可复用。更深调用按本轮未命中定位，不为每个请求重新扫描项目。
+- Vue 3 `<script setup>` 的首屏初始化链包括组件顶层 `onMounted(fn)` 回调中直接发起的读取，支持常见的 `const data = await query(...)` 和 `query(...).then(...)` 消费形状；`onMounted` 必须在同一 `<script setup>` 块中直接具名导入自 `vue`（允许本地别名）。普通 `<script>`、非 vue 包装、事件或其它嵌套函数、局部同名遮蔽、写入、无模板/控件消费证据的调用都不得自动模拟。复杂生命周期组合、Store、Axios 拦截器和关联 ID 仍按缺口处理。
 - 生效顺序为已配置的场景和项目绑定、唯一可用的项目示例、经过验证的合成配方、本次基于明确证据的推断。保持原处理器优先级，来源冲突就保留配置并报告。只展开一次包装。支持嵌套对象、数组、分页和字典引用，固定种子生成默认 5 行，关联 ID 一致。
 - 每次最多 16 个槽位、单槽 16 KiB、总计 64 KiB 的物化 JSON，拒绝原型污染、脚本、事件属性、敏感字段和超限数据。额度不足缩减非关键行数后重新校验，必填结构不完整就不应用。未命中保持 `unmatched_request`，不转发真实后端，不返回万能成功包。
 - 仅替换内存数据时使用 [ScenarioUpdate](../src/shared/scenario-update.ts#L1-L18) 的原子更新思路。首屏前置槽位必须在首次入口执行前可用，后补时清理该文档实例并完整重载，不能只局部改表格 DOM。

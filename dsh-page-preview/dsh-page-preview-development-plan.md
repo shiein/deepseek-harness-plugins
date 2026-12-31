@@ -192,6 +192,7 @@ flowchart TD
 | --- | --- |
 | 工具与审批 | SDK 源码与测试。用 `tools.setRoot(new NativeToolRegistry())` 安装测试用原生注册表，`tools.execute` 自建执行管线。插件仍向宿主注册六个工具。审批服务、取消、拒绝及 `/page-review` 活动轮次见 `tests/unit/execution-approval.test.mjs` 与 `page-review.test.mjs`。 |
 | 会话 | 类型与实测。`dsh-session` 提供接口，`dsh-session-store` 提供实现。开发探针使用内存日志和 `prepare → enter → announce`，测试使用官方 `createLiveSession`。产品继续按 `sessions.get` 与 `session.header.cwd` 确认身份和工作区。 |
+| R7 候选审批 | 锁定版 0.4.0-rc.1 的 Agent Loop 和 ApprovalService 本地实测。仅需询问时为同一 Agent 排入空 followup，在 agent/pre-step 完成审批并消费消息。拒绝、取消和批准期间改源均未启动预览，模型调用为零。桌面弹窗未验收。 |
 | 面板 | 对照新版 Browser 源码，将槽位注册的清理函数交给 `scope.effect`。构建产物在模拟客户端服务下核对了五个 Remote 描述符、挂载和卸载。新版桌面 UI 未实测。 |
 | Client 启动 | 对照 `0.4.0-rc.1` 类型和 `tests/unit/client-apply.test.ts`。挂载 Remote 后注入 `remote.pagePreview`，按 `sidebarRight.mounted` 的会话 ID 跟随。自动展示和面板共享订阅，启动无需等待 `sessions.refresh()`。开发探针调用 `openSession` 的历史要求仍限于该探针。 |
 | Windows | Node 24.22.3 下通过插件入口调用静态预览，HTTP 返回样本内容并可停止。实测端口归属使用系统 `netstat.exe -ano` 的数字端点和 PID，静态服务另核对 nonce。 |
@@ -236,7 +237,7 @@ flowchart TD
 
 ### 4.2 工具契约
 
-R7 试用时，open 的 intent 与 target 互斥，可按本地标题、项目内文件或路由定位。同名或缺少路由参数沿用 needs_selection 和 ambiguous_target。只允许离线且不写 setup。PreviewSummary.presentation 和 PageTextObservation.presentation 可选，取 pending、visible、partial、blocked、unknown。R7 open 仅给模型短摘要，结构化结果及 status 的详细诊断保留。refresh 的 sample 新增 original，用于撤回自动响应、props 和 temporary。打开被取消时返回 preview_cancelled，不记为执行故障。
+R7 试用时，open 的 intent 与 target 互斥，可按本地标题、项目内文件或路由定位。同名本地歧义在 needs_selection 之外向 followV2 发布最多 3 个脱敏候选；`pagePreview/choose` 只接受 requestId/candidateId，Host 复核 owner、工作区、120 秒有效期、来源指纹、请求代次和重复点击后按原 scope/strategy/requirements/scenario/waitFor/viewport 继续离线 open。缺少路由参数沿用 ambiguous_target，不猜值。只允许离线且不写 setup。PreviewSummary.presentation 和 PageTextObservation.presentation 可选，取 pending、visible、partial、blocked、unknown。R7 open 仅给模型短摘要，结构化结果及 status 的详细诊断保留。refresh 的 sample 新增 original，用于撤回自动响应、props 和 temporary。打开被取消时返回 preview_cancelled，不记为执行故障。
 
 离线隔离预览的 PreviewSummary.offline 返回 access、sample、reveal、choices、login、overlay。refresh 仅修改显式指定的模拟选项。temporary 是最长 32768 字符的 JSON 字符串，支持 props 和最多 32 个本地 GET 的 path/body。传 "{}" 清除。完整调用见 docs/guide.md。
 
@@ -433,7 +434,7 @@ iframe 中加载的 `127.0.0.1:<port>` 与 DSH Client 是否同站，取决于 C
 
 ### 6.2 执行计划与预检
 
-R7 在 Vue 3 + Vite 的 PreviewPlan 中可选 memoryRoute（声明路径与标题）和 offline.assist（版本 1、受限数据配方、动态 GET 前缀）。导航保留原 route，复核实际文件和静态路由。生成 setup 的内存路由安装纳入执行指纹。Runner 按原始源码重算配方，不接受模型生成的代码或任意 POST。
+R7 在 Vue 3 + Vite 的 PreviewPlan 中可选 memoryRoute（声明路径与标题）和 offline.assist（版本 1、受限数据配方、动态 GET 前缀）。受限数据配方可覆盖 `<script setup>` 顶层 vue `onMounted` 初始化器中直接的只读 async/await 或 `.then` 分页查询，拒绝普通 script、嵌套事件/函数、同名遮蔽、无消费证据和写语义。导航保留原 route，复核实际文件和静态路由。生成 setup 的内存路由安装纳入执行指纹。Runner 按原始源码重算配方，不接受模型生成的代码或任意 POST。
 
 离线 isolated 计划的 offline 保存目标静态读取得到的权限、角色、指令、props、登录依赖、弹窗和 GET 线索及 variant。受 setup 或 roles 管理时不注入模拟身份。静态模式不承诺组件状态控制。
 
@@ -666,7 +667,7 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ## 7. 场景、权限与数据 Mock
 
-R7 在入口执行前本地物化少量身份、列表响应。仅具备静态调用、请求封装、参数及消费证据的请求可用。保留项目绑定优先级和静态写入提示。动态 GET 只在本轮已有的项目示例中绑定一个确切路径。普通 temporary 的 JSON 限制不变。见[实施范围](docs/evidence/2026-12-31-r7.md)。
+R7 在入口执行前本地物化少量身份、列表响应。仅具备静态调用、请求封装、参数及消费证据的请求可用；`<script setup>` 首屏 `onMounted` 仅限 vue 直接导入、顶层初始化回调内的常见 async/await 与 `.then` 形状。保留项目绑定优先级和静态写入提示。动态 GET 只在本轮已有的项目示例中绑定一个确切路径。普通 temporary 的 JSON 限制不变。见[实施范围](docs/evidence/2026-12-31-r7.md)。
 
 ### 7.1 场景是数据，项目绑定负责转换
 
@@ -890,7 +891,7 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 
 ### 9.2 状态与所有权
 
-R7 按 owner 管理打开进度与取消，新显式请求取消前一打开等待，自动跟随不能抢占进行中的显式请求。presentation 是当前文档挂载后的独立内容观察，不提升 readiness、verification 或 freshness。复用原有 URL、文档序号、切页及场景失效机制。
+R7 按 owner 管理打开进度、歧义候选与取消，新显式请求取消前一打开等待并替换旧候选，自动跟随不能抢占进行中的显式请求。候选状态不落盘，随 owner、工作区、120 秒有效期、来源指纹和请求代次复核；重复点击幂等。presentation 是当前文档挂载后的独立内容观察，不提升 readiness、verification 或 freshness。复用原有 URL、文档序号、切页及场景失效机制。
 
 同一会话内的 Vite 隔离预览可在执行批准、配置、场景、工具链和就绪条件等相容时复用 Worker 切页。
 Runner 提交切换后先发送内部事件 `retargeted { previewId, requestedId }`，再发布新页面的 `reachable` 状态。
@@ -1200,6 +1201,9 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 | R7 标题补查达限与错误摘要 | 不自动打开局部匹配，编译错误不被等待提示挤掉，不把完整页面和配置片段发给模型 |
 | R7 读取失败、页面跳走、配方改变 | 过滤表单显示部分内容，跳走撤销可见，改成功码后刷新提示重开，仍可撤回 |
 | R7 未授权的提交、操作码和动态 GET | 不推断提交及未知 RPC，每代最多绑定一个有确切项目示例的动态读取 |
+| R7 歧义候选重复点击、过期、跨 owner、来源变化或新请求替换 | 同一候选至多启动一次，不同候选不共享结果。自动跟随不替换待选请求。拒绝过期、跨 owner 或工作区、旧代次、缺参路由、配置及登记路由源码变化，摘要不含查询值 |
+| R7 空闲会话点选需要审批的目标 | 官方审批事件位于活动轮次内，不向模型发送占位消息。拒绝、取消、审批期间源码变化均不启动 |
+| R7 `<script setup>` 的 vue `onMounted` 列表 GET 和分页 POST | async/await 与 `.then` 只读列表可推断。拒绝非 vue、普通 script、事件、同名遮蔽、跨列表借用字段、凭据访问和写路径 |
 | 入口软链接改指新文件，或首次解析后才添加引用的 tsconfig | 下次预检重读入口、样式与配置。无 baseUrl 的 paths 相对声明文件解析 |
 | index.html 混排内联样式、相对路径样式表和打印样式 | 预览从应用根加载本地样式，保留级联顺序和媒体条件，跳过禁用和备选样式表 |
 | Vue 3 组件在 onMounted 中同步抛错 | 等待挂载钩子结束后再确认，发生错误只上报 target-mount-failed，保留原始错误 |

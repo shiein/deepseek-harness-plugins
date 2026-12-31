@@ -70,6 +70,100 @@ test('R7 refuses event login, RPC keys, token reads and managed setup', { skip: 
   assert.deepEqual((await offlineProfile(appRoot, config.project, plan, true)).assist?.recipes, [])
 })
 
+test('R7 infers paged POST queries inside direct vue onMounted initializers only',
+  { skip: integrationSkip }, async t => {
+  const fixture = await createRealTraitsFixture(testModules!)
+  t.after(fixture.cleanup)
+  const { appRoot } = fixture.input
+  const apiFile = join(appRoot, 'src/api/user.ts')
+  const viewFile = join(appRoot, 'src/views/HomeView.vue')
+  const api = await readFile(apiFile, 'utf8')
+  const appendedApi = api + "\nexport function queryOrders(params) {\n"
+    + "  return postRequest('/api/orders/search', params)\n}\n"
+  await writeFile(apiFile, appendedApi)
+  const view = (body: string, setup = true,
+    lifecycle = "import { onMounted as mounted } from 'vue'") => `<script${setup ? ' setup' : ''}>
+${lifecycle}
+import { ref } from 'vue'
+import { queryOrders } from '/@/api/user.js'
+const rows = ref([])
+${body}
+</script>
+<template><ul><li v-for="item in rows" :key="item.id">{{ item.title }}</li></ul></template>
+`
+  const infer = async (source: string) => {
+    await writeFile(viewFile, source)
+    return inferRecipes(appRoot, viewFile, source)
+  }
+  for (const body of [
+    'mounted(async () => {\n  const data = await queryOrders({ page: 1 })\n  rows.value = data.records\n})',
+    'mounted(() => {\n  queryOrders({ page: 1 }).then(data => { rows.value = data.records })\n})',
+    'mounted(() => queryOrders({ page: 1 }).then(data => { rows.value = data.records }))',
+  ]) {
+    const recipes = await infer(view(body))
+    assert.equal(recipes.length, 1, body)
+    assert.equal(recipes[0]?.method, 'POST')
+    assert.equal(recipes[0]?.path, '/api/orders/search')
+    assert.equal(recipes[0]?.kind, 'list')
+    assert.equal(recipes[0]?.listKey, 'records')
+    assert.deepEqual(recipes[0]?.bodyKeys, ['page'])
+    assert.deepEqual(recipes[0]?.fields, ['id', 'title'])
+  }
+
+  const then = 'queryOrders({ page: 1 }).then(data => { rows.value = data.records })'
+  const mounted = view('mounted(() => ' + then + ')')
+  const table = view('mounted(() => ' + then + '.catch(reportError))')
+    .replace(/<ul>.*<\/ul>/, '<data-grid :data="rows"><grid-column prop="title"/></data-grid>')
+  assert.deepEqual((await infer(table))[0]?.fields, ['title'])
+  const get = mounted.replaceAll('queryOrders', 'getMenuList').replace('{ page: 1 }', '')
+  assert.equal((await infer(get))[0]?.method, 'GET')
+  const negatives = [
+    get.replace('mounted(() =>', 'button.addEventListener("click", () =>'),
+    get.replace('script setup', 'script'),
+    get.replace('from \'vue\'', 'from \'./plugin\''),
+    view('mounted(() => { const rows = ref([]); ' + then + ' })'),
+    view('mounted(() => { if (false) ' + then + ' })'),
+    mounted.replace('data => {', 'data => () => {'),
+    mounted.replace('rows.value =', 'const secret = data.accessToken; rows.value ='),
+    mounted.replace('rows.value =', 'if (data.token) rows.value ='),
+    mounted.replace('page: 1', 'user: "someone"'),
+    mounted.replace('<ul>', '<!-- <ul>').replace('</ul>', '</ul> -->'),
+    mounted.replace(':key="item.id">{{ item.title }}', '@click="edit(item.id)">'),
+    mounted.replace(':key="item.id">{{ item.title }}', '></li><li v-for="item in other">{{ item.title }}'),
+    mounted.replace('rows.value = data.records', 'const rows = {}; rows.value = data'),
+    mounted.replace('queryOrders }', 'queryOrders as saveOrder }').replace('queryOrders(', 'saveOrder('),
+    mounted.replace('rows.value = data.records', '{ const data = other; rows.value = data.records }'),
+    view('mounted(async () => {\n  const data = await queryOrders({ page: 1 })\n  rows.value = data.records\n})',
+      true, "import { onMounted as mounted } from './local-vue.js'"),
+    view('mounted(async () => {\n  const data = await queryOrders({ page: 1 })\n'
+      + '  rows.value = data.records\n})', false),
+    view('mounted(() => {\n  const save = () => queryOrders({ page: 1 })\n'
+      + '  save.then(data => { rows.value = data.records })\n})'),
+    view('mounted(() => {\n  const queryOrders = () => Promise.resolve({ records: [] })\n'
+      + '  queryOrders({ page: 1 }).then(data => { rows.value = data.records })\n})'),
+    view('mounted(() => {\n  queryOrders({ page: 1 }).then(data => { console.log(data.records) })\n})'),
+    view('mounted(async () => {\n  const data = await queryOrders({ page: 1 })\n'
+      + '  const show = () => { rows.value = data.records }\n'
+      + '  document.querySelector("button")?.addEventListener("click", show)\n})'),
+  ]
+  for (const source of negatives) assert.deepEqual(await infer(source), [], source)
+  for (const path of ['/api/orders/confirm', '/api/orders/edit', '/api/orders/add', '/api/login']) {
+    await writeFile(apiFile, appendedApi.replace('/api/orders/search', path))
+    assert.deepEqual(await infer(mounted), [], path)
+  }
+  await writeFile(apiFile, appendedApi)
+  const request = join(appRoot, 'src/request.ts')
+  const transport = await readFile(request, 'utf8')
+  for (const mutation of ['body.action = "delete"', 'const token = getToken()']) {
+    await writeFile(request, transport.replace('return send<T>(url, {', mutation + '\n  return send<T>(url, {'))
+    assert.deepEqual(await infer(mounted), [], mutation)
+  }
+  await writeFile(request, transport)
+  await writeFile(apiFile, appendedApi.replace('/api/orders/search', '/api/orders/save'))
+  assert.deepEqual(await infer(view('mounted(async () => {\n  const data = await queryOrders({ page: 1 })\n'
+    + '  rows.value = data.records\n})')), [])
+})
+
 test('R7 POST query respects project data, pagination, wrapper and explicit failure scenarios', async t => {
   const root = await mkdtemp(join(tmpdir(), 'dsh-r7-page-'))
   t.after(() => rm(root, { recursive: true, force: true }))

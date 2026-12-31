@@ -9,12 +9,14 @@ import { SessionId } from '@deepseek-ai/dsh-session'
 import type { Session, SessionStore } from '@deepseek-ai/dsh-session'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import type {
-  Catalog, PanelSuggestionOpen,
+  Catalog,
+  PanelChooseRequest,
   PanelOpenReply,
   PanelRefreshReply,
   PanelRefreshRequest,
   PanelSnapshot,
   PanelStopReply,
+  PanelSuggestionOpen,
 } from '../client/protocol.ts'
 import { resolvePreviewCaller } from './caller.ts'
 import type { PreviewCaller } from './caller.ts'
@@ -97,6 +99,18 @@ export class PanelService extends TypertRemoteService {
     if (!session) throw new Error('Preview panel requires a known session with an explicit workspace directory')
     await resolvePreviewCaller(session)
     return this.registry.panelOpen(session, request, this.agentOf(session), signal)
+  }
+
+  /**
+   * R7 歧义候选选择（§4.3）：仅接收 requestId/candidateId；先核对已知会话与工作区，
+   * 再由 SessionRegistry 复核 owner、工作区、有效期、来源变化、请求代次与防重放。
+   */
+  async choose(sessionId: string, request: PanelChooseRequest,
+    signal?: AbortSignal): Promise<PanelOpenReply> {
+    const session: Session | undefined = this.sessions.get(SessionId(sessionId))
+    if (!session) throw new Error('Preview panel requires a known session with an explicit workspace directory')
+    const caller = await resolvePreviewCaller(session)
+    return this.registry.chooseCandidate(session, caller, request, this.agentOf(session), signal)
   }
 
   /**

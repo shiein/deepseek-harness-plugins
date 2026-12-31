@@ -8,9 +8,9 @@
 import { accessChoices, variantSchema } from '../shared/offline.ts'
 import { roleChoices, roleScene, sceneFor, splitScene } from '../shared/roles.ts'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
-import { randomUUID } from 'node:crypto'
-import { mkdir, stat, writeFile } from 'node:fs/promises'
-import { dirname, relative } from 'node:path'
+import { createHash, randomUUID } from 'node:crypto'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { basename, dirname, relative } from 'node:path'
 import { z } from 'zod'
 import type {
   CaptureResult,
@@ -24,7 +24,9 @@ import type {
   SetupDraftSummary,
   StatusResult,
   StopResult,
+  TargetSelector,
   ToolResultBase,
+  Viewport,
   WriteScenarioResult,
 } from '../shared/contracts.ts'
 import { DiagnosticCode } from '../shared/errors.ts'
@@ -56,14 +58,18 @@ import type { ImpactResult } from '../core/impact/types.ts'
 import { DEFAULT_TRIGGER_MODE, decideTrigger } from './trigger.ts'
 import type { TriggerMode } from './trigger.ts'
 import { MISSING_DATA_DIR_HINT, RunnerClientError } from './runner-client.ts'
+import { panelChooseRequestSchema } from '../client/protocol.ts'
 import type {
-  Catalog, PanelSuggestionOpen,
+  Catalog,
+  PanelChooseRequest,
   PanelOpenReply,
   PanelPreview,
   PanelRefreshReply,
   PanelRefreshRequest,
-  PanelSnapshot, PendingRequest,
+  PanelSnapshot,
   PanelStopReply,
+  PanelSuggestionOpen,
+  PendingRequest,
 } from '../client/protocol.ts'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
@@ -81,6 +87,9 @@ import type { UnmatchedForDraft } from '../scenario/fixture-draft.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
 import type { UnmatchedRequestEntry } from '../shared/unmatched.ts'
 import { postMountPageText } from './page-text.ts'
+import { fingerprintJson } from '../shared/fingerprint.ts'
+import { localRoute } from '../shared/route.ts'
+import type { ReviewChoice } from './page-review.ts'
 
 /** 受理后默认等待到就绪或 15 秒（可取消）；Runner 初始化/IPC 自身另有截止时间，未到目标就绪不能标 ready。 */
 export const OPEN_WAIT_MS = 15_000
@@ -90,6 +99,38 @@ export const OPEN_WAIT_MS = 15_000
 export const BROWSER_MOUNT_WAIT_MS = 5_000
 /** 面板一键打开的审批+启动总上限：审批对话框值得等满，但 open 不能无限挂起（R5-F5）。 */
 export const PANEL_OPEN_BOUND_MS = 10 * 60_000
+/** R7 歧义候选默认有效期（§4.3）：超期必须拒绝，由用户重新发起定位。 */
+export const PENDING_SELECTION_TTL_MS = 120_000
+
+/** Host 侧持有的单条候选记录；Client 只见脱敏摘要，绝不信任客户端回传目标路径或场景。 */
+export interface PendingSelectionCandidate {
+  candidateId: string
+  projectId: string
+  target: TargetSelector
+  label: string
+  reason?: string
+  /** 解析时记录的组件/路由证据文件（相对应用根）；不下发给 Client。 */
+  evidenceFiles: string[]
+}
+
+/** Host 侧持有的待选择请求上下文，供 pagePreview/choose 复核防重放与延续原离线策略。 */
+export interface PendingSelection {
+  requestId: string
+  ownerSessionId: string
+  workspaceRoot: string
+  /** 传给本地定位器的原始输入；只用于点击后的同源复核，不向 Client 输出。 */
+  intent: string
+  startedAt: number
+  expiresAt: number
+  /** 解析时的配置/路由/目标来源摘要；文件或配置变动后拒绝旧选择。 */
+  sourceFingerprint: string
+  targetLabel?: string
+  request: OpenRequest
+  /** 同一候选才可复用已受理的结果，其他候选不得冒领该结果。 */
+  choice?: { id: string; result: Promise<PanelOpenReply>; settled: boolean }
+  timer?: NodeJS.Timeout
+  candidates: ReadonlyMap<string, PendingSelectionCandidate>
+}
 /** 仍在启动途中的状态；reachable 仅在配置了目标断言时才视为仍在向就绪推进。 */
 const STARTING_STATES: readonly SessionState[] = ['preparing', 'starting', 'updating']
 const BROWSER_STATES: readonly SessionState[] = ['reachable', 'ready', 'degraded', 'updating']
@@ -205,7 +246,31 @@ function notFoundHint(kind: string): string {
 
 export class SessionRegistry {
   private readonly opening = new Map<string, { request: PendingRequest; stop: AbortController }>()
-  pendingRequest(owner: string) { return this.opening.get(owner)?.request }
+  /** R7 歧义候选状态（按 ownerSessionId 隔离，不落盘，随新请求或会话销毁清理）。 */
+  private readonly pendingSelections = new Map<string, PendingSelection>()
+
+  pendingRequest(owner: string): PendingRequest | undefined {
+    const active = this.opening.get(owner)?.request
+    if (active) return active
+    const pending = this.pendingSelections.get(owner)
+    if (!pending || pending.choice) return undefined
+    if (pending.expiresAt <= this.now()) {
+      this.clearSelection(owner)
+      return undefined
+    }
+    return {
+      requestId: pending.requestId, startedAt: pending.startedAt, stage: 'choose', expiresAt: pending.expiresAt,
+      ...(pending.targetLabel === undefined ? {} : { targetLabel: pending.targetLabel }),
+      candidates: [...pending.candidates.values()].slice(0, 3).map(candidate => ({
+        candidateId: candidate.candidateId, projectId: candidate.projectId, label: candidate.label,
+        ...(candidate.reason === undefined ? {} : { reason: candidate.reason }),
+      })),
+    }
+  }
+
+  private now(): number {
+    return this.options.now?.() ?? Date.now()
+  }
   get r7(): boolean { return this.options.r7 === true }
 
   private readonly runner: RunnerClient
@@ -261,6 +326,133 @@ export class SessionRegistry {
     return workspaceRoot + '\x00' + projectId + '\x00' + ownerSessionId
   }
 
+  /** 每个请求独占一份登记对象，以对象身份核对代次，防止同一 owner 销毁重建后旧点击复活。 */
+  private clearSelection(owner: string): void {
+    const pending = this.pendingSelections.get(owner)
+    if (!pending) return
+    clearTimeout(pending.timer)
+    this.pendingSelections.delete(owner)
+    this.wakePanel(owner, true)
+  }
+
+  private selectionCurrent(pending: PendingSelection, caller: PreviewCaller): boolean {
+    return this.r7 && pending.ownerSessionId === caller.ownerSessionId
+      && pending.workspaceRoot === caller.workspaceRoot && pending.expiresAt > this.now()
+      && this.pendingSelections.get(caller.ownerSessionId) === pending
+  }
+
+  /** 复用目标解析，检查最终导航，包括文件绑定和场景提供的 route。 */
+  private async selectableChoices(workspace: string, projects: WorkspaceProject[], choices: readonly ReviewChoice[],
+    scenario?: string) {
+    const result: Pick<PendingSelectionCandidate, 'projectId' | 'target' | 'evidenceFiles'>[] = []
+    for (const choice of choices) {
+      const project = projects.find(value => value.config.project.id === choice.projectId)
+      if (!project || !choice.projectId) continue
+      const target = parseSelector(choice.target)
+      if ('error' in target) continue
+      const resolved = await resolveTarget(target, [project.config], workspace, choice.projectId)
+      if (resolved.kind !== 'resolved') continue
+      const { selector, targetId } = resolved.target
+      const config = project.config.project
+      const definition = config.targets?.find(value => value.id === targetId)
+      const scene = sceneFor(config, scenario ?? definition?.defaultScenario ?? config.defaultScenario)
+      const route = selector.kind === 'route' ? selector : resolved.target.route ?? scene?.route
+      const evidenceFiles = new Set(choice.evidenceFiles)
+      if (route) {
+        let concrete: URL
+        try { concrete = localRoute(route) } catch { continue }
+        if (selector.kind === 'route' && !evidenceFiles.size) {
+          const { registeredRouteFiles } = await import('./page-review.ts')
+          for (const file of await registeredRouteFiles(workspace, project, concrete)) evidenceFiles.add(file)
+          if (!evidenceFiles.size) continue
+        }
+      }
+      if (selector.kind === 'file') evidenceFiles.add(selector.path)
+      result.push({ projectId: choice.projectId, target, evidenceFiles: [...evidenceFiles].sort() })
+      if (result.length === 3) break
+    }
+    return result
+  }
+
+  /** 候选来源指纹：配置内容、目标选择器与少量证据文件元数据；只比较哈希，不向输出泄露内容。 */
+  private async selectionSourceFingerprint(
+    workspaceRoot: string,
+    candidates: readonly Pick<PendingSelectionCandidate, 'projectId' | 'target' | 'evidenceFiles'>[],
+    projects: readonly WorkspaceProject[],
+  ): Promise<string> {
+    const entries = []
+    for (const candidate of candidates) {
+      const project = projects.find(value => value.config.project.id === candidate.projectId)
+      if (!project) return ''
+      const { project: config, source } = project.config
+      const appRoot = await resolveProjectPath(workspaceRoot, config.root)
+      const evidenceFiles = new Set(candidate.evidenceFiles)
+      if (config.runtime.entry) evidenceFiles.add(config.runtime.entry)
+      const files = []
+      for (const file of [...evidenceFiles].sort()) {
+        const absolute = await resolveProjectPath(appRoot, file, config.runtime.dependencyRoots)
+        if (/^\.env(?:\.|$)/.test(basename(absolute))) return ''
+        const info = await stat(absolute)
+        if (!info.isFile()) return ''
+        const signature = info.size > 2 * 1024 * 1024
+          ? ['large', info.size, info.mtimeMs, info.ctimeMs].join(':')
+          : createHash('sha256').update(await readFile(absolute)).digest('hex')
+        files.push([file, absolute, signature])
+      }
+      entries.push({
+        source, config: fingerprintJson(config), target: candidate.target, files,
+        execution: executionFingerprint(await collectExecutionItems(appRoot, config)),
+      })
+    }
+    return fingerprintJson(entries)
+  }
+
+  /** 仅把摘要交给面板，具体参数和经校验的原请求保留在 Host。 */
+  private async registerPendingSelection(input: {
+    owner: string
+    workspaceRoot: string
+    intent: string
+    requestId: string
+    startedAt: number
+    incomplete: boolean
+    choices: readonly ReviewChoice[]
+    request: OpenRequest
+    projects: WorkspaceProject[]
+    signal: AbortSignal
+  }): Promise<Candidate[]> {
+    const { workspaceRoot, projects, request, owner } = input
+    const choices = await this.selectableChoices(workspaceRoot, projects, input.choices, request.scenario)
+    if (!choices.length) return []
+    const sourceFingerprint = await this.selectionSourceFingerprint(workspaceRoot, choices, projects)
+    if (!sourceFingerprint) return []
+    const redactor = createRedactor({ secrets: this.runner.channelSecrets(workspaceRoot) })
+    const relation = input.incomplete ? 'Partial local search' : 'Local page match'
+    const candidates = new Map<string, PendingSelectionCandidate>()
+    const result: Candidate[] = []
+    for (const choice of choices) {
+      const candidateId = randomUUID()
+      const selector = structuredClone(choice.target)
+      if (selector.kind === 'route') selector.path = redactor.url(selector.path)
+      const label = redactor.text(selectorLabel(selector), 256)
+      candidates.set(candidateId, { ...choice, candidateId, label, reason: relation + ' · ' + selector.kind })
+      result.push({ projectId: choice.projectId, selector, relation: [relation], evidence: 'strong' })
+    }
+    const targetLabel = redactor.url(input.intent, 160).trim()
+    input.signal.throwIfAborted()
+    const pending: PendingSelection = {
+      requestId: input.requestId, ownerSessionId: owner, workspaceRoot, request, candidates,
+      intent: input.intent, startedAt: input.startedAt, expiresAt: this.now() + PENDING_SELECTION_TTL_MS,
+      sourceFingerprint, ...(targetLabel ? { targetLabel } : {}),
+    }
+    this.pendingSelections.set(owner, pending)
+    pending.timer = setTimeout(() => {
+      if (this.pendingSelections.get(owner) === pending) this.clearSelection(owner)
+    }, PENDING_SELECTION_TTL_MS)
+    pending.timer.unref()
+    this.wakePanel(owner, true)
+    return result
+  }
+
   async open(args: OpenArgs, exec: ToolRunContext, catalog = false, automatic = false): Promise<OpenResult> {
     const started = performance.now()
     const timing: OpenTiming = { totalMs: 0 }
@@ -275,18 +467,23 @@ export class SessionRegistry {
   }
 
   private async openOffline(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    automatic: boolean): Promise<OpenResult> {
+    automatic: boolean, continuation?: PendingSelection): Promise<OpenResult> {
     let caller: PreviewCaller
     try { caller = await this.caller(exec) }
     catch (error) { return this.failure(error, 'resolve', exec) }
     const owner = caller.ownerSessionId
+    if (continuation && !this.selectionCurrent(continuation, caller)) return this.staleSelection()
     const prior = this.opening.get(owner)
-    if (prior && automatic) return { status: 'busy', diagnostics: [] }
+    const pending = this.pendingSelections.get(owner)
+    if (automatic && (prior || (pending && !pending.choice?.settled && pending.expiresAt > this.now()))) {
+      return { status: 'busy', diagnostics: [] }
+    }
     if (exec.signal.aborted) return this.failure(exec.signal.reason, 'resolve', exec)
+    if (!continuation) this.clearSelection(owner)
     const stop = new AbortController()
     const signal = AbortSignal.any([exec.signal, stop.signal])
-    const requestId = randomUUID()
-    const startedAt = Date.now()
+    const requestId = continuation?.requestId ?? randomUUID()
+    const startedAt = continuation?.startedAt ?? this.now()
     const stage = (value: PendingRequest['stage']) => {
       signal.throwIfAborted()
       this.opening.set(owner, { request: { requestId, startedAt, stage: value }, stop })
@@ -300,32 +497,51 @@ export class SessionRegistry {
         const started = performance.now()
         const { resolvePageReviewTarget } = await import('./page-review.ts')
         const input = request.projectId ? request.projectId + ':' + intent : intent
-        const found = await resolvePageReviewTarget(input, caller.workspaceRoot, this.options.dataDir, true, signal)
+        const projects = await loadWorkspaceProjects(caller.workspaceRoot, undefined,
+          this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir })
+        const found = await resolvePageReviewTarget(input, caller.workspaceRoot, this.options.dataDir, true, signal,
+          { projects })
         timing.resolveMs = Math.round(performance.now() - started)
         signal.throwIfAborted()
-        if (typeof found === 'string' || (request.projectId && !('kind' in found)
-          && found.projectId !== request.projectId)) {
+        if (typeof found === 'string' || (request.projectId
+          && ('kind' in found ? found.options.projectId : found.projectId) !== request.projectId)) {
           return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve',
             typeof found === 'string' ? found : 'Project not found', 'Specify a local page')] }
         }
         if ('kind' in found) {
-          if (found.incomplete) {
-            const choices = found.choices?.map(item => ({ projectId: item.projectId!, selector: item.target,
-              relation: ['Partial local search'], evidence: 'strong' as const })) ?? []
-            return { ...selection(choices, '局部搜索已达限额，请指定文件或路由'), status: 'needs_selection' }
-          }
-          if (found.choices?.length) {
-            return selection(found.choices.map(item => ({ projectId: item.projectId!, selector: item.target,
-              relation: ['Local page match'], evidence: 'strong' })), 'Specify a unique page or concrete route params')
+          if (found.incomplete || found.choices?.length) {
+            const first = found.choices?.[0]
+            const parsed = openRequestSchema.safeParse({
+              ...request, ...(first?.scenario ? { scenario: first.scenario } : {}),
+              ...(first?.waitFor ? { waitFor: first.waitFor } : {}),
+            })
+            if (!parsed.success || parsed.data.target !== undefined) {
+              return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve',
+                'Invalid preview open arguments', 'Use one intent and valid offline preview options')] }
+            }
+            const choices = await this.registerPendingSelection({
+              owner, workspaceRoot: caller.workspaceRoot, intent: input, requestId, startedAt, projects, signal,
+              incomplete: !!found.incomplete, choices: found.choices ?? [], request: parsed.data,
+            })
+            signal.throwIfAborted()
+            const limit = found.incomplete ? '搜索范围有限。' : ''
+            const message = choices.length ? '请在预览侧栏选择页面，尚未启动预览。' : '请指定页面文件或带具体参数的路由。'
+            const hint = choices.length ? 'Wait for the user to choose a candidate. Do not guess or retry.'
+              : 'Ask for the exact file or route with concrete parameters.'
+            return { status: 'needs_selection', candidates: choices, diagnostics: [
+              diagnostic(DiagnosticCode.ambiguousTarget, 'resolve', limit + message, hint),
+            ] }
           }
           const hint = createRedactor().text(found.candidates.slice(0, 3).join(', '), 360)
           return { status: 'needs_selection', diagnostics: [diagnostic(DiagnosticCode.ambiguousTarget, 'resolve',
             'Specify a concrete local page or route', hint || 'No local match. Specify a file or path.')] }
         }
-        Object.assign(request, found)
+        const { evidenceFiles: internalEvidence, ...targetRequest } = found
+        void internalEvidence
+        Object.assign(request, targetRequest)
       }
       stage('plan')
-      const result = await this.openAttempt(request, { ...exec, signal }, timing, true, automatic, stage)
+      const result = await this.openAttempt(request, { ...exec, signal }, timing, true, automatic, stage, continuation)
       signal.throwIfAborted()
       return result
     } catch (error) { return this.failure(error, 'resolve', { ...exec, signal }) }
@@ -338,7 +554,8 @@ export class SessionRegistry {
   }
 
   private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    catalog: boolean, automatic: boolean, stage?: (value: PendingRequest['stage']) => void): Promise<OpenResult> {
+    catalog: boolean, automatic: boolean, stage?: (value: PendingRequest['stage']) => void,
+    continuation?: PendingSelection): Promise<OpenResult> {
     const limit = (result: OpenResult) => truncateDiagnostics(result, this.r7)
     const preflightStarted = performance.now()
     // 不确定缓存状态时使用冷构建上限。两段等待共用余额，人工审批从计时中扣除。
@@ -354,6 +571,7 @@ export class SessionRegistry {
     try {
       exec.signal.throwIfAborted()
       const caller = await this.caller(exec)
+      if (continuation && !this.selectionCurrent(continuation, caller)) return this.staleSelection()
       const loadOpts = this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir }
       let selectedProjects: WorkspaceProject[]
       if (request.projectId !== undefined && selector !== undefined) {
@@ -451,10 +669,13 @@ export class SessionRegistry {
               .finally(() => { timing.approvalMs = Math.round(performance.now() - approvalStarted) })
             if (approval.outcome === 'approved') {
               exec.signal.throwIfAborted()
+              if (continuation && !this.selectionCurrent(continuation, caller)) return this.staleSelection()
               // 批准即登记会话级授权（与本次启动成败无关：用户批准的是这组执行项）。
               this.grants.set(key, { fingerprint: approval.fingerprint, hashes: approval.hashes })
               plan = checkedPlan.data
               approvedFingerprint = approval.fingerprint
+            } else if (continuation && approval.outcome === 'cancelled') {
+              return this.chooseCancelled()
             } else if (approval.policy === 'never') {
               return { status: 'needs_configuration', diagnostics: [diagnostic(DiagnosticCode.configChangedNeedsApproval,
                 'config', 'The DSH approval policy of this session is "never" (for example the Full access permission '
@@ -485,6 +706,15 @@ export class SessionRegistry {
       stage?.('start')
       const runnerStarted = performance.now()
       const previous = (await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId)).previews.find(value => !['failed', 'stopped'].includes(value.snapshot.state))
+      if (continuation) {
+        // 人工审批和 Runner 检查可能耗时，提交前再次核对真实来源与代次。
+        const projects = await loadWorkspaceProjects(caller.workspaceRoot, undefined, loadOpts)
+        const fingerprint = await this.selectionSourceFingerprint(caller.workspaceRoot,
+          [...continuation.candidates.values()], projects)
+        if (fingerprint !== continuation.sourceFingerprint || !this.selectionCurrent(continuation, caller)) {
+          return this.staleSelection()
+        }
+      }
       exec.signal.throwIfAborted()
       const reply = await this.runner.start(randomUUID(), plan, caller.workspaceRoot, {
         ownerSessionId: caller.ownerSessionId, signal: exec.signal,
@@ -982,6 +1212,10 @@ export class SessionRegistry {
     } catch (error) { return { ...await this.failure(error, 'stop', exec), stopped: [] } }
   }
 
+  hasFollower(ownerSessionId: string): boolean {
+    return this.followers.has(ownerSessionId)
+  }
+
   /** 面板流登记：返回注销函数。只计数，不保存任何会话内容。 */
   trackFollower(ownerSessionId: string): () => void {
     this.followers.set(ownerSessionId, (this.followers.get(ownerSessionId) ?? 0) + 1)
@@ -1155,6 +1389,136 @@ export class SessionRegistry {
     } finally { clearTimeout(boundTimer) }
   }
 
+  /** R7 候选选择的固定拒绝结果；不泄露其他 owner、工作区或候选目标细节。 */
+  private chooseRejection(message: string, hint: string): PanelOpenReply {
+    return {
+      status: 'error',
+      diagnostics: [diagnostic(DiagnosticCode.ambiguousTarget, 'resolve', message, hint)],
+    }
+  }
+
+  private chooseCancelled(): OpenResult {
+    return {
+      status: 'error',
+      diagnostics: [diagnostic(DiagnosticCode.previewCancelled, 'resolve',
+        'Preview request cancelled', 'No further action required')],
+    }
+  }
+
+  private staleSelection(): OpenResult {
+    return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.ambiguousTarget, 'resolve',
+      'The candidate source changed, expired or was replaced. Nothing was started',
+      'Run the preview request again and choose from the fresh candidate list')] }
+  }
+
+  /** 首次点击复核整个候选集合，不能用相同 ID 指向的新页面代替用户看到的目标。 */
+  private async runChosenCandidate(
+    session: Session,
+    caller: PreviewCaller,
+    pending: PendingSelection,
+    candidate: PendingSelectionCandidate,
+    agent?: { id: string; session: Session },
+    signal?: AbortSignal,
+  ): Promise<PanelOpenReply> {
+    const bound = new AbortController()
+    const timer = setTimeout(() => bound.abort(), this.options.panelOpenBoundMs ?? PANEL_OPEN_BOUND_MS)
+    timer.unref()
+    const cancel = signal ? AbortSignal.any([signal, bound.signal]) : bound.signal
+    try {
+      const started = performance.now()
+      const { resolvePageReviewTarget } = await import('./page-review.ts')
+      const projects = await loadWorkspaceProjects(pending.workspaceRoot, undefined,
+        this.options.dataDir === undefined ? {} : { dataDir: this.options.dataDir })
+      const found = await resolvePageReviewTarget(pending.intent, pending.workspaceRoot,
+        this.options.dataDir, true, cancel, { projects, refreshRoutes: true })
+      const choices = typeof found === 'object' && 'kind' in found ? found.choices ?? [] : []
+      const offered = await this.selectableChoices(pending.workspaceRoot, projects, choices, pending.request.scenario)
+      const fingerprint = await this.selectionSourceFingerprint(pending.workspaceRoot, offered, projects)
+      cancel.throwIfAborted()
+      if (!this.selectionCurrent(pending, caller) || fingerprint !== pending.sourceFingerprint) {
+        return this.staleSelection()
+      }
+      const callId = ToolCallId('panel-choose-' + randomUUID())
+      // 与 panelOpen 同一 Host 身份来源，只有真实 Agent 可以发起官方审批轮次。
+      const exec = {
+        callId, rootCallId: callId, name: 'pagePreview/choose', arguments: {
+          requestId: pending.requestId, candidateId: candidate.candidateId,
+        },
+        agent: agent ?? { id: session.id, session }, signal: cancel,
+        token: Symbol('panel-choose') as ToolExecutionToken, deferContext() {}, concludeTurn() {},
+      } as unknown as ToolRunContext
+      const timing = { totalMs: 0, resolveMs: Math.round(performance.now() - started) }
+      const result = await this.openOffline({
+        ...pending.request, projectId: candidate.projectId, target: candidate.target,
+      }, exec, timing, false, pending)
+      return {
+        status: result.status,
+        ...(result.preview === undefined ? {} : {
+          previewId: result.preview.previewId, state: result.preview.state,
+          ...(result.preview.url === undefined ? {} : { url: result.preview.url }),
+        }),
+        diagnostics: result.diagnostics.slice(0, 16),
+      }
+    } catch (error) {
+      if (cancel.aborted) return this.chooseCancelled()
+      const failure = await this.failure(error, 'start', caller)
+      return { status: 'error', diagnostics: failure.diagnostics.slice(0, 16) }
+    } finally { clearTimeout(timer) }
+  }
+
+  /**
+   * R7 歧义候选选择（§4.3）：仅接收 requestId/candidateId。Host 复核 owner、规范化工作区、
+   * 请求代次、有效期、来源指纹与动态路由参数；候选目标、场景和离线约束只取服务端登记副本。
+   */
+  async chooseCandidate(
+    session: Session,
+    caller: PreviewCaller,
+    request: PanelChooseRequest,
+    agent?: { id: string; session: Session },
+    signal?: AbortSignal,
+  ): Promise<PanelOpenReply> {
+    if (!this.r7) {
+      return {
+        status: 'unsupported',
+        diagnostics: [diagnostic(DiagnosticCode.unsupportedCapability, 'resolve',
+          'Candidate selection requires R7 offline preview mode',
+          'Enable R7 offline preview or pass an explicit target selector')],
+      }
+    }
+    const parsed = panelChooseRequestSchema.safeParse(request)
+    if (!parsed.success) {
+      return {
+        status: 'error',
+        diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve',
+          'Invalid candidate selection request',
+          'Send only requestId and candidateId from the active followV2 snapshot')],
+      }
+    }
+    const owner = caller.ownerSessionId
+    const pending = this.pendingSelections.get(owner)
+    const inactive = this.chooseRejection('The candidate selection is no longer active; nothing was started',
+      'Run the preview request again and use a candidate from the latest followV2 snapshot')
+    if (!pending || pending.requestId !== parsed.data.requestId
+      || (agent && agent.session !== session)
+      || pending.ownerSessionId !== owner || pending.ownerSessionId !== session.id
+      || pending.workspaceRoot !== caller.workspaceRoot) return inactive
+    if (pending.expiresAt <= this.now()) {
+      this.clearSelection(owner)
+      return this.chooseRejection('This candidate list has expired; nothing was started',
+        'Run the preview request again and choose within the shown lifetime')
+    }
+    const candidate = pending.candidates.get(parsed.data.candidateId)
+    if (!candidate) return inactive
+    if (signal?.aborted) return this.chooseCancelled()
+    if (pending.choice) return pending.choice.id === candidate.candidateId ? pending.choice.result : inactive
+    const result = this.runChosenCandidate(session, caller, pending, candidate, agent, signal)
+    const choice = { id: candidate.candidateId, result, settled: false }
+    pending.choice = choice
+    this.wakePanel(owner, true)
+    try { return await result }
+    finally { choice.settled = true }
+  }
+
   /** 面板停止：与工具 stop 共用同一 owner 核对与清理终态检查；只释放本 owner 预览（§10）。 */
   async stopForOwner(caller: PreviewCaller, previewId: string): Promise<PanelStopReply> {
     const result = await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId, previewId)
@@ -1249,6 +1613,7 @@ export class SessionRegistry {
   disposeSession(sessionId: string): void {
     this.opening.get(sessionId)?.stop.abort()
     this.opening.delete(sessionId)
+    this.clearSelection(sessionId)
     this.hostDiagnostics.delete(sessionId)
   }
 

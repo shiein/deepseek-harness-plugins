@@ -136,7 +136,33 @@ export function PreviewPanel(props: PreviewPanelProps) {
       e('button', { style: styles.dismiss, title: t('dismiss'), 'aria-label': t('dismiss'),
         onClick: () => setError(undefined) }, '×')),
     e(PageCatalog, { key: props.sessionId, controller: props, t, run, pending: pending.has('catalog') }),
-    request && shownRequest === requestId && e('p', { role: 'status' }, t('stage.' + request.stage)),
+    request && (request.stage === 'choose' || shownRequest === requestId)
+      && e('p', { role: 'status' }, t('stage.' + request.stage)),
+    request?.stage === 'choose' && request.candidates?.length ? e('div', null,
+      e('div', { style: styles.header },
+        request.targetLabel ? t('candidatesTitle') + ' · ' + request.targetLabel : t('candidatesTitle')),
+      e('ul', { style: styles.diag }, request.candidates.slice(0, 3).map(candidate => {
+        const chooseKey = 'choose:' + request.requestId
+        return e('li', { key: candidate.candidateId },
+          e('div', null,
+            e('strong', null, candidate.label),
+            e('span', { style: styles.badge }, candidate.projectId)),
+          candidate.reason === undefined ? null : e('div', { style: styles.meta }, candidate.reason),
+          e('button', {
+            style: styles.button,
+            disabled: pending.has(chooseKey),
+            'aria-busy': pending.has(chooseKey),
+            onClick: () => run(chooseKey, async signal => {
+              const reply = await props.choose({
+                requestId: request.requestId,
+                candidateId: candidate.candidateId,
+              }, signal)
+              if (!reply.ok) return reply.error.message
+              if (reply.value.status === 'ok') return undefined
+              return reply.value.diagnostics.map(value => value.message).join('; ') || reply.value.status
+            }),
+          }, pending.has(chooseKey) ? t('working') : t('chooseCandidate')))
+      }))) : null,
     snapshot === undefined ? e('p', null, t('loading'))
       : snapshot.previews.length === 0 ? (request ? null : e('p', null, t('empty')))
       : e('ul', { style: { margin: 0, padding: 0 } }, snapshot.previews.map(preview => e('li', { key: preview.previewId, style: styles.item },

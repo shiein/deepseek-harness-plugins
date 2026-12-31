@@ -8,7 +8,7 @@ import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import type { ToolExecutionToken, ToolRunContext } from '@deepseek-ai/dsh-tools'
 import { stat } from 'node:fs/promises'
 import { join, relative, sep } from 'node:path'
-import { loadWorkspaceProjects } from '../shared/config/projects.ts'
+import { loadWorkspaceProjects, type WorkspaceProject } from '../shared/config/projects.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import { resolveTarget } from '../core/target/resolve.ts'
 import type { OpenResult, TargetSelector } from '../shared/contracts.ts'
@@ -36,6 +36,8 @@ interface CachedRoute {
   component: string
   title?: string
   layout?: boolean
+  /** 组件与解析出该路由的模块；仅供候选来源指纹核对。 */
+  evidenceFiles?: string[]
 }
 interface RouteCacheEntry {
   expiresAt: number
@@ -46,10 +48,10 @@ interface RouteCacheEntry {
 const routeMapCache = new Map<string, RouteCacheEntry>()
 
 async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry: string | undefined,
-  searchByTitle = false): Promise<CachedRoute[]> {
+  searchByTitle = false, refresh = false): Promise<CachedRoute[]> {
   const key = `${framework}\0${appRoot}\0${entry ?? ''}\0${searchByTitle}`
   const now = Date.now()
-  const hit = routeMapCache.get(key)
+  const hit = refresh ? undefined : routeMapCache.get(key)
   if (hit && hit.expiresAt > now) {
     let fresh = true
     if (hit.routerModule !== undefined) {
@@ -78,6 +80,7 @@ async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry
     ...(routerMtimeMs === undefined ? {} : { routerMtimeMs }),
     routes: map.routes.map(route => ({
       path: route.path, component: route.component,
+      evidenceFiles: [...new Set([route.component, ...(map.routerModule === undefined ? [] : [map.routerModule])])],
       ...(framework === 'vue' && 'ancestors' in route && Array.isArray(route.ancestors) && route.ancestors.length
         ? { layout: true } : {}),
       ...('title' in route && typeof route.title === 'string' ? { title: route.title } : {}),
@@ -90,13 +93,32 @@ async function cachedRouteMap(framework: 'vue' | 'react', appRoot: string, entry
   return stored.routes
 }
 
+/** 登记 ID 只提供了路由时，复核也要覆盖它所指向的源码。 */
+export async function registeredRouteFiles(root: string, project: WorkspaceProject, route: URL) {
+  const appRoot = await resolveProjectPath(root, project.config.project.root)
+  const entry = project.config.project.runtime.entry
+  const files = new Set<string>()
+  for (const family of ['vue', 'react'] as const) {
+    if (!project.profile.frameworks.some(f => f.value.name === family)) continue
+    const routes = await cachedRouteMap(family, appRoot, entry && join(appRoot, entry), false, true)
+    for (const item of routes) {
+      if (matchesRoute(item.path, route)) {
+        for (const file of item.evidenceFiles ?? [item.component]) files.add(file)
+      }
+    }
+  }
+  return files
+}
+
 export type ReviewOptions = Pick<OpenArgs, 'projectId' | 'scenario' | 'waitFor'>
-type CommandTarget = ReviewOptions & { target: TargetSelector }
+/** R7 可点候选的内部证据文件（相对应用根）；只用于 Host 复核来源变化，不下发给 Client。 */
+export type ReviewChoice = ReviewOptions & { target: TargetSelector; evidenceFiles?: string[] }
+type CommandTarget = ReviewChoice
 interface AnalysisRequest {
   kind: 'analyze'
   selection: string
   candidates: string[]
-  choices?: CommandTarget[]
+  choices?: ReviewChoice[]
   incomplete?: boolean
   projects: Array<{ id: string; root: string }>
   options: ReviewOptions
@@ -221,7 +243,7 @@ export async function pageCatalog(root: string, dataDir?: string): Promise<Catal
 }
 
 export async function resolvePageReviewTarget(raw: string, root: string, dataDir?: string, r7 = false,
-  signal?: AbortSignal)
+  signal?: AbortSignal, snapshot?: { projects: WorkspaceProject[]; refreshRoutes?: boolean })
   : Promise<CommandTarget | AnalysisRequest | string> {
   signal?.throwIfAborted()
   const input = raw.trim()
@@ -234,7 +256,8 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     ...(scenario === undefined ? {} : { scenario }),
     ...(verify ? { waitFor: 'assertions' as const } : {}),
   }
-  const allProjects = await loadWorkspaceProjects(root, undefined, dataDir === undefined ? {} : { dataDir })
+  const allProjects = snapshot?.projects
+    ?? await loadWorkspaceProjects(root, undefined, dataDir === undefined ? {} : { dataDir })
   signal?.throwIfAborted()
   const qualifier = /^([\w.-]+):\s*(.*)$/.exec(selection)
   const matchedProject = qualifier !== null && allProjects.some(p => p.config.project.id === qualifier[1])
@@ -266,7 +289,14 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
       return { ...qualified, ...commandOptions, target: { kind: 'file', path: text } }
     }
     if (resolved.kind === 'ambiguous') {
-      return analyze(resolved.candidates.map(c => c.projectId + ':' + candidateLabel(c.selector, text)))
+      const choices = r7 ? resolved.candidates.map(candidate => ({
+        ...commandOptions, projectId: candidate.projectId, target: structuredClone(candidate.selector),
+        ...(candidate.selector.kind === 'file' ? { evidenceFiles: [candidate.selector.path] } : {}),
+      })) : undefined
+      return {
+        ...analyze(resolved.candidates.map(c => c.projectId + ':' + candidateLabel(c.selector, text))),
+        ...(choices?.length ? { choices } : {}),
+      }
     }
     return analyze()
   }
@@ -276,7 +306,18 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     return { ...commandOptions, projectId: registered[0]!.config.project.id, target: { kind: 'registered', id: text } }
   }
   if (registered.length > 1) {
-    return analyze(registered.map(p => p.config.project.id + ':' + text))
+    const choices = r7 ? registered.map(project => {
+      const definition = project.config.project.targets?.find(target => target.id === text)
+      const evidenceFiles = definition?.selector.kind === 'file' ? [definition.selector.path] : undefined
+      return {
+        ...commandOptions, projectId: project.config.project.id, target: { kind: 'registered' as const, id: text },
+        ...(evidenceFiles === undefined ? {} : { evidenceFiles }),
+      }
+    }) : undefined
+    return {
+      ...analyze(registered.map(p => p.config.project.id + ':' + text)),
+      ...(choices?.length ? { choices } : {}),
+    }
   }
 
   const title = text.replace(/^预览\s*/, '').replace(/\s*(?:界面|页面)$/, '').trim()
@@ -287,8 +328,9 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     catch { return '请输入有效的本地路由和具体参数值。\n' + USAGE }
   }
   const matches = new Map<string, CommandTarget>()
-  const addMatch = (id: string, file: string) => matches.set(`${id}:${file}`, {
+  const addMatch = (id: string, file: string, evidenceFiles = [file]) => matches.set(`${id}:${file}`, {
     ...commandOptions, projectId: id, target: routeTarget ?? { kind: 'file', path: file },
+    ...(r7 ? { evidenceFiles } : {}),
   })
   const vueApps: Array<{ projectId: string; root: string }> = []
   for (const { config, profile } of projects) {
@@ -300,7 +342,9 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     if (r7 && hasReact && !hasVue) vueApps.push({ projectId: config.project.id, root: appRoot })
     if (hasVue) {
       vueApps.push({ projectId: config.project.id, root: appRoot })
-      const routes = await cachedRouteMap('vue', appRoot, config.project.runtime.entry, routeTarget === undefined)
+      const entry = config.project.runtime.entry
+      const routes = await cachedRouteMap('vue', appRoot, r7 && entry ? join(appRoot, entry) : entry,
+        routeTarget === undefined, snapshot?.refreshRoutes)
       for (const route of routes) {
         const matched = concreteRoute === undefined ? route.title === text || route.title === title
           : matchesRoute(route.path, concreteRoute)
@@ -309,17 +353,25 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
           const memory = (!adapter || adapter === 'vue-vite') && !config.project.roles && !config.project.runtime.setup
             && profile.frameworks.some(f => f.value.name === 'vue' && f.value.version?.startsWith('3.'))
             && profile.buildTools.some(t => t.value.name === 'vite')
-          if (r7 && !routeTarget && memory && await installedPackageVersion(appRoot, root, 'vue-router')) {
+          // 动态标题即使未启用内存路由也不能退化为无参数的文件选择器。
+          const dynamic = /(^|\/|#)[:*]|\[[^\]]+\]/.test(route.path)
+          if (r7 && !routeTarget && (dynamic
+            || (memory && await installedPackageVersion(appRoot, root, 'vue-router')))) {
             const key = config.project.id + ':' + route.path + ' (' + route.component + ')'
             matches.set(key, { ...commandOptions, projectId: config.project.id,
-              target: { kind: 'route', path: route.path } })
-          } else addMatch(config.project.id, route.component)
+              target: { kind: 'route', path: route.path },
+              ...(route.evidenceFiles === undefined ? {} : { evidenceFiles: route.evidenceFiles }) })
+          } else addMatch(config.project.id, route.component, route.evidenceFiles ?? [route.component])
         }
       }
     }
     if (hasReact && concreteRoute !== undefined) {
-      for (const route of await cachedRouteMap('react', appRoot, config.project.runtime.entry)) {
-        if (matchesRoute(route.path, concreteRoute)) addMatch(config.project.id, route.component)
+      const routes = await cachedRouteMap('react', appRoot, config.project.runtime.entry, false,
+        snapshot?.refreshRoutes)
+      for (const route of routes) {
+        if (matchesRoute(route.path, concreteRoute)) {
+          addMatch(config.project.id, route.component, route.evidenceFiles ?? [route.component])
+        }
       }
     }
   }
@@ -342,8 +394,10 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
   }
   if (matches.size === 1) {
     const only = matches.values().next().value!
-    if (only.target.kind !== 'route' || routeTarget) return only
-    try { localRoute(only.target); return only }
+    const { evidenceFiles: internalEvidence, ...publicOnly } = only
+    void internalEvidence
+    if (only.target.kind !== 'route' || routeTarget) return publicOnly
+    try { localRoute(only.target); return publicOnly }
     catch { return { ...analyze([...matches.keys()]), ...(r7 ? { choices: [only] } : {}) } }
   }
   return { ...analyze([...matches.keys()]), ...(r7 ? { choices: [...matches.values()].slice(0, 3) } : {}) }
@@ -405,6 +459,11 @@ async function runReview(registry: Pick<SessionRegistry, 'open'> & { r7?: boolea
     && value.code !== 'page_text_pending')
   const formatDiagnostic = (value: OpenResult['diagnostics'][number]) =>
     value.hint ? `${value.message}（建议：${value.hint}）` : value.message
+  if (registry.r7 && result.status === 'needs_selection' && result.candidates?.length) {
+    const lines = errors.map(value => value.message)
+    lines.push(...commandDetails(result, queueMs, resolveMs, false))
+    return { kind: 'success', text: lines.join('\n') }
+  }
   const draftLines: string[] = []
   if (result.setupDraft?.path) draftLines.push(`Setup 草稿：${result.setupDraft.path}`)
   if (result.setupDraft?.configSnippet) {
