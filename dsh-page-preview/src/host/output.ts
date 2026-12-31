@@ -166,7 +166,7 @@ function previewLines(value: JsonValue): string[] {
     lines.push('  offline simulation: ' + fields(offline, ['access', 'sample', 'overlay', 'reveal', 'login'])
       + ' choices=' + JSON.stringify(offline.choices))
     if (!preview.presentation && preview.unmatchedCount) lines.push(
-      '  Check page_preview_status detail for unmatched GETs. ' +
+      '  Check page_preview_status detail for unmatched requests. ' +
       'Use page_preview_refresh temporary with synthetic JSON, then verify the rendered page.')
   }
   if (preview.presentation) lines.push('  presentation: ' + stringOf(preview.presentation))

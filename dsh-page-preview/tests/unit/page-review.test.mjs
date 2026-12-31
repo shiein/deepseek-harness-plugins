@@ -505,3 +505,82 @@ test('R7 keeps --verify and --scenario when an ambiguous title is resolved by a 
   assert.equal(request.scenario, 'ops')
   assert.equal(request.target.path, candidates[1].label)
 })
+
+test('direct /page-review hands off offline unmatched requests to Agent for temporary mock fill', async t => {
+  const { root } = await setup(t)
+  const ctx = new Context()
+  t.after(() => ctx.fiber.dispose())
+  await mountAgentLoopTestDependencies(ctx)
+  const commands = new CommandRuntime(ctx)
+  const requests = []
+  const refreshed = []
+  const registry = {
+    async open(args) {
+      return {
+        status: 'ok', diagnostics: [{ code: 'preview_shown_in_sidebar', phase: 'ready', message: 'loaded' }],
+        preview: {
+          previewId: 'p-mock-1', projectId: 'web', targetId: 'src/Apps.vue',
+          scope: 'page', strategy: 'isolated', state: 'reachable', freshness: 'current',
+          readiness: {
+            serviceReachable: { status: 'proven' },
+            documentLoaded: { status: 'proven' },
+            targetMounted: { status: 'unverified', mountSignal: 'observed' },
+          },
+          capabilityGaps: [],
+          ...(args.scenario ? { scenario: args.scenario } : {}),
+          offline: { access: 'all', sample: 'normal', reveal: false, choices: [], login: false, overlay: false },
+          unmatchedCount: 2,
+        },
+      }
+    },
+    async status() { return { status: 'ok', diagnostics: [] } },
+    async refresh(args) { refreshed.push(args); return { status: 'ok', diagnostics: [] } },
+  }
+  registerTools(ctx, registry)
+  registerPageReviewCommand(ctx, registry)
+  const driver = await mountAgentLoopTestHarness(ctx)
+  class MockFillModel extends LlmAdapter {
+    providerInfo(id) { return { id, name: id } }
+    async listModels(provider) { return [{ provider, id: 'local', name: 'Local' }] }
+    async *stream(request) {
+      requests.push(request)
+      if (requests.length === 1) {
+        const block = {
+          type: 'tool-call', id: ToolCallId('fill-refresh'),
+          name: 'page_preview_refresh',
+          arguments: JSON.stringify({
+            previewId: 'p-mock-1',
+            temporary: JSON.stringify({ http: [{ method: 'POST', path: '/vms/camera/listAll', body: [] }] }),
+          }),
+        }
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: block.arguments }
+        yield { type: 'block-end', index: 0, block }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      yield { type: 'text-delta', index: 0, text: '已补齐内存临时 Mock' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.effect(() => ctx.llm.registerAdapter(['fixture'], new MockFillModel()))
+  const agent = await driver.create(SessionId('preview-fill'), { provider: 'fixture', model: 'local' }, { cwd: root })
+  const outcome = await commands.execute(agent, '/page-review /apps', [], new AbortController().signal)
+  await agent.whenIdle()
+  assert.equal(outcome.result.kind, 'success')
+  assert.match(outcome.result.text, /检测到 2 个未命中接口/)
+  assert.equal(requests.length, 2)
+  const mockMsgs = requests[0].messages.filter(m => m.source.kind === 'dsh-page-review-mock')
+  assert.equal(mockMsgs.length, 1)
+  assert.match(mockMsgs[0].content[0].text, /p-mock-1/)
+  assert.match(mockMsgs[0].content[0].text, /temporary/)
+  assert.equal(refreshed.length, 1)
+  assert.equal(refreshed[0].previewId, 'p-mock-1')
+
+  // 显式传 --scenario 时不交由 Agent 自动补临时 Mock。
+  const before = requests.length
+  const withScene = await commands.execute(agent, '/page-review /apps --scenario ops', [], new AbortController().signal)
+  await agent.whenIdle()
+  assert.equal(withScene.result.kind, 'success')
+  assert.equal(requests.length, before)
+})

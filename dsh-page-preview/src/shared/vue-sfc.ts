@@ -12,6 +12,7 @@ export interface SfcSource {
   scripts: SfcBlock[]
   styles: SfcBlock[]
   template: boolean
+  templateSource?: string
   unresolved: string[]
 }
 
@@ -26,6 +27,9 @@ export function parseVueSfc(source: string): SfcSource {
     const attributes = Object.fromEntries(node.attrs.map(value => [value.name, value.value]))
     if (node.tagName === 'template') {
       if (result.template) result.unresolved.push('Several SFC templates require compiler verification')
+      else if (attributes.src === undefined) {
+        result.templateSource = source.slice(location.startTag.endOffset, location.endTag.startOffset)
+      }
       result.template = true
       continue
     }

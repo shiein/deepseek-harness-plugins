@@ -167,3 +167,52 @@ test('offline identity obeys explicit envelope and interactive lists support wra
   assert.equal(fixtures[0]!.response.body.data.list.length, 2)
   assert.equal(fixtures[0]!.response.body.data.total, 2)
 })
+
+test('temporary supports HTTP methods, :param paths, query, status and envelope with strict guards', () => {
+  const base: ScenarioUpdate = { name: '@offline', fingerprint: 'old', scenario: {
+    http: [{ method: 'GET', path: '/api/fixed', response: { status: 200, body: { fixed: true } } }],
+  } }
+  const snapshot = structuredClone(base)
+  // 拒绝覆盖配置路径（双向 :param）、重复参数名、非法 status/body、占位标记、坏包装与超限。
+  const invalidPayloads = [
+    { http: [{ path: '/api/:id', body: [] }] },
+    { http: [{ path: '/api/:id/:id', body: [] }] },
+    { http: [{ path: '/api/a', status: 200 }] },
+    { http: [{ path: '/api/a', status: 204, body: { x: 1 } }] },
+    { http: [{ path: '/api/a', body: '__DSH_PREVIEW_FILL_RESPONSE__' }] },
+    { envelope: { template: { code: 200 } }, http: [{ path: '/api/a', body: [] }] },
+    { http: [{ method: 'POST', path: '/api/dup', body: 1 }, { method: 'post', path: '/api/dup', body: 2 }] },
+    { http: [{ method: 'TRACE', path: '/api/a', body: 1 }] },
+  ]
+  for (const payload of invalidPayloads) {
+    assert.equal(applyTemporary(base, JSON.stringify(payload)), false, JSON.stringify(payload))
+  }
+  assert.equal(applyTemporary(base, JSON.stringify({ http: [{ path: '/api/big', body: 'x'.repeat(70000) }] })), false)
+  assert.deepEqual(base, snapshot)
+
+  const ok = applyTemporary(base, JSON.stringify({
+    envelope: { template: { code: 200, msg: 'ok', data: '__DSH_PREVIEW_DATA__' } },
+    http: [
+      { method: 'get', path: '/system/user/deptTree', body: [{ id: 1, label: '总部' }] },
+      { method: 'post', path: '/vms/camera/listAll', body: [{ cameraId: 10, name: '北门' }] },
+      { method: 'GET', path: '/system/dict', query: { type: 'status' }, body: [{ label: '在线', value: '1' }] },
+      { method: 'GET', path: '/system/dict', query: { type: 'proto' }, body: [{ label: 'GB', value: 'gb' }] },
+      { method: 'GET', path: '/vms/camera/:id', body: { cameraId: 10 } },
+      { method: 'DELETE', path: '/vms/camera/:id', status: 204 },
+      { method: 'POST', path: '/raw/ping', envelope: false, body: { pong: true } },
+    ],
+  }))
+  assert.equal(ok, true)
+  const added = base.scenario.http!.slice(1)
+  assert.equal(added.length, 7)
+  assert.deepEqual(added[0]!.response.body, { code: 200, msg: 'ok', data: [{ id: 1, label: '总部' }] })
+  assert.equal(added[1]!.method, 'POST')
+  assert.deepEqual(added[1]!.response.body, { code: 200, msg: 'ok', data: [{ cameraId: 10, name: '北门' }] })
+  assert.deepEqual(added[2]!.query, { type: 'status' })
+  assert.deepEqual(added[3]!.query, { type: 'proto' })
+  assert.equal(added[5]!.response.status, 204)
+  assert.equal(added[5]!.response.body, undefined)
+  assert.deepEqual(added[6]!.response.body, { pong: true })
+  assert.ok(base.scenario.businessPaths?.includes('/vms/camera/*'))
+  assert.ok(base.scenario.businessPaths?.includes('/vms/camera/listAll'))
+})

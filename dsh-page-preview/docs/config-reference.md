@@ -48,7 +48,7 @@
 | `env` | Record<string,string> | `project` 策略的命令环境。计入执行指纹，需批准；值不进入诊断。`attach` 禁用。 |
 | `origin` | `https?://(127.0.0.1|localhost|[::1])(:port)?` | `attach` 必填；`project` 可选；目标 `url` 选择器必须同源且不含凭据。 |
 | `readiness.probePath` | `/` 开头路径 | `project` 策略必填：服务就绪探针路径。 |
-| `readiness.serviceDeadlineMs` | 正整数 ms | `project` 策略必填：服务启动期限。 |
+| `readiness.serviceDeadlineMs` | 正整数 ms | 服务启动期限。`project` 策略必填。Vue + Vite 隔离预览默认 60000。 |
 | `readiness.targetDeadlineMs` | 正整数 ms | 浏览器目标证据期限；超时如实 `target_not_ready`，不报 ready。 |
 | `dependencyRoots` | 相对路径[] | 显式批准的依赖根（workspace 共享包、符号链接来源）；未声明的根外文件拒绝。 |
 

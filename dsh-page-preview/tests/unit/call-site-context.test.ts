@@ -302,3 +302,70 @@ test('collectCallSiteContext redacts credentials and channel values in snippets'
   assert.equal(snippets.includes(SECRET), false)
   assert.equal(snippets.includes('nonce-value-123'), false)
 })
+
+test('collectCallSiteContext tracks destructuring, Promise.all, script loops and Vue template fields', async t => {
+  const { root, clean } = await project({
+    'src/api/monitor.js': [
+      "export function deptTree() { return request({ url: '/system/user/deptTree', method: 'get' }) }",
+      "export function listAllCamera() { return request({ url: '/vms/camera/listAll', method: 'post' }) }",
+      "export function getProfile() { return request({ url: '/system/profile', method: 'get' }) }",
+      '',
+    ].join('\n'),
+    'src/views/Monitor.vue': [
+      '<template>',
+      '  <my-tree :data="deptOptions" node-key="id" :props="defaultProps">',
+      '    <template #default="{ node, data }">{{ data.deptCode }} {{ node.label }}</template>',
+      '  </my-tree>',
+      '  <div v-for="cam in cameraList" :key="cam.cameraId">',
+      '    <span>{{ cam.cameraName }}</span>',
+      '    <span>{{ cam.online ? "on" : "off" }}</span>',
+      '  </div>',
+      '  <my-table :data-source="cameraList" row-key="cameraId">',
+      '    <my-col prop="streamUrl" />',
+      '    <my-col data-index="channelNo" />',
+      '  </my-table>',
+      '  <footer>{{ profile.nickName }} {{ profile.role.value }}</footer>',
+      '</template>',
+      '<script setup>',
+      "import { deptTree, listAllCamera, getProfile } from '../api/monitor'",
+      "const defaultProps = { label: 'deptName', children: 'children' }",
+      'const deptOptions = ref([])',
+      'const cameraList = ref([])',
+      'const profile = ref({})',
+      'async function init() {',
+      '  const [{ data }, camRes] = await Promise.all([deptTree(), listAllCamera()])',
+      '  deptOptions.value = data || []',
+      '  cameraList.value = camRes.rows ?? []',
+      '  cameraList.value.forEach(item => console.log(item.protocol))',
+      '  getProfile().then(({ data: info }) => { profile.value = info })',
+      '}',
+      '</script>',
+      '',
+    ].join('\n'),
+  })
+  t.after(clean)
+  const { contexts } = await collectCallSiteContext(root, [
+    { method: 'GET', path: '/system/user/deptTree' },
+    { method: 'POST', path: '/vms/camera/listAll' },
+    { method: 'GET', path: '/system/profile' },
+  ])
+  const deptFields = key(contexts, '/system/user/deptTree')?.consumers[0]?.fields ?? []
+  for (const expected of ['data', 'data[].id', 'data[].deptName', 'data[].children', 'data[].deptCode']) {
+    assert.ok(deptFields.includes(expected), 'missing dept field ' + expected + ' in ' + JSON.stringify(deptFields))
+  }
+  assert.ok(!deptFields.includes('data[].label'), 'node.label is wrapper node, not raw item data')
+
+  const camFields = key(contexts, '/vms/camera/listAll', 'POST')?.consumers[0]?.fields ?? []
+  for (const expected of [
+    'rows', 'rows[].cameraId', 'rows[].cameraName', 'rows[].online',
+    'rows[].streamUrl', 'rows[].channelNo', 'rows[].protocol',
+  ]) {
+    assert.ok(camFields.includes(expected), 'missing camera field ' + expected + ' in ' + JSON.stringify(camFields))
+  }
+
+  const profileFields = key(contexts, '/system/profile')?.consumers[0]?.fields ?? []
+  for (const expected of ['data', 'data.nickName', 'data.role.value']) {
+    assert.ok(profileFields.includes(expected),
+      'missing profile field ' + expected + ' in ' + JSON.stringify(profileFields))
+  }
+})

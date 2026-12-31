@@ -1,7 +1,7 @@
 /** Vite 适配器自有样本（方案 §6.5、§15.3）；复用显式现有依赖，所有源码/配置/环境/缓存均在可丢弃目录。 */
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile, readdir, lstat, readFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { inspectApp } from '../../src/shared/profile.ts'
@@ -34,7 +34,9 @@ import { writeFileSync } from 'node:fs'
   import { ref } from 'vue'
   import { label } from '@/value.ts'
   if (import.meta.env.VITE_DSH_FIXTURE_PRIVATE !== undefined) throw new Error('Unexpected automatic environment loading')
-  if (__FIXTURE_CONFIG_DIR__ !== ${JSON.stringify(appRoot + '/')}) throw new Error('Original config URL semantics changed')
+  if (__FIXTURE_CONFIG_DIR__ !== ${JSON.stringify(appRoot + sep)}) {
+    throw new Error('Original config URL semantics changed')
+  }
   const count = ref(0)
   const browser = navigator.userAgent
   </script>

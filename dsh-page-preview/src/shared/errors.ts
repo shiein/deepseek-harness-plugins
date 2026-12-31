@@ -75,6 +75,17 @@ export const DiagnosticCode = {
 
 export type DiagnosticCode = (typeof DiagnosticCode)[keyof typeof DiagnosticCode]
 
+/** 会话与 worker 的启动计时器共用诊断，避免先触发的计时器给出不同的重试建议。 */
+export function serviceTimeout(serviceMs: number, label: string): RunnerSessionError {
+  return new RunnerSessionError({
+    code: DiagnosticCode.startTimeout, phase: 'start',
+    message: label + ' service readiness deadline exceeded (' + serviceMs + ' ms)',
+    hint: 'Call page_preview_status with detail: true. If cleanup_failed, call page_preview_stop first. ' +
+      'For a slow cold start, increase runtime.readiness.serviceDeadlineMs in the preview configuration ' +
+      'before calling page_preview_open again.',
+  })
+}
+
 /** 骨架占位。实现完成后删除对应调用；不得在生产路径上捕获并吞掉它。 */
 export class NotImplementedError extends Error {
   constructor(what: string) {

@@ -38,7 +38,7 @@ import { record, viteApi } from './api.ts'
 import type { VitePlugin, ViteServer } from './api.ts'
 import { hasUpgradeGate, isOwnedHmrUpgrade } from './network.ts'
 import { VITE_PAGE_PATH, VITE_HMR_PATH, VITE_VIRTUAL_PREFIX, viteFsUrl, viteFsUrlFile, viteGraphFile,
-  viteVirtualUrl } from './paths.ts'
+  matchesOwnedDirectory, viteVirtualUrl } from './paths.ts'
 import { isViteScenarioUpdate, isViteTargetUpdate, parseViteWorkerInput, parseViteHandlerReply,
   parseViteScenarioUpdate, parseViteTargetUpdate } from './worker-protocol.ts'
 import type { ViteWorkerInput, ViteWorkerOutput } from './worker-protocol.ts'
@@ -127,7 +127,7 @@ async function targetBareDependencies(root: string, workspace: string, targetRel
   return bareJsDependencies(specifiers, root, workspace)
 }
 
-async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string) {
+async function generatedSetupDependencies(sources: ViteSources, root: string, workspace: string, entry?: string) {
   const id = VITE_VIRTUAL_PREFIX + 'setup'
   const source = sources.modules.get(id)
   const targetInclude = await targetBareDependencies(root, workspace, sources.target)
@@ -135,6 +135,9 @@ async function generatedSetupDependencies(sources: ViteSources, root: string, wo
   const specifiers = new Set(parseScriptSource('generated-setup.' + (sources.moduleLangs?.get(id) ?? 'js'), source)
     .references.filter(reference => reference.kind === 'module').map(reference => reference.value))
   const setupInclude = await bareJsDependencies(specifiers, root, workspace)
+  // 虚拟 setup 的动态导入可能指向省略扩展名的模块或目录。让 Vite 从已核验的原入口扫描传递依赖，
+  // 避免页面加载中途重新预构建并引入两份 Vue。扫描入口不作为浏览器入口执行。
+  if (entry) specifiers.add(resolve(root, entry))
   const entries: string[] = []
   for (const path of specifiers) {
     if (!isAbsolute(path) || !isWithinRoot(root, path) || !/\.[cm]?[jt]sx?$/i.test(path)) continue
@@ -431,7 +434,9 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
       const temporaryRoot = input.temporaryRoot
       const workspaceRoot = input.workspaceRoot
       // optimizer 的文件扫描看不到虚拟 setup，把它已经确认安装的 JS 依赖交给首轮预构建。
-      const generatedDependencies = await generatedSetupDependencies(sources, root, workspaceRoot)
+      const generatedDependencies = await generatedSetupDependencies(
+        sources, root, workspaceRoot, input.plan.generatedSetup?.entry,
+      )
       // 依赖预构建缓存优先放插件数据目录下的持久缓存根（跨预览复用）；大项目每次冷预构建要数十秒，
       // 期间页面反复重载、可见文本为空（2026-11-03 overview 实机推断）。缺省时退回本预览临时目录。
       const cacheDir = input.buildCacheRoot === undefined ? join(temporaryRoot, 'cache')
@@ -454,8 +459,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
             appType: 'custom', clearScreen: false, customLogger: logger })
           config.optimizeDeps = {
             ...optimization,
-            entries: [resolve(root, sources.target), ...(sources.setup ? [sources.setup] : []),
-              ...generatedDependencies.entries],
+            entries: [...new Set([resolve(root, sources.target), ...(sources.setup ? [sources.setup] : []),
+              ...generatedDependencies.entries].map(file => viteGraphFile(file)))],
             include: [...new Set([...include, ...hooks.optimizeInclude,
               ...generatedDependencies.include.filter(name => optimization.noDiscovery !== true
                 && !(Array.isArray(optimization.exclude) && optimization.exclude.some(excluded =>
@@ -474,9 +479,12 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         },
         configResolved(config) {
           // Vite 5 把 envDir 解析为传入的临时目录；Vite 6 因 envFile:false 解析为 false。两者都表示环境文件不落回业务目录。
-          const ownedPaths = config.cacheDir === cacheDir
-            && (config.envDir === false || config.envDir === temporaryRoot)
-          if (!ownedPaths) throw new Error('A project resolved hook changed owned cache/environment paths')
+          if (!matchesOwnedDirectory(config.cacheDir, cacheDir)) {
+            throw new Error('Resolved Vite cacheDir differs from the preview cache directory')
+          }
+          if (config.envDir !== false && !matchesOwnedDirectory(config.envDir, temporaryRoot)) {
+            throw new Error('Resolved Vite envDir differs from the preview temporary directory')
+          }
           config.server.proxy = {}
           config.server.cors = false
           config.server.headers = withOwnedResponseHeaders(record(config.server.headers), layer.documentHeaders())

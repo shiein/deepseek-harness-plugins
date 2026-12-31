@@ -1,5 +1,5 @@
 /** IPC 执行计划的严格数据校验（方案 §6.2、§6.5）；不加载项目模块或读取环境。 */
-import { offlineSchema, variantSchema } from './offline.ts'
+import { offlineSchema, TEMPORARY_LIMIT, variantSchema } from './offline.ts'
 import { z } from 'zod'
 import type { PreviewPlan } from './contracts.ts'
 import type { HostToRunner } from './ipc.ts'
@@ -36,7 +36,7 @@ const schema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('status'), requestId: text, ownerSessionId: text, previewId: text.exactOptional() }),
   z.strictObject({ type: z.literal('stop'), ...ids }),
   z.strictObject({ type: z.literal('refresh'), ...ids, variant: variantSchema.exactOptional(),
-    temporary: z.string().max(32768).exactOptional(), scenario: text.exactOptional() }),
+    temporary: z.string().max(TEMPORARY_LIMIT).exactOptional(), scenario: text.exactOptional() }),
   z.strictObject({ type: z.literal('inputs-changed'), previewId: text, ownerSessionId: text, paths: z.array(text) }),
   z.strictObject({ type: z.literal('shutdown'), requestId: text }),
 ])

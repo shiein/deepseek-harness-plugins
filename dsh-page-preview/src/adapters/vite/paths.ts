@@ -15,6 +15,12 @@ export const entryModuleLang = (entry: string): 'ts' | undefined => /\.(?:[cm]?t
  */
 export const viteResolvableImport = (file: string) => file.replace(/\\/g, '/')
 
+/** Vite 在 Windows 上统一路径分隔符。所有权检查只接受这种差异，不折叠 .. 或忽略大小写。 */
+export function matchesOwnedDirectory(actual: string, owned: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== 'win32') return actual === owned
+  return typeof actual === 'string' && actual.replace(/\\/g, '/') === owned.replace(/\\/g, '/')
+}
+
 /**
  * Vite 模块图的文件键（与 Vite normalizePath 一致）：分隔符统一为 `/`；Windows 保留盘符（`C:/a/b`），
  * POSIX 保留前导 `/`。`platform` 只供单测模拟 Windows，运行时取当前平台。

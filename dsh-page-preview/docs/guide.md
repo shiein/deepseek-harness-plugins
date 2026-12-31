@@ -92,7 +92,7 @@ R7 遇到多个匹配时，预览侧栏最多列出 3 个候选，显示项目�
 2. **数据。** 对目标里能识别的同源字面量 GET，优先使用已配置的响应。没有项目 Mock 插件和 handler 时，尝试唯一匹配的 `mock/api/orders.get.json` 等本地文件或 OpenAPI 显式示例。常见 `/api/me` 等接口可提供模拟身份。仅在选择「结构样例」时使用 OpenAPI Schema 取样。其余未匹配请求仍报告错误。
 3. **切状态。** 可选空列表、100 条、长文本、延迟 8 秒、503。效果限于适用的 GET 和数据形状，身份接口保持原值。可增删改仅支持无自定义 handler 或 envelope、含唯一 id 的本地 JSON 数组（最多 500 行），通过集合 POST 和单条 GET、PATCH、PUT、DELETE 操作。面板刷新或切换会重建数据。「重置数据」同时清除临时补充。
 4. **弹窗和尺寸。** 文件名含 Dialog、Drawer、Modal 或 Popup，且声明 open、visible 或 modelValue 时，尝试直接展开。显式场景 props 优先。打开「尺寸与对比」，选择 390、768 或 1440 像素。修改前点击「固定当前画面」，左侧保留布局文字，右侧加载真实页面。不能回溯已发生的改动。
-5. **补数据。** Agent 通过 `page_preview_status` 的 `detail: true` 查看未命中路径和草稿，确认页面读取的字段后调用 `page_preview_refresh`，用下面的参数临时补入模拟值，再核对挂载和页面内容。不要填真实凭据。
+5. **补数据。** 离线预览未指定场景且出现未命中接口时，`/page-review` 与诊断提示会引导 Agent 调用 `page_preview_status` 的 `detail: true` 查看未命中路径、响应包装建议（`envelopeHint`）与源码/模板字段线索（`contexts`），再用 `page_preview_refresh` 的 `temporary` 参数临时补入内存模拟值，随后核对重载后的页面内容。不要填真实凭据或占位标记。
 
 ```json
 {
@@ -100,11 +100,11 @@ R7 遇到多个匹配时，预览侧栏最多列出 3 个候选，显示项目�
   "access": "viewer",
   "sample": "normal",
   "reveal": true,
-  "temporary": "{\"props\":{\"orderId\":42},\"http\":[{\"path\":\"/api/orders\",\"body\":[{\"id\":42,\"name\":\"样例订单\"}]}]}"
+  "temporary": "{\"props\":{\"orderId\":42},\"envelope\":{\"template\":{\"code\":200,\"msg\":\"ok\",\"data\":\"__DSH_PREVIEW_DATA__\"}},\"http\":[{\"method\":\"GET\",\"path\":\"/api/orders\",\"body\":[{\"id\":42,\"name\":\"样例订单\"}]},{\"method\":\"POST\",\"path\":\"/api/orders/query\",\"body\":[{\"id\":42}]}]}"
 }
 ```
 
-`access` 只接受 `preview.offline.choices` 中的绑定，弹窗开关仅用于 `overlay: true`。`sample` 支持 `normal/empty/many/long/loading/error/interactive/schema`。`temporary` 是最长 32768 字符的 JSON 字符串，最多 32 个同源 GET 路径，每次整体替换，不能覆盖场景中已有的 GET。传 `"{}"` 清除。未指定时会在插件刷新和样例切换间保留，切换角色或场景、停止预览即丢弃。不会写入项目。要长期保存仍需走原有配置写入审批。
+`access` 只接受 `preview.offline.choices` 中的绑定，弹窗开关仅用于 `overlay: true`。`sample` 支持 `normal/empty/many/long/loading/error/interactive/schema`。`temporary` 是最长 65536 字符的 JSON 字符串，支持 `props`、可选 `envelope` 和最多 32 个本地 HTTP 条目（`method` 支持 `GET`/`POST`/`PUT`/`PATCH`/`DELETE`，默认 `GET`；支持可选 `query`、`status`、`:param` 路径与单条 `envelope: false`），每次整体替换，不能覆盖场景中已有的同方法路径。传 `"{}"` 清除。未指定时会在插件刷新和样例切换间保留，切换角色或场景、停止预览即丢弃。不会写入项目。要长期保存仍需走原有配置写入审批。
 
 ### 离线目录与权限 Tab
 

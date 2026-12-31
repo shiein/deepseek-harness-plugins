@@ -44,9 +44,11 @@ export function openTool(registry: SessionRegistry, ctx: Context) {
       'Follow each diagnostic hint literally (config fields, setup module, user approval). ' +
       'When the user has this session on screen, the preview opens automatically in the DSH sidebar Browser; ' +
       'For a plain preview, set waitFor: "mount" to return after browser feedback while assertions continue. ' +
-      'Report the sidebar and the observed mount status. For an open request, do not poll, take screenshots, ' +
-      'write fixtures or add assertions. If an offline page needs Mock data, inspect status detail, ' +
-      'supply synthetic temporary JSON via page_preview_refresh and recheck once. ' +
+      'Report the sidebar and the observed mount status. When offline: true without a configured scenario ' +
+      'observes unmatched requests (or missing page data), inspect page_preview_status with detail: true once, ' +
+      'supply synthetic in-memory temporary JSON via page_preview_refresh (supports props, optional envelope, and ' +
+      'local GET/POST/PUT/PATCH/DELETE entries; never edits project files), and recheck once. Otherwise do not ' +
+      'poll, take screenshots, write fixtures or add assertions. ' +
       'Otherwise give the user the URL; never launch a separate browser. ' +
       'Report preparing/starting as in progress. For an explicit verification request, use page_preview_status ' +
       'with detail:true for the full plan and diagnostics.',

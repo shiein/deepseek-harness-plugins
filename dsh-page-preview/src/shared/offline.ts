@@ -1,6 +1,7 @@
 /** §6.2、§7 临时预览选项随会话传递。面板仅接收识别结果和选项，不传响应体。 */
 import { z } from 'zod'
 
+export const TEMPORARY_LIMIT = 65536
 export const samples = ['normal', 'empty', 'many', 'long', 'loading', 'error',
   'interactive', 'schema', 'original'] as const
 export const variantSchema = z.strictObject({

@@ -110,6 +110,8 @@ test('service timeout aborts cooperative startup and pre-cancelled startup never
   await assert.rejects(session.start(adapter(ctx => new Promise((_, reject) => ctx.signal.addEventListener('abort', () => reject(ctx.signal.reason), { once: true }))), context))
   assert.equal(session.state, 'failed')
   assert.equal(session.diagnostics[0]?.code, 'start_timeout')
+  assert.match(session.diagnostics[0]?.message ?? '', /20 ms/)
+  assert.match(session.diagnostics[0]?.hint ?? '', /runtime\.readiness\.serviceDeadlineMs/)
   const second = await setup(t)
   const signal = new AbortController()
   signal.abort()

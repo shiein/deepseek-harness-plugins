@@ -480,7 +480,13 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
       ? { scenarioRoute: true } : {}),
     ...(routeLayout ? { layout: true } : {}),
     ...(options?.viewport === undefined ? {} : { viewport: structuredClone(options.viewport) }),
-    readiness: { serviceDeadlineMs: runtime.readiness?.serviceDeadlineMs ?? 10000, targetDeadlineMs: runtime.readiness?.targetDeadlineMs ?? 10000, ...(definition?.assertions?.length ? { assertions: [{ kind: 'mount-signal' as const }, ...definition.assertions] } : {}) },
+    readiness: {
+      // 冷启动包含进程归属检查、加载项目 Vite 插件及服务探测。服务可达即结束等待。
+      serviceDeadlineMs: runtime.readiness?.serviceDeadlineMs ?? (host === 'vite' ? 60_000 : 10_000),
+      targetDeadlineMs: runtime.readiness?.targetDeadlineMs ?? 10_000,
+      ...(definition?.assertions?.length
+        ? { assertions: [{ kind: 'mount-signal' as const }, ...definition.assertions] } : {}),
+    },
     capabilities: host === 'vite' && resolvedSelector
       ? applyViteEvidence(coverage, toolchain, resolvedSelector) : coverage,
     fingerprints: { config: fingerprintJson(ctx.config.project), sources: fingerprintJson(files),

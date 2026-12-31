@@ -346,3 +346,160 @@ test('real-traits fixture file layout follows the trait toggles', { skip: integr
   await access(join(off.appRoot, 'src/request.js'))
   await access(join(off.appRoot, 'src/api/user.js'))
 })
+
+test('zero-config offline preview fills GET+POST tree/list via status detail and temporary refresh',
+  { skip, timeout: 180000 }, async t => {
+  const { Context } = await import('@deepseek-ai/cordis')
+  const { ToolCallId } = await import('@deepseek-ai/dsh-llm')
+  const { installSessions, liveSession, installTools } = await import('../support/dsh.ts')
+  const { RunnerClient } = await import('../../src/host/runner-client.ts')
+  const { SessionRegistry } = await import('../../src/host/session-registry.ts')
+  const { requestExecutionApproval } = await import('../../src/host/execution-approval.ts')
+  const { registerTools } = await import('../../src/host/tools/index.ts')
+  const { mkdir, writeFile } = await import('node:fs/promises')
+  type OpenResult = import('../../src/shared/contracts.ts').OpenResult
+  type StatusResult = import('../../src/shared/contracts.ts').StatusResult
+  type RefreshResult = import('../../src/shared/contracts.ts').RefreshResult
+  type Agent = import('@deepseek-ai/dsh-agent').Agent
+
+  const f = await createRealTraitsFixture(modules ?? '', {
+    loginBeforeInit: false, tsEntry: false, jsSuffixToTs: false,
+  })
+  const dataDir = join(f.root, 'plugin')
+  await mkdir(join(f.appRoot, 'src/api'), { recursive: true })
+  await mkdir(join(f.appRoot, 'src/views'), { recursive: true })
+  await writeFile(join(f.appRoot, 'src/request.js'), [
+    'export async function request({ url, method = "get" }) {',
+    '  const resp = await fetch(url, { method: method.toUpperCase() })',
+    '  const body = await resp.json().catch(() => ({ code: resp.status, msg: "http" }))',
+    '  const res = { data: body }',
+    '  const code = res.data.code || 200',
+    '  const msg = res.data.msg || "error"',
+    '  if (code !== 200) return Promise.reject(new Error(msg))',
+    '  return Promise.resolve(res.data)',
+    '}',
+    '',
+  ].join('\n'))
+  await writeFile(join(f.appRoot, 'src/api/monitor.js'), [
+    "import { request } from '../request.js'",
+    "export function deptTree() { return request({ url: '/system/user/deptTree', method: 'get' }) }",
+    "export function listAllCamera() { return request({ url: '/vms/camera/listAll', method: 'post' }) }",
+    '',
+  ].join('\n'))
+  await writeFile(join(f.appRoot, 'src/views/Monitor.vue'), [
+    '<template>',
+    '  <section>',
+    '    <ul class="dept-tree" :data="deptOptions" node-key="id" :props="defaultProps">',
+    '      <li v-for="dept in deptOptions" :key="dept.id">{{ dept.label }}</li>',
+    '    </ul>',
+    '    <ul class="cam-list">',
+    '      <li v-for="cam in cameraList" :key="cam.cameraId">{{ cam.cameraName }}:{{ cam.online }}</li>',
+    '    </ul>',
+    '  </section>',
+    '</template>',
+    '<script setup>',
+    "import { onMounted, ref } from 'vue'",
+    "import { deptTree, listAllCamera } from '../api/monitor.js'",
+    "const defaultProps = { label: 'label', children: 'children' }",
+    'const deptOptions = ref([])',
+    'const cameraList = ref([])',
+    'onMounted(async () => {',
+    '  try {',
+    '    const { data } = await deptTree()',
+    '    deptOptions.value = data || []',
+    '  } catch {}',
+    '  try {',
+    '    const cam = await listAllCamera()',
+    '    cameraList.value = cam.data || []',
+    '  } catch {}',
+    '})',
+    '</script>',
+    '',
+  ].join('\n'))
+
+  const ctx = new Context()
+  const tools = installTools(ctx)
+  installSessions(ctx)
+  await installApproval(ctx, {})
+  const session = await liveSession(ctx, 'offline-auto-mock-e2e', f.root)
+  session.append('turn/start', { turn: 1 })
+  const agent = { id: session.id, session, ctx, options: {} }
+  const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })
+  const registry = new SessionRegistry(client, undefined, {
+    dataDir,
+    requestApproval: (caller, config, exec, previous, generated) =>
+      requestExecutionApproval(ctx.get('approval'), dataDir, caller, config, exec, previous, generated),
+  })
+  registerTools(ctx, registry)
+  const chrome = await launchChrome(t)
+  const release = registry.trackFollower(session.id)
+  let navigated = false
+  client.onMessage(message => {
+    if (message.type !== 'state' || navigated || !message.url || message.state !== 'reachable') return
+    navigated = true
+    void chrome.navigate(message.url)
+  })
+  t.after(async () => {
+    release()
+    assert.deepEqual(await client.dispose(), { residual: [] })
+    ctx.fiber.dispose()
+    await f.cleanup()
+  })
+
+  let call = 0
+  const invoke = async (name: string, args: Record<string, unknown> = {}) => {
+    const result = await executeTool(tools, {
+      callId: ToolCallId('offline-e2e-' + ++call), name: 'page_preview_' + name,
+      arguments: args, signal: AbortSignal.timeout(60000), agent: agent as unknown as Agent,
+    })
+    assert.equal(result.isError, false, 'SDK must return a domain result')
+    return result.value
+  }
+  ctx.on('approval/request', async () => 'allowed-once')
+  const opened = await invoke('open', {
+    offline: true, waitFor: 'mount',
+    target: { kind: 'file', path: 'app/src/views/Monitor.vue' },
+  }) as unknown as OpenResult
+  assert.equal(opened.status, 'ok', JSON.stringify(opened))
+  const id = opened.preview!.previewId
+
+  let detail: StatusResult | undefined
+  for (let i = 0; i < 60; i++) {
+    detail = await invoke('status', { previewId: id, detail: true }) as unknown as StatusResult
+    if ((detail.unmatched?.entries.length ?? 0) >= 2) break
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  const missed = (detail?.unmatched?.entries ?? []).map(entry => entry.method + ' ' + entry.path)
+  assert.ok(missed.includes('GET /system/user/deptTree'), JSON.stringify(missed))
+  assert.ok(missed.includes('POST /vms/camera/listAll'), JSON.stringify(missed))
+  assert.match(detail?.unmatched?.hint ?? '', /page_preview_refresh.*temporary/)
+  const envelope = detail?.fixtureDraft?.envelopeHint?.template as { code?: number; msg?: string } | undefined
+  assert.equal(envelope?.code, 200, JSON.stringify(detail?.fixtureDraft?.envelopeHint))
+  const deptCtx = (detail?.fixtureDraft?.contexts ?? []).find(c => c.path === '/system/user/deptTree')
+  const camCtx = (detail?.fixtureDraft?.contexts ?? []).find(c => c.path === '/vms/camera/listAll')
+  assert.ok(deptCtx?.consumers[0]?.fields.includes('data[].label'), JSON.stringify(deptCtx))
+  assert.ok(camCtx?.consumers[0]?.fields.includes('data[].cameraName'), JSON.stringify(camCtx))
+
+  const refreshed = await invoke('refresh', {
+    previewId: id,
+    temporary: JSON.stringify({
+      envelope: { template: envelope },
+      http: [
+        { method: 'GET', path: '/system/user/deptTree', body: [{ id: 1, label: '研发部', children: [] }] },
+        { method: 'POST', path: '/vms/camera/listAll', body: [{ cameraId: 101, cameraName: '北门枪机', online: 1 }] },
+      ],
+    }),
+  }) as unknown as RefreshResult
+  assert.equal(refreshed.status, 'ok', JSON.stringify(refreshed))
+
+  const rendered = await waitFor(async () => {
+    const text = await chrome.evaluate('document.body.innerText')
+    return typeof text === 'string' && text.includes('研发部') && text.includes('北门枪机:1') ? text : undefined
+  }, 'temporary dept tree and camera list')
+  assert.match(rendered, /研发部/)
+  assert.match(rendered, /北门枪机:1/)
+  const after = await invoke('status', { previewId: id, detail: true }) as unknown as StatusResult
+  assert.equal(after.unmatched?.entries?.length ?? 0, 0, JSON.stringify(after.unmatched))
+  // 零项目配置：工作区未生成 page-preview.config.json。
+  await assert.rejects(() => access(join(f.root, 'page-preview.config.json')))
+})
