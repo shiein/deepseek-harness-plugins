@@ -78,7 +78,8 @@ export function OfflineControls({ preview, refresh, openInBrowser, t, run, pendi
           onChange: (e: Change) => {
             const sample = samples.find(value => value === e.target.value)
             if (sample) change({ sample })
-          } }, samples.map(key => h('option', { key, value: key }, t('sample_' + key))))),
+          } }, samples.filter(key => key !== 'original' || profile.assist)
+            .map(key => h('option', { key, value: key }, t('sample_' + key))))),
       h('button', { style: button, disabled: pending, onClick: () => change({ sample: 'normal' }, true) },
         t('resetMock')),
       profile.overlay ? h('button', { style: variant.reveal ? active : button, disabled: pending,

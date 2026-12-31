@@ -13,7 +13,7 @@ import { resolveProjectPath } from '../shared/config/paths.ts'
 import { resolveTarget } from '../core/target/resolve.ts'
 import type { OpenResult, TargetSelector } from '../shared/contracts.ts'
 import { mapBatches } from '../shared/batches.ts'
-import { readProjectHeader } from '../shared/profile.ts'
+import { installedPackageVersion, readProjectHeader } from '../shared/profile.ts'
 import { scanProjectFiles } from '../shared/project-files.ts'
 import { localRoute, matchesRoute } from '../shared/route.ts'
 import { createRedactor } from '../shared/redact.ts'
@@ -96,6 +96,8 @@ interface AnalysisRequest {
   kind: 'analyze'
   selection: string
   candidates: string[]
+  choices?: CommandTarget[]
+  incomplete?: boolean
   projects: Array<{ id: string; root: string }>
   options: ReviewOptions
 }
@@ -145,14 +147,29 @@ function parseReviewInput(input: string): {
 }
 
 /** 动态菜单未在本地声明路由标题时，使用页面文件顶部注释中的首行标题。 */
-async function matchViewHeadings(appRoot: string, files: readonly string[], titles: string[]): Promise<string[]> {
+async function matchViewHeadings(appRoot: string, files: readonly string[],
+  titles: string[], extended = false, signal?: AbortSignal,
+  budget?: { deadline: number; remaining: number; limited: boolean }): Promise<string[]> {
   const normalize = (value: string) => value.replace(/\s/g, '')
   const requested = new Set(titles.map(normalize).filter(Boolean))
   const matches = await mapBatches(files, async file => {
-    if (!/^(?:src\/)?(?:pages|views)\/.+\.vue$/i.test(file) || file.split('/').includes('components')) return undefined
-    const source = await readProjectHeader(join(appRoot, file), appRoot)
+    signal?.throwIfAborted()
+    if (!/^(?:src\/)?(?:pages|views)\/.+\.(?:vue|tsx|jsx)$/i.test(file)
+      || (!extended && !file.endsWith('.vue')) || file.split('/').includes('components')) return undefined
+    if (budget) {
+      if (budget.remaining <= 0 || performance.now() >= budget.deadline) {
+        budget.limited = true
+        return undefined
+      }
+      budget.remaining--
+    }
+    const source = await readProjectHeader(join(appRoot, file), appRoot, extended ? 16384 : 2048)
     const header = /^\s*<!--([\s\S]*?)-->/.exec(source ?? '')?.[1]
     const heading = header?.split(/\r?\n/).map(line => line.trim().replace(/^\*\s*/, '')).find(Boolean)
+    if (extended && source) {
+      const title = /<h1(?:\s[^>]*)?>([^<>{}]{1,96})(?:\{\{[^{}]*\}\})?<\/h1>/i.exec(source)?.[1]
+      if (title && requested.has(normalize(title))) return file
+    }
     return heading !== undefined && requested.has(normalize(heading)) ? file : undefined
   })
   return matches.filter(file => file !== undefined)
@@ -203,8 +220,10 @@ export async function pageCatalog(root: string, dataDir?: string): Promise<Catal
   return result
 }
 
-export async function resolvePageReviewTarget(raw: string, root: string, dataDir?: string)
+export async function resolvePageReviewTarget(raw: string, root: string, dataDir?: string, r7 = false,
+  signal?: AbortSignal)
   : Promise<CommandTarget | AnalysisRequest | string> {
+  signal?.throwIfAborted()
   const input = raw.trim()
   if (input.length > 1024 || /[\r\n\0]/.test(input)) return USAGE
   const parsed = parseReviewInput(input)
@@ -216,6 +235,7 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     ...(verify ? { waitFor: 'assertions' as const } : {}),
   }
   const allProjects = await loadWorkspaceProjects(root, undefined, dataDir === undefined ? {} : { dataDir })
+  signal?.throwIfAborted()
   const qualifier = /^([\w.-]+):\s*(.*)$/.exec(selection)
   const matchedProject = qualifier !== null && allProjects.some(p => p.config.project.id === qualifier[1])
   const projectId = matchedProject ? qualifier[1] : undefined
@@ -272,10 +292,12 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
   })
   const vueApps: Array<{ projectId: string; root: string }> = []
   for (const { config, profile } of projects) {
+    signal?.throwIfAborted()
     const hasVue = profile.frameworks.some(({ value }) => value.name === 'vue')
     const hasReact = profile.frameworks.some(({ value }) => value.name === 'react')
     if (!hasVue && !hasReact) continue
     const appRoot = await resolveProjectPath(root, config.project.root)
+    if (r7 && hasReact && !hasVue) vueApps.push({ projectId: config.project.id, root: appRoot })
     if (hasVue) {
       vueApps.push({ projectId: config.project.id, root: appRoot })
       const routes = await cachedRouteMap('vue', appRoot, config.project.runtime.entry, routeTarget === undefined)
@@ -283,7 +305,15 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
         const matched = concreteRoute === undefined ? route.title === text || route.title === title
           : matchesRoute(route.path, concreteRoute)
         if (matched) {
-          addMatch(config.project.id, route.component)
+          const adapter = config.project.runtime.adapter
+          const memory = (!adapter || adapter === 'vue-vite') && !config.project.roles && !config.project.runtime.setup
+            && profile.frameworks.some(f => f.value.name === 'vue' && f.value.version?.startsWith('3.'))
+            && profile.buildTools.some(t => t.value.name === 'vite')
+          if (r7 && !routeTarget && memory && await installedPackageVersion(appRoot, root, 'vue-router')) {
+            const key = config.project.id + ':' + route.path + ' (' + route.component + ')'
+            matches.set(key, { ...commandOptions, projectId: config.project.id,
+              target: { kind: 'route', path: route.path } })
+          } else addMatch(config.project.id, route.component)
         }
       }
     }
@@ -294,14 +324,29 @@ export async function resolvePageReviewTarget(raw: string, root: string, dataDir
     }
   }
   if (routeTarget === undefined && matches.size === 0) {
+    const budget = r7 ? { deadline: performance.now() + 80, remaining: 256, limited: false } : undefined
     for (const app of vueApps) {
-      const scan = await scanProjectFiles(app.root, 5000)
+      if (budget && performance.now() >= budget.deadline) {
+        budget.limited = true
+        break
+      }
+      const scan = await scanProjectFiles(app.root, 5000, [], signal)
+      if (scan.limited && budget) budget.limited = true
       const relFiles = scan.files.map(file => relative(app.root, file).split(sep).join('/'))
-      for (const file of await matchViewHeadings(app.root, relFiles, [text, title])) addMatch(app.projectId, file)
+      for (const file of await matchViewHeadings(app.root, relFiles, [text, title], r7, signal, budget)) {
+        addMatch(app.projectId, file)
+      }
     }
+    if (budget?.limited) return { ...analyze([...matches.keys()]), incomplete: true,
+      choices: [...matches.values()].slice(0, 3) }
   }
-  if (matches.size === 1) return matches.values().next().value!
-  return analyze([...matches.keys()])
+  if (matches.size === 1) {
+    const only = matches.values().next().value!
+    if (only.target.kind !== 'route' || routeTarget) return only
+    try { localRoute(only.target); return only }
+    catch { return { ...analyze([...matches.keys()]), ...(r7 ? { choices: [only] } : {}) } }
+  }
+  return { ...analyze([...matches.keys()]), ...(r7 ? { choices: [...matches.values()].slice(0, 3) } : {}) }
 }
 
 /** 仅传递用户的定位意图和有限的静态线索。文件内容与候选都不能替用户授权。 */
@@ -329,7 +374,7 @@ function analysisMessage(request: AnalysisRequest): UserMessage {
   })
 }
 
-async function runReview(registry: Pick<SessionRegistry, 'open'>, dataDir: string | undefined,
+async function runReview(registry: Pick<SessionRegistry, 'open'> & { r7?: boolean }, dataDir: string | undefined,
   invocation: CommandInvocation,
   turnSignal: AbortSignal, queuedAt: number): Promise<CommandResult | AnalysisRequest> {
   const signal = AbortSignal.any([invocation.signal, turnSignal])
@@ -337,7 +382,8 @@ async function runReview(registry: Pick<SessionRegistry, 'open'>, dataDir: strin
   const resolveStarted = performance.now()
   const queueMs = Math.round(resolveStarted - queuedAt)
   const { workspaceRoot } = await resolvePreviewCaller(invocation.agent.session)
-  const args = await resolvePageReviewTarget(invocation.rawInput, workspaceRoot, dataDir)
+  const args = registry.r7 ? { intent: invocation.rawInput.trim(), waitFor: 'mount' as const }
+    : await resolvePageReviewTarget(invocation.rawInput, workspaceRoot, dataDir)
   signal.throwIfAborted()
   if (typeof args === 'string') return { kind: 'error', text: args }
   if ('kind' in args) return args
@@ -367,7 +413,8 @@ async function runReview(registry: Pick<SessionRegistry, 'open'>, dataDir: strin
     draftLines.push(`配置片段：\n${bounded}`)
   }
   const details = [...errors.map(formatDiagnostic), ...draftLines,
-    ...commandDetails(result, queueMs, resolveMs, request.waitFor === 'assertions')]
+    ...commandDetails(result, queueMs, resolveMs,
+      request.waitFor === 'assertions' || registry.r7 === true && invocation.rawInput.includes('--verify'))]
   if (result.status !== 'ok') return {
     kind: 'error', text: [...(shown ? [shownText] : []), ...details].join('\n') || `预览未打开（${result.status}）`,
   }
@@ -379,6 +426,13 @@ async function runReview(registry: Pick<SessionRegistry, 'open'>, dataDir: strin
 function commandDetails(result: OpenResult, queueMs: number, resolveMs: number, verify: boolean): string[] {
   const lines: string[] = []
   const { preview, timing, availableScenarios } = result
+  for (const item of result.candidates?.slice(0, 3) ?? []) {
+    const label = candidateLabel(item.selector, '')
+    if (label) lines.push('候选 ' + createRedactor().text(item.projectId + ':' + label, 256))
+  }
+  if (preview?.presentation) lines.push('离线模拟 · 正文 ' + ({
+    visible: '可见', partial: '部分可见', blocked: '受阻', pending: '待观察', unknown: '未确认',
+  })[preview.presentation])
   if (preview) lines.push(`Mock 场景 ${preview.scenario ?? '未选择'}`)
   if (!preview?.scenario && availableScenarios?.length) {
     lines.push(`可用 --scenario 选择（最多列出 10 个）${availableScenarios.join('、')}`)
@@ -391,7 +445,8 @@ function commandDetails(result: OpenResult, queueMs: number, resolveMs: number, 
   }
   if (timing) {
     const stages = [
-      ['排队', queueMs], ['定位目标', resolveMs], ['预检', timing.preflightMs], ['审批', timing.approvalMs],
+      ['排队', queueMs], ['定位目标', resolveMs + (timing.resolveMs ?? 0)],
+      ['预检', timing.preflightMs], ['审批', timing.approvalMs],
       ['请求 Runner', timing.runnerRequestMs], ['等待反馈', timing.readinessWaitMs],
     ] as const
     const measured = stages.flatMap(([label, ms]) => ms === undefined ? [] : [`${label} ${ms} ms`])
@@ -409,7 +464,7 @@ function commandDetails(result: OpenResult, queueMs: number, resolveMs: number, 
   return lines
 }
 
-export function registerPageReviewCommand(ctx: Context, registry: Pick<SessionRegistry, 'open'>,
+export function registerPageReviewCommand(ctx: Context, registry: Pick<SessionRegistry, 'open'> & { r7?: boolean },
   dataDir?: string): void {
   interface Pending {
     invocation: CommandInvocation

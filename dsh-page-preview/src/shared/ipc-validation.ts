@@ -1,7 +1,7 @@
 /** Runner → Host 的 IPC 数据边界（方案 §6.5、§9.2）；严格校验形状，不从确认消息推断就绪。 */
 import { variantSchema } from './offline.ts'
 import type { Diagnostic, Evidence, PageTextObservation, ReadinessEvidence } from './contracts.ts'
-import { PAGE_TEXT_LIMIT } from './contracts.ts'
+import { PAGE_TEXT_LIMIT, presentations } from './contracts.ts'
 import type { RunnerReply, RunnerSnapshot, RunnerToHost } from './ipc.ts'
 import { isSessionState } from './state-machine.ts'
 import type { UnmatchedRequestEntry, UnmatchedSnapshot } from './unmatched.ts'
@@ -123,10 +123,11 @@ function unmatchedEntry(value: unknown): UnmatchedRequestEntry {
 
 function pageText(value: unknown): PageTextObservation {
   const item = record(value)
-  fields(item, ['text', 'url', 'truncated', 'receivedAt'])
+  fields(item, ['text', 'url', 'truncated', 'receivedAt'], ['presentation'])
   const content = text(item.text), url = text(item.url), receivedAt = text(item.receivedAt)
   if (content.length > PAGE_TEXT_LIMIT || url.length > 16_384 || typeof item.truncated !== 'boolean' || !Number.isFinite(Date.parse(receivedAt))) invalid()
-  return { text: content, url, truncated: item.truncated, receivedAt }
+  return { text: content, url, truncated: item.truncated, receivedAt,
+    ...(item.presentation === undefined ? {} : { presentation: choice(item.presentation, presentations) }) }
 }
 
 function readiness(value: unknown): ReadinessEvidence {

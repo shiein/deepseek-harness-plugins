@@ -62,7 +62,7 @@ import type {
   PanelPreview,
   PanelRefreshReply,
   PanelRefreshRequest,
-  PanelSnapshot,
+  PanelSnapshot, PendingRequest,
   PanelStopReply,
 } from '../client/protocol.ts'
 import type { Session } from '@deepseek-ai/dsh-session'
@@ -94,10 +94,11 @@ export const PANEL_OPEN_BOUND_MS = 10 * 60_000
 const STARTING_STATES: readonly SessionState[] = ['preparing', 'starting', 'updating']
 const BROWSER_STATES: readonly SessionState[] = ['reachable', 'ready', 'degraded', 'updating']
 
-function browserPending(snapshot: RunnerSnapshot, isolated: boolean): boolean {
+function browserPending(snapshot: RunnerSnapshot, isolated: boolean, observe = false): boolean {
   const { documentLoaded, targetMounted } = snapshot.readiness
   if (!BROWSER_STATES.includes(snapshot.state) || documentLoaded.status === 'failed') return false
   if (targetMounted.status === 'failed' || targetMounted.mountSignal === 'failed') return false
+  if (observe && (postMountPageText(snapshot, 'isolated')?.presentation ?? 'pending') === 'pending') return true
   return documentLoaded.status === 'unverified'
     || (isolated && targetMounted.status === 'unverified' && targetMounted.mountSignal !== 'observed')
 }
@@ -114,6 +115,7 @@ const openRequestSchema = z.strictObject({
 })
 
 export interface OpenArgs {
+  intent?: string
   projectId?: string
   target?: unknown
   scope?: string
@@ -130,6 +132,7 @@ export type OpenRequest = z.infer<typeof openRequestSchema>
 
 export type CallerResolver = (exec: ToolRunContext) => Promise<PreviewCaller>
 export interface SessionRegistryOptions {
+  r7?: boolean
   dataDir?: string
   openWaitMs?: number
   /** 面板一键打开的审批+启动总上限；缺省 PANEL_OPEN_BOUND_MS，测试可注入更小的上界。 */
@@ -201,6 +204,10 @@ function notFoundHint(kind: string): string {
 }
 
 export class SessionRegistry {
+  private readonly opening = new Map<string, { request: PendingRequest; stop: AbortController }>()
+  pendingRequest(owner: string) { return this.opening.get(owner)?.request }
+  get r7(): boolean { return this.options.r7 === true }
+
   private readonly runner: RunnerClient
   private readonly resolveCaller: CallerResolver
   private readonly options: SessionRegistryOptions
@@ -214,6 +221,9 @@ export class SessionRegistry {
 
   /** 面板订阅版本：只随 Runner 会话事实消息前进；快照本身始终来自 inspect 实时投影。 */
   private panelVersion = 0
+  private panelDataVersion = 0
+
+  currentDataVersion() { return this.panelDataVersion }
   private readonly panelListeners = new Map<string, Set<() => void>>()
   private readonly choices = new Map<string, {
     until: number
@@ -221,7 +231,8 @@ export class SessionRegistry {
     scenes: Map<string, string[]>
   }>()
 
-  private wakePanel(owner?: string): void {
+  private wakePanel(owner?: string, progressOnly = false): void {
+    if (!progressOnly) this.panelDataVersion++
     this.panelVersion++
     for (const [id, listeners] of this.panelListeners) {
       if (owner && id && id !== owner) continue
@@ -253,14 +264,88 @@ export class SessionRegistry {
   async open(args: OpenArgs, exec: ToolRunContext, catalog = false, automatic = false): Promise<OpenResult> {
     const started = performance.now()
     const timing: OpenTiming = { totalMs: 0 }
-    const result = await this.openAttempt(args, exec, timing, catalog, automatic)
+    if (this.r7 && (args.writeSetupTo !== undefined || args.strategy === 'project' || args.strategy === 'attach')) {
+      return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve',
+        'R7 only allows isolated/static previews without setup writes', 'Use an offline target')] }
+    }
+    const result = this.r7 ? await this.openOffline(args, exec, timing, automatic)
+      : await this.openAttempt(args, exec, timing, catalog, automatic)
     timing.totalMs = Math.round(performance.now() - started)
     return { ...result, timing }
   }
 
+  private async openOffline(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
+    automatic: boolean): Promise<OpenResult> {
+    let caller: PreviewCaller
+    try { caller = await this.caller(exec) }
+    catch (error) { return this.failure(error, 'resolve', exec) }
+    const owner = caller.ownerSessionId
+    const prior = this.opening.get(owner)
+    if (prior && automatic) return { status: 'busy', diagnostics: [] }
+    if (exec.signal.aborted) return this.failure(exec.signal.reason, 'resolve', exec)
+    const stop = new AbortController()
+    const signal = AbortSignal.any([exec.signal, stop.signal])
+    const requestId = randomUUID()
+    const startedAt = Date.now()
+    const stage = (value: PendingRequest['stage']) => {
+      signal.throwIfAborted()
+      this.opening.set(owner, { request: { requestId, startedAt, stage: value }, stop })
+      this.wakePanel(owner, true)
+    }
+    prior?.stop.abort()
+    try {
+      stage('resolve')
+      const { intent, ...request } = args
+      if (intent !== undefined) {
+        const started = performance.now()
+        const { resolvePageReviewTarget } = await import('./page-review.ts')
+        const input = request.projectId ? request.projectId + ':' + intent : intent
+        const found = await resolvePageReviewTarget(input, caller.workspaceRoot, this.options.dataDir, true, signal)
+        timing.resolveMs = Math.round(performance.now() - started)
+        signal.throwIfAborted()
+        if (typeof found === 'string' || (request.projectId && !('kind' in found)
+          && found.projectId !== request.projectId)) {
+          return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve',
+            typeof found === 'string' ? found : 'Project not found', 'Specify a local page')] }
+        }
+        if ('kind' in found) {
+          if (found.incomplete) {
+            const choices = found.choices?.map(item => ({ projectId: item.projectId!, selector: item.target,
+              relation: ['Partial local search'], evidence: 'strong' as const })) ?? []
+            return { ...selection(choices, '局部搜索已达限额，请指定文件或路由'), status: 'needs_selection' }
+          }
+          if (found.choices?.length) {
+            return selection(found.choices.map(item => ({ projectId: item.projectId!, selector: item.target,
+              relation: ['Local page match'], evidence: 'strong' })), 'Specify a unique page or concrete route params')
+          }
+          const hint = createRedactor().text(found.candidates.slice(0, 3).join(', '), 360)
+          return { status: 'needs_selection', diagnostics: [diagnostic(DiagnosticCode.ambiguousTarget, 'resolve',
+            'Specify a concrete local page or route', hint || 'No local match. Specify a file or path.')] }
+        }
+        Object.assign(request, found)
+      }
+      stage('plan')
+      const result = await this.openAttempt(request, { ...exec, signal }, timing, true, automatic, stage)
+      signal.throwIfAborted()
+      return result
+    } catch (error) { return this.failure(error, 'resolve', { ...exec, signal }) }
+    finally {
+      if (this.opening.get(owner)?.stop === stop) {
+        this.opening.delete(owner)
+        this.wakePanel(owner, true)
+      }
+    }
+  }
+
   private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    catalog: boolean, automatic: boolean): Promise<OpenResult> {
+    catalog: boolean, automatic: boolean, stage?: (value: PendingRequest['stage']) => void): Promise<OpenResult> {
+    const limit = (result: OpenResult) => truncateDiagnostics(result, this.r7)
     const preflightStarted = performance.now()
+    // 不确定缓存状态时使用冷构建上限。两段等待共用余额，人工审批从计时中扣除。
+    const remaining = () => this.r7
+      ? Math.max(0, 13_000 - (timing.resolveMs ?? 0) - (performance.now() - preflightStarted)
+        + (timing.approvalMs ?? 0))
+      : Infinity
     const parsed = openRequestSchema.safeParse(args)
     if (!parsed.success) return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'resolve', 'Invalid preview open arguments', 'Use one target selector, documented enums and positive integer viewport dimensions')] }
     const request = parsed.data
@@ -308,6 +393,7 @@ export class SessionRegistry {
       const target = { ...resolved.target, ...(request.scope === undefined ? {} : { scope: request.scope }) }
       const outcome = await buildPlan({
         workspaceRoot: caller.workspaceRoot, ...project, target, strategy: request.strategy, adapters, catalog,
+        assist: this.r7,
         // 一次性授权门禁：仍在运行的授权链覆盖；其余一律需要重新询问。
         approvals: { isApproved: async (workspace, projectId, fingerprint) =>
           this.grants.get(this.grantKey(workspace, projectId, caller.ownerSessionId))?.fingerprint
@@ -322,7 +408,7 @@ export class SessionRegistry {
         const setupDraft = outcome.setupDraft === undefined ? undefined
           : await this.draftSummary(outcome.setupDraft, diagnostics, caller, project.config.project, exec,
             request.writeSetupTo)
-        return truncateDiagnostics({ status: 'unsupported', diagnostics, ...(setupDraft === undefined ? {} : { setupDraft }) })
+        return limit({ status: 'unsupported', diagnostics, ...(setupDraft === undefined ? {} : { setupDraft }) })
       }
       let plan: ReturnType<typeof previewPlanSchema.parse>
       let approvedFingerprint: string | undefined
@@ -358,11 +444,13 @@ export class SessionRegistry {
                 + 'asked before project code runs'))
           } else {
             const previous = this.grants.get(key)?.hashes
+            stage?.('approval')
             const approvalStarted = performance.now()
             const approval = await this.options.requestApproval!(caller, project.config, exec, previous,
               checkedPlan.data.generatedSetup)
               .finally(() => { timing.approvalMs = Math.round(performance.now() - approvalStarted) })
             if (approval.outcome === 'approved') {
+              exec.signal.throwIfAborted()
               // 批准即登记会话级授权（与本次启动成败无关：用户批准的是这组执行项）。
               this.grants.set(key, { fingerprint: approval.fingerprint, hashes: approval.hashes })
               plan = checkedPlan.data
@@ -384,16 +472,17 @@ export class SessionRegistry {
         } else {
           const diagnostics = [...project.config.diagnostics, ...outcome.missing]
           // §6.9 v1.4：适配器给出待确认草稿时写入插件数据目录，结果只回传路径与分类项，不回传草稿原文。
-          if (outcome.setupDraft !== undefined) return truncateDiagnostics({ status: 'needs_configuration', diagnostics,
+          if (outcome.setupDraft !== undefined) return limit({ status: 'needs_configuration', diagnostics,
             setupDraft: await this.draftSummary(outcome.setupDraft, diagnostics, caller, project.config.project, exec,
               request.writeSetupTo) })
-          return truncateDiagnostics({ status: 'needs_configuration', diagnostics, ...scenarioChoices })
+          return limit({ status: 'needs_configuration', diagnostics, ...scenarioChoices })
         }
       } else {
         plan = outcome.plan
         approvedFingerprint = outcome.executionFingerprint
       }
       exec.signal.throwIfAborted()
+      stage?.('start')
       const runnerStarted = performance.now()
       const previous = (await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId)).previews.find(value => !['failed', 'stopped'].includes(value.snapshot.state))
       exec.signal.throwIfAborted()
@@ -413,16 +502,20 @@ export class SessionRegistry {
       const pending = (snapshot: RunnerSnapshot) => STARTING_STATES.includes(snapshot.state)
         || (snapshot.state === 'reachable' && awaitReady && snapshot.readiness.targetMounted.mountSignal !== 'failed')
       if (preview && pending(preview.snapshot)) {
-        await this.waitForStart(previewId, exec.signal, pending)
+        await this.waitForStart(previewId, exec.signal, pending, remaining())
+        exec.signal.throwIfAborted()
         inspection = await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId, previewId)
       }
       // 侧边栏 Browser 会自动加载可达的新预览：等真实文档/挂载证据，省去 Agent 自行截图验证。
       const reached = inspection.previews[0]
       const followed = (this.followers.get(caller.ownerSessionId) ?? 0) > 0
       const isolated = reached?.plan.strategy === 'isolated'
+      const observe = !!reached?.plan.offline?.assist
       if (reached && followed && (isolated || reached.plan.strategy === 'static')
-        && browserPending(reached.snapshot, isolated)) {
-        await this.waitForBrowser(previewId, exec.signal, isolated)
+        && browserPending(reached.snapshot, isolated, observe)) {
+        stage?.('observe')
+        await this.waitForBrowser(previewId, exec.signal, isolated, observe, remaining())
+        exec.signal.throwIfAborted()
         inspection = await this.runner.inspect(caller.workspaceRoot, caller.ownerSessionId, previewId)
       }
       timing.readinessWaitMs = Math.round(performance.now() - readinessStarted)
@@ -440,6 +533,7 @@ export class SessionRegistry {
           ? ' A browser mount signal was observed.' : ' The page mount is still unconfirmed.'
         restarted.push(diagnostic(DiagnosticCode.shownInSidebar, 'ready',
           'The DSH sidebar Browser loaded the preview document.' + mount,
+          observe ? 'Report presentation separately from mount. Do not poll or edit the project.' :
           'Report the sidebar and the observed mount status, then finish. For an open request do not wait, '
             + 'poll status, sleep, create fixtures or add assertions.'))
       }
@@ -468,7 +562,7 @@ export class SessionRegistry {
             + 'sidebar, report it and stop'),
           previewId))
       }
-      return truncateDiagnostics({
+      return limit({
         status: mountFailed || ['failed', 'cleanup_failed'].includes(summary.state) ? 'error' : 'ok',
         preview: summary, diagnostics: diagnostics.reverse(),
         ...(summary.scenario === undefined ? scenarioChoices : {}),
@@ -479,7 +573,8 @@ export class SessionRegistry {
   }
 
   /** 等待侧边栏的实际观察；窗口耗尽后保留当前证据。 */
-  private waitForBrowser(previewId: string, signal: AbortSignal, isolated: boolean): Promise<void> {
+  private waitForBrowser(previewId: string, signal: AbortSignal, isolated: boolean,
+    observe: boolean, budget: number): Promise<void> {
     return new Promise(resolve => {
       let done = false
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -493,20 +588,20 @@ export class SessionRegistry {
       }
       const unsubscribe = this.runner.onMessage((message: RunnerToHost) => {
         if (message.type !== 'state' || message.previewId !== previewId) return
-        if (!browserPending(message, isolated)) finish()
+        if (!browserPending(message, isolated, observe)) finish()
       })
       const current = this.runner.snapshotOf(previewId)
-      if (current && !browserPending(current, isolated)) { finish(); return }
+      if (current && !browserPending(current, isolated, observe)) { finish(); return }
       if (signal.aborted) { finish(); return }
       const limit = Math.min(this.options.openWaitMs ?? BROWSER_MOUNT_WAIT_MS, BROWSER_MOUNT_WAIT_MS)
-      timer = setTimeout(finish, limit)
+      timer = setTimeout(finish, Math.min(limit, budget))
       signal.addEventListener('abort', finish, { once: true })
     })
   }
 
   /** 等待状态离开 pending 谓词（就绪/降级/终态）或等待窗口耗尽；取消只停止等待，已受理预览仍由 status/stop 找回（§4.2）。 */
   private waitForStart(previewId: string, signal: AbortSignal,
-    pending: (snapshot: RunnerSnapshot) => boolean): Promise<void> {
+    pending: (snapshot: RunnerSnapshot) => boolean, budget: number): Promise<void> {
     return new Promise(resolve => {
       let done = false
       let timer: ReturnType<typeof setTimeout> | undefined
@@ -524,7 +619,7 @@ export class SessionRegistry {
       const current = this.runner.snapshotOf(previewId)
       if (current && !pending(current)) { finish(); return }
       if (signal.aborted) { finish(); return }
-      timer = setTimeout(finish, this.options.openWaitMs ?? OPEN_WAIT_MS)
+      timer = setTimeout(finish, Math.min(this.options.openWaitMs ?? OPEN_WAIT_MS, budget))
       signal.addEventListener('abort', finish, { once: true })
     })
   }
@@ -791,7 +886,7 @@ export class SessionRegistry {
         const saved = plan.offline?.variant
         const parsed = variantSchema.safeParse({ access: access ?? saved?.access, sample: sample ?? saved?.sample,
           reveal: reveal ?? saved?.reveal })
-        if (!saved || !parsed.success) return invalid('update')
+        if (!saved || !parsed.success || (sample === 'original' && !plan.offline?.assist)) return invalid('update')
         variant = parsed.data
       }
       if (temporary !== undefined && (typeof temporary !== 'string' || temporary.length > 32768)) {
@@ -1152,6 +1247,8 @@ export class SessionRegistry {
   }
   /** session/disposed：释放 Host 侧触发诊断（ImpactService.forget 由 plugin 同步调用）。 */
   disposeSession(sessionId: string): void {
+    this.opening.get(sessionId)?.stop.abort()
+    this.opening.delete(sessionId)
     this.hostDiagnostics.delete(sessionId)
   }
 
@@ -1282,6 +1379,10 @@ export class SessionRegistry {
 
   private async failure(error: unknown, phase: Diagnostic['phase'],
     source?: ToolRunContext | PreviewCaller): Promise<ToolResultBase & { occupant?: PreviewOccupant }> {
+    if (this.r7 && source && !sourceIsCaller(source) && source.signal.aborted) {
+      return { status: 'error', diagnostics: [diagnostic(DiagnosticCode.previewCancelled, phase,
+        'Preview request cancelled', 'No further action required')] }
+    }
     if (error instanceof PreviewCallerError) return { status: 'needs_configuration', diagnostics: [diagnostic(DiagnosticCode.configInvalid, phase, error.message, 'Ask the user to reopen this workspace in DSH so the session carries a workspace cwd, then retry')] }
     if (error instanceof ConfigLoadError) return truncateDiagnostics({ status: 'needs_configuration', diagnostics: error.issues.map(issue => diagnostic(DiagnosticCode.configInvalid, 'config', issue.path + ': ' + issue.message, 'Edit the named configuration file to fix the reported issue; no fallback source was used')) })
     if (error instanceof ProjectReadError) return { status: 'needs_configuration', diagnostics: [diagnostic(DiagnosticCode.configInvalid, 'detect', error.message, 'Fix the reported project metadata file, then retry; no scripts or configuration modules were executed')] }
@@ -1357,6 +1458,23 @@ function sourceIsCaller(source: ToolRunContext | PreviewCaller): source is Previ
   return typeof (source as PreviewCaller).workspaceRoot === 'string'
 }
 
+function presentationOf({ plan, snapshot, diagnostics }: PreviewInspection)
+  : import('../shared/contracts.ts').Presentation {
+  const mount = snapshot.readiness.targetMounted
+  if (mount.mountSignal === 'failed' || mount.status === 'failed' || snapshot.state === 'failed') return 'blocked'
+  if (!['ready', 'reachable', 'degraded'].includes(snapshot.state)) return 'pending'
+  if (snapshot.freshness === 'stale' || snapshot.readiness.documentLoaded.status !== 'proven') return 'unknown'
+  const state = postMountPageText(snapshot, plan.strategy)?.presentation
+  if (state === 'visible' && mount.status !== 'proven') {
+    if (snapshot.unmatched?.entries.some(entry => entry.path !== '/favicon.ico')
+      || diagnostics.some(d => d.code === DiagnosticCode.runtimeError)) return 'partial'
+  }
+  if ((!state || state === 'pending') && mount.at && Date.now() - Date.parse(mount.at) >= BROWSER_MOUNT_WAIT_MS) {
+    return 'unknown'
+  }
+  return state ?? 'pending'
+}
+
 function summarize(value: PreviewInspection): PreviewSummary {
   const { plan, snapshot } = value
   const capabilities = plan.capabilities
@@ -1374,6 +1492,7 @@ function summarize(value: PreviewInspection): PreviewSummary {
     else if (snapshot.state !== 'stopping' && snapshot.state !== 'stopped') verification = 'pending'
   }
   return {
+    ...(plan.offline?.assist ? { presentation: presentationOf(value) } : {}),
     ...(plan.offline ? { offline: { ...plan.offline.variant, choices: accessChoices(plan.offline),
       login: plan.offline.login, overlay: plan.offline.overlay } } : {}),
     previewId: snapshot.previewId, projectId: plan.projectId, targetId: plan.targetId,
@@ -1401,6 +1520,7 @@ function panelPreview(
     ...(value.scenario === undefined ? {} : { scenario: value.scenario }),
     ...(value.verification === undefined ? {} : { verification: value.verification }),
     capabilityGaps: value.capabilityGaps.map(gap => ({ name: gap.name, status: gap.capability.status, ...(gap.capability.reason === undefined ? {} : { reason: gap.capability.reason }) })),
+    ...(value.presentation ? { presentation: value.presentation } : {}),
     readiness: value.readiness,
     ...(value.unmatchedCount === undefined ? {} : { unmatchedCount: value.unmatchedCount }),
     ...(value.unmatchedDropped === undefined ? {} : { unmatchedDropped: value.unmatchedDropped }),

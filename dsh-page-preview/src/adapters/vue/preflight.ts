@@ -177,6 +177,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
   if (runtime.command || runtime.origin || runtime.publicRoot !== undefined || runtime.spaFallback !== undefined) issue(DiagnosticCode.configInvalid, 'Project/attach/static bindings cannot be silently reused as an isolated Vue plan')
   // R5-4：路由选择器经只读 route-map 解析为叶子组件文件；找不到/歧义如实报，不猜组件。
   // 路由选择器自带导航上下文（覆盖 definition/scene 的 route），layout 决定是否渲染父链。
+  let memoryRoute: { path: string; title?: string } | undefined
   let resolvedSelector = selector
   let routeLayout = false
   let layoutWithoutAncestors = false
@@ -206,6 +207,10 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
         route = { path: selector.path, ...(selector.params === undefined ? {} : { params: selector.params }),
           ...(selector.query === undefined ? {} : { query: selector.query }) }
         routeLayout = selector.layout === true
+        if (options?.assist && host === 'vite' && info?.vue.major === '3' && !runtime.setup
+          && !routeLayout && matched.length === 1 && !ctx.config.project.roles) {
+          memoryRoute = { path: entry.path, ...(entry.title ? { title: entry.title } : {}) }
+        }
         layoutWithoutAncestors = routeLayout && entry.ancestors.length === 0
       }
     }
@@ -220,7 +225,8 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
   // 证据链核对，navigation 经 cli/sources 注入 __NAVIGATION_JSON__ 由共享 lifecycle.js 调
   // setup.navigate 并核对 finalPath；不再有宿主页面的机制差异，放行两宿主。
   if (route) {
-    if (!runtime.setup) issue(DiagnosticCode.unsupportedCapability, 'Vue file navigation requires an explicit reviewed setup.navigate binding')
+    if (!runtime.setup && !memoryRoute) issue(DiagnosticCode.unsupportedCapability,
+      'Vue file navigation requires an explicit reviewed setup.navigate binding')
     try { localRoute(route) } catch { issue(DiagnosticCode.configInvalid, 'Vue navigation must be a concrete local route; missing params and external routes are not inferred') }
   }
   const files: Record<string, string> = {}
@@ -322,10 +328,13 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     await text(info.entry)
     // §0.3 第 10 条：未配置 setup 时自动使用从入口生成的 setup，摘要并入执行指纹审批；无法生成时走手写路径。
     const built = await buildGeneratedSetup(ctx.appRoot, info.entry, info.vue.major,
-      host === 'vite' ? viteResolvableImport : undefined, buildConfig)
+      host === 'vite' ? viteResolvableImport : undefined, buildConfig, !!memoryRoute)
     const replay = 'reason' in built
       ? built.replay ?? await parseEntryRegistrations(ctx.appRoot, info.entry) : built.replay
-    const needed = replay.registrations.length > 0 || replay.draft.transplant !== undefined
+    if (memoryRoute && (!replay.draft.routerAvailable || 'reason' in built)) {
+      issue(DiagnosticCode.unsupportedCapability, 'Memory navigation requires vue-router and a replayable entry')
+    }
+    const needed = !!memoryRoute || replay.registrations.length > 0 || replay.draft.transplant !== undefined
     if (!('reason' in built) && needed) {
       generatedSetup = { entry: built.entry, hash: built.hash }
       generatedNotes = generatedSetupNotes(built)
@@ -393,7 +402,9 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     'Business data must come from declared scenario fixtures; project dev-server proxies and mock hooks never run',
     'Project .env* files are not loaded into the preview worker (aligned with the Vite envDir:false path); ' +
       'declare the needed variables in runtime.env']
-  const routeDifferences = [
+  const routeDifferences = memoryRoute ? [
+    'Preview uses a single memory route without project guards or parent layouts',
+  ] : [
     'Route/file target navigation uses reviewed setup.navigate and verifies its returned local route before ' +
       'mounting; navigation stays inside the project router and cross-application navigation is not provided',
     ...(layoutWithoutAncestors ? ['The route target asked for parent layout rendering but no static parent ' +
@@ -463,6 +474,7 @@ export async function planVue(ctx: AdapterContext, target: ResolvedTarget, host:
     toolchain,
     requirements: [...(options?.requirements ?? runtime.requirements ?? ['mock-only'])], process: { kind: 'in-runner' },
     ...(scenario === undefined ? {} : { scenario }),
+    ...(memoryRoute ? { memoryRoute } : {}),
     ...(route ? { route: structuredClone(route) } : {}),
     ...(selector?.kind === 'file' && !definition?.route && !target.route && (!options?.route || scene?.route)
       ? { scenarioRoute: true } : {}),

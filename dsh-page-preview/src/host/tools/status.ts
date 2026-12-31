@@ -10,8 +10,8 @@ import type { SessionRegistry } from '../session-registry.ts'
 export function statusTool(registry: SessionRegistry) {
   return defineTool({
     name: 'page_preview_status',
-    description:
-      'Read preview state, readiness evidence, freshness, capability gaps and recent diagnostics. ' +
+    description: registry.r7 ? 'Read an owned preview only on explicit diagnostic requests. Never poll.'
+      : 'Read preview state, readiness evidence, freshness, capability gaps and recent diagnostics. ' +
       'Omit previewId to list your previews. Read-only. For offline Mock repairs inspect detail, then use ' +
       'page_preview_refresh temporary with synthetic data for known missing GETs or props. Verify after reload.',
     parameters: {

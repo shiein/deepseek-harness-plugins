@@ -239,6 +239,8 @@ export async function startWorkerHost<Out extends { type: string }>(
       for (const key of Object.keys(targetPlan.fingerprints) as (keyof typeof targetPlan.fingerprints)[]) {
         if (checked.fingerprints[key] !== targetPlan.fingerprints[key]) drifted.push('fingerprints.' + key)
       }
+      if (targetPlan.memoryRoute && fingerprintJson([checked.selector, checked.memoryRoute])
+        !== fingerprintJson([targetPlan.selector, targetPlan.memoryRoute])) drifted.push('memoryRoute')
       if (fingerprintJson(checked.toolchain) !== fingerprintJson(targetPlan.toolchain)) drifted.push('toolchain')
     }
     if (drifted.length) {

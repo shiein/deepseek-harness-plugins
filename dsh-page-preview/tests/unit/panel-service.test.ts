@@ -158,3 +158,22 @@ test('panel snapshots include availableScenarios and unmatchedItems, and refresh
   assert.equal((await f.service.stop('owner-A', previewId)).status, 'ok')
 })
 
+
+test('R7 progress is owner scoped before a preview exists, cancellation removes it', options, async t => {
+  const f = await setup(t, { r7: true })
+  const control = new AbortController()
+  const stream = f.service.followV2('owner-A', control.signal)[Symbol.asyncIterator]()
+  t.after(async () => { control.abort(); await stream.return?.() })
+  await stream.next()
+  const request = new AbortController()
+  const next = nextMatching(stream, snapshot => !!snapshot.pendingRequest)
+  const opening = f.service.open('owner-A', { projectId: 'site',
+    target: JSON.stringify({ kind: 'file', path: 'public/index.html' }) }, request.signal)
+  const progress = await next
+  assert.ok(progress.pendingRequest?.requestId)
+  assert.ok(progress.pendingRequest.startedAt <= Date.now())
+  assert.equal(f.registry.pendingRequest('owner-B'), undefined)
+  request.abort()
+  await opening
+  assert.equal(f.registry.pendingRequest('owner-A'), undefined)
+})

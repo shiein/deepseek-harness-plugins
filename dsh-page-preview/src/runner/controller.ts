@@ -186,6 +186,12 @@ export class RunnerController {
   ): Promise<void> {
     const generatedSetupHash = plan.generatedSetup?.hash
     const appRoot = await resolveProjectPath(this.workspaceRoot, config.project.root)
+    if (plan.offline?.assist) {
+      const { currentAssist } = await import('../core/plan/offline.ts')
+      if (!await currentAssist(appRoot, config.project, plan)) {
+        throw problem(DiagnosticCode.configInvalid, 'plan', 'Offline API bindings changed. Reopen the preview.')
+      }
+    }
     const items = await collectExecutionItems(appRoot, config.project)
     if (!requiresExecutionApproval(config.project, generatedSetupHash, runsProjectBuildConfig(plan.strategy, items))) return
     const fingerprint = executionFingerprint(items, generatedSetupHash)

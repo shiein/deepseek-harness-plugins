@@ -236,6 +236,8 @@ flowchart TD
 
 ### 4.2 工具契约
 
+R7 试用时，open 的 intent 与 target 互斥，可按本地标题、项目内文件或路由定位。同名或缺少路由参数沿用 needs_selection 和 ambiguous_target。只允许离线且不写 setup。PreviewSummary.presentation 和 PageTextObservation.presentation 可选，取 pending、visible、partial、blocked、unknown。R7 open 仅给模型短摘要，结构化结果及 status 的详细诊断保留。refresh 的 sample 新增 original，用于撤回自动响应、props 和 temporary。打开被取消时返回 preview_cancelled，不记为执行故障。
+
 离线隔离预览的 PreviewSummary.offline 返回 access、sample、reveal、choices、login、overlay。refresh 仅修改显式指定的模拟选项。temporary 是最长 32768 字符的 JSON 字符串，支持 props 和最多 32 个本地 GET 的 path/body。传 "{}" 清除。完整调用见 docs/guide.md。
 
 page_preview_open 新增可选 offline 布尔参数。设为 true 时与自动打开、面板和 /page-review 一样仅接受 static 或 isolated，保留已有 requirements 并追加 mock-only。省略时兼容原工具策略。
@@ -244,7 +246,7 @@ page_preview_open 新增可选 offline 布尔参数。设为 true 时与自动�
 
 | 工具 | 输入 | 输出要求 |
 | --- | --- | --- |
-| `page_preview_open` | `projectId?`、`target?`、`scope?`、`strategy?`、`scenario?`、`waitFor?`、`viewport?`、`requirements?`、`writeSetupTo?` | 执行计划、状态、能力、诊断；已确认服务归属和可达时可提供地址，同时注明目标是否就绪。未配置 setup 时自动使用从入口生成的 setup（计划 `generatedSetup`，§0.3 第 10 条）；仅当入口无法重放时 `setupDraft` 给出草稿路径、分类注册项与可粘贴的 `configSnippet`；`writeSetupTo` 经官方审批弹窗由用户确认后把草稿写入项目内相对路径（只创建新文件，已存在一律不覆盖）并回传 `installedTo`；有 Client 跟随调用者会话时（侧边栏会自动在 Browser 页签加载新预览），可达后自动打开，最多再等 5 秒收集文档及隔离页面挂载反馈（不另等页面文本）。`preview_shown_in_sidebar` 区分文档已加载、挂载已观察、挂载待确认和挂载失败。`waitFor: 'mount'` 回报当前挂载状态，已配置断言继续执行；`waitFor: 'assertions'`（工具缺省）保持原有断言等待窗口。结果附 `timing`（本次 Host 开销）和已知场景名；快照的 `startupTiming` 记录 Runner 启动里程碑，`verification` 表示项目断言当前进度。省略 `target` 时先返回本轮影响分析的候选（R3-4，写完文件后不带 target 调用即"预览刚改的地方"）；没有本轮候选才退回结构发现，分析降级时附 `impact_incomplete`；两种情况都只返回候选（`needs_selection`），不自动选择，即使候选只有一个。`pageText` 只投影可证明为挂载后采集的观测：早于挂载信号（isolated）或文档加载证据（static）的观测不当作页面文本输出，改由 `page_text_pending` 诊断如实标注"尚未采集到"，hint 指向 `page_preview_status`；不增加等待（2026-11-03 决策 P-A） |
+| `page_preview_open` | `intent?`、`offline?`、`projectId?`、`target?`、`scope?`、`strategy?`、`scenario?`、`waitFor?`、`viewport?`、`requirements?`、`writeSetupTo?` | 执行计划、状态、能力、诊断；已确认服务归属和可达时可提供地址，同时注明目标是否就绪。未配置 setup 时自动使用从入口生成的 setup（计划 `generatedSetup`，§0.3 第 10 条）；仅当入口无法重放时 `setupDraft` 给出草稿路径、分类注册项与可粘贴的 `configSnippet`；`writeSetupTo` 经官方审批弹窗由用户确认后把草稿写入项目内相对路径（只创建新文件，已存在一律不覆盖）并回传 `installedTo`；有 Client 跟随调用者会话时（侧边栏会自动在 Browser 页签加载新预览），可达后自动打开，最多再等 5 秒收集文档及隔离页面挂载反馈（不另等页面文本）。`preview_shown_in_sidebar` 区分文档已加载、挂载已观察、挂载待确认和挂载失败。`waitFor: 'mount'` 回报当前挂载状态，已配置断言继续执行；`waitFor: 'assertions'`（工具缺省）保持原有断言等待窗口。结果附 `timing`（本次 Host 开销）和已知场景名；快照的 `startupTiming` 记录 Runner 启动里程碑，`verification` 表示项目断言当前进度。省略 `target` 时先返回本轮影响分析的候选（R3-4，写完文件后不带 target 调用即"预览刚改的地方"）；没有本轮候选才退回结构发现，分析降级时附 `impact_incomplete`；两种情况都只返回候选（`needs_selection`），不自动选择，即使候选只有一个。`pageText` 只投影可证明为挂载后采集的观测：早于挂载信号（isolated）或文档加载证据（static）的观测不当作页面文本输出，改由 `page_text_pending` 诊断如实标注"尚未采集到"，hint 指向 `page_preview_status`；不增加等待（2026-11-03 决策 P-A） |
 | `page_preview_status` | `previewId?`、`detail?` | 当前状态、就绪证据、产物新旧、实际能力及最近诊断；只读，不启动或修复服务。省略 `previewId` 时列出调用者在当前工作区拥有的预览摘要，用于上下文压缩后找回 ID。摘要含未命中业务请求计数（`unmatchedCount`/`unmatchedDropped`）；`detail: true` 且指定 `previewId` 时附 `unmatched` 汇总与 `fixtureDraft` 草稿（§7.2；草稿含 `envelopeHint` 包装建议（R6-1）与 `contexts`/`contextLimited` 调用点上下文（R6-2））。省略 `previewId` 时附本轮影响分析的 `suggestions`（R3-4：最多 3 条，`suggestionsOmitted` 记被截断数；未完成过分析的会话该字段缺失） |
 | `page_preview_refresh` | `previewId`、`scenario?`、`access?`、`sample?`、`reveal?`、`temporary?` | 重新加载调用者自己预览的文档（手动兜底；编译成功后经 `/__dsh_preview/build` 同源长轮询自动刷新，通常无需调用）。省略 `scenario` 时重读当前场景数据（fixture/场景数据编辑生效，§7.4）；给出时切换为另一个已配置场景。`handlers`/`setup`/`command`/`env` 变化或 handler 绑定不同一律 `config_changed_needs_approval`，未知场景 `config_invalid`，均要求重新 `open`。返回刷新后的预览摘要与最近诊断；编译失败如实 `stale`，不提升 freshness |
 | `page_preview_capture` | `previewId`、`fullPage?` | 本地截图及采集范围；没有截图能力时返回 `unsupported_capability` |
@@ -347,6 +349,8 @@ setup 样式诊断补充：`setup_missing_styles` 表示已配置 `runtime.setup
 
 ### 4.3 展示载体与打包
 
+新增 pagePreview/followV2 订阅。pendingRequest 含 requestId、startedAt（毫秒时间戳）和 stage，阶段为 resolve、plan、approval、start、observe。客户端在请求开始 150 ms 后展示尚未完成的阶段。仅发送给当前 owner，原 follow 不投影进度和新增正文状态。Host、Client、Runner 随同一个包升级。
+
 优先复用 DSH 现有 Browser 类型；需要自定义面板时使用 Client 的 tab 定义与 keyed slot。官方右侧栏文档将这些服务置于 Client，不能把它们当作 Host 可直接调用的方法；Host 通过受支持的桥接通知 Client。当前文档描述了 HTTP(S) Browser 和 iframe 沙箱，但没有因此保证插件可控制浏览器网络或读取任意页面 DOM。[右侧栏扩展点](https://deepseek-harness.github.io/deepseek-harness/en/reference/subsystems/sidebar-right)
 
 Phase 0 必须验证本地页面嵌入、HMR 连接、资源路径、截图/错误采集、iframe 限制和关闭生命周期。如果已有 Browser 只能展示，则 Mock 在 Runner 或受支持的页面初始化层完成；不可假设“再加 Playwright”就能接管同一个展示上下文。需要独立受控浏览器时，明确这是不同的执行/验证上下文。
@@ -428,6 +432,8 @@ iframe 中加载的 `127.0.0.1:<port>` 与 DSH Client 是否同站，取决于 C
 优先复用项目已经验证可用的预览方式，其次选择满足需求的最小运行方式。`auto` 只在满足要求和已有授权的计划中选择；隔离失败后可提出原项目运行方案，但不得悄悄扩大进程、网络或数据访问范围。
 
 ### 6.2 执行计划与预检
+
+R7 在 Vue 3 + Vite 的 PreviewPlan 中可选 memoryRoute（声明路径与标题）和 offline.assist（版本 1、受限数据配方、动态 GET 前缀）。导航保留原 route，复核实际文件和静态路由。生成 setup 的内存路由安装纳入执行指纹。Runner 按原始源码重算配方，不接受模型生成的代码或任意 POST。
 
 离线 isolated 计划的 offline 保存目标静态读取得到的权限、角色、指令、props、登录依赖、弹窗和 GET 线索及 variant。受 setup 或 roles 管理时不注入模拟身份。静态模式不承诺组件状态控制。
 
@@ -660,6 +666,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 
 ## 7. 场景、权限与数据 Mock
 
+R7 在入口执行前本地物化少量身份、列表响应。仅具备静态调用、请求封装、参数及消费证据的请求可用。保留项目绑定优先级和静态写入提示。动态 GET 只在本轮已有的项目示例中绑定一个确切路径。普通 temporary 的 JSON 限制不变。见[实施范围](docs/evidence/2026-12-31-r7.md)。
+
 ### 7.1 场景是数据，项目绑定负责转换
 
 可选的项目 `roles` 仅注入 identity、permissions。携带这两个字段任一项的旧场景仍可独立使用，禁止再叠加角色。启用角色后，每次加载必须先完成 setup.resetRole，再 install/createContext、applyScenario、navigate，最后导入目标组件。resetRole 与 applyScenario 均必需，只允许处理预览自有状态。
@@ -760,6 +768,8 @@ capability 表中的“运行错误采集”“目标就绪断言”“浏览器
 2026-11-03 R5-0b 复核修正（决策①）：CLI 场景更新在「入口未生效」时（写后编译失败、watch 未察觉或 30s 超时）不再换绑——此前 `swappable.replace` 无条件执行，Mock 数据已是新场景而页面 props 与 `plan.scenario` 仍错乱。现在「已生效」只认写后 invalid 触发且成功落盘（产物印章更新）的编译；未生效时入口写回旧内容、`scenario-ack` 回 `applied:false`，宿主落成可恢复 `compile-error` outcome——会话回原状态、`freshness=stale`、`status` 保持旧场景名，旧 Mock/Store 一致服务。残余窗口：回滚时若有已读新入口的编译在跑，其产物在被回滚触发的重建覆盖前可有界供出，已如实 ack 未生效。
 
 ## 8. 项目配置协议
+
+R7 开关属于插件配置 config.r7，布尔值，默认 false。目标项目配置和 schemaVersion 不变，无数据迁移。
 
 `projects[].scenarios` 的键长为 1–256 个字符，与面板 Remote 的场景名长度一致。旧配置如有空键或超长键，需要重命名并同步更新引用。启用角色时适用下文更严格的限制。
 
@@ -879,6 +889,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 2026-11-03 R3-5 实现定稿（未经真实 DSH 事件流实测）：`turn/end` 后 `decideTrigger(mode, impact, owned)` 纯决策——`off` 不动作；`smart` 下已有预览按其项目应用根前缀判定受影响则经单向 `inputs-changed` 通知 Runner（执行项/构建配置变化可能不产生页面候选但仍在应用内），无受影响预览且有候选时 `recommend`（候选经 status `suggestions` 与面板展示，不自动启动进程）；`always` 在 smart 基础上对恰有一个 `strong` 候选的情形给出 `auto-open` 意图，但本轮没有执行审批上下文，执行层如实返回 `unsupported` 诊断（D2）。Runner 侧 `inputs-changed` 分级：声明的执行输入（setup/场景 handlers 文件、`.env*`、配置文件）无法就地生效 → 记 `stale` 加 `config_changed_needs_approval`/`preview_needs_restart` 诊断，不重载；当前场景的 `bodyFile` → 就地场景重载（bodyFile 惰性读取，坏文件只影响对应请求，不毁预览）；其余应用内路径交适配器 `inputsChanged` 裁量——`refresh`（vue-cli：webpack 未 watch 的文件随文档重载读取）、`ignored`（vue-vite：Vite watch 与 HMR 边界覆盖）或 `restart-required`（vite.config.*/vue.config.* 构建配置）。`updating` 中到达的通知排队至更新落定后再判；无裁量通道的适配器（static/existing-server/project-command）如实记 `stale`，不假定已覆盖。
 
 ### 9.2 状态与所有权
+
+R7 按 owner 管理打开进度与取消，新显式请求取消前一打开等待，自动跟随不能抢占进行中的显式请求。presentation 是当前文档挂载后的独立内容观察，不提升 readiness、verification 或 freshness。复用原有 URL、文档序号、切页及场景失效机制。
 
 同一会话内的 Vite 隔离预览可在执行批准、配置、场景、工具链和就绪条件等相容时复用 Worker 切页。
 Runner 提交切换后先发送内部事件 `retargeted { previewId, requestedId }`，再发布新页面的 `reachable` 状态。
@@ -1051,6 +1063,8 @@ StartContext 新增 Runner 提供的可选 verifyExecution():Promise<void>，执
 
 ## 13. 执行、数据与网络边界
 
+R7 本地模拟沿用受控回环与审批。启动身份响应不含真实凭据，POST 不转发，参数不符保留未命中。插件不会为此安装依赖或发起额外模型调用。构建进程的网络访问仍不在浏览器拦截保证内。
+
 保留与本任务直接相关的基础约束，不扩展为通用安全平台：
 
 1. 运行项目配置、setup、构建脚本前，复用宿主已有的工作区信任和执行授权。未知或超范围执行才请求确认，不重复索取已经获得的授权。官方批准服务只有 `allowed-once`（UI 按钮为「允许一次」）；插件按 §0.3 第 8 条把它用作同一 DSH 会话内、同一执行指纹的批准（2026-11-03 起），执行项变化、换会话或重启必须重新确认，批准不落盘、不跨会话。
@@ -1181,6 +1195,11 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 
 | 操作或条件 | 预期结果 |
 | --- | --- |
+| R7 软登录、强制登录、改名与更换响应包装 | 真实页面显示姓名、角色和五条数据，撤回后可观察阻塞，额外写操作不匹配 |
+| R7 路由参数与查询、热切页、取消 | 复核真实叶子与路由参数，不使用前页正文或跨 owner 进度 |
+| R7 标题补查达限与错误摘要 | 不自动打开局部匹配，编译错误不被等待提示挤掉，不把完整页面和配置片段发给模型 |
+| R7 读取失败、页面跳走、配方改变 | 过滤表单显示部分内容，跳走撤销可见，改成功码后刷新提示重开，仍可撤回 |
+| R7 未授权的提交、操作码和动态 GET | 不推断提交及未知 RPC，每代最多绑定一个有确切项目示例的动态读取 |
 | 入口软链接改指新文件，或首次解析后才添加引用的 tsconfig | 下次预检重读入口、样式与配置。无 baseUrl 的 paths 相对声明文件解析 |
 | index.html 混排内联样式、相对路径样式表和打印样式 | 预览从应用根加载本地样式，保留级联顺序和媒体条件，跳过禁用和备选样式表 |
 | Vue 3 组件在 onMounted 中同步抛错 | 等待挂载钩子结束后再确认，发生错误只上报 target-mount-failed，保留原始错误 |

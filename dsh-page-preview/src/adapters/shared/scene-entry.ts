@@ -6,7 +6,7 @@ import type { ScenarioConfig } from '../../shared/config/schema.ts'
 const json = (value: unknown) =>
   JSON.stringify(value).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
 
-export function sceneEntry(plan: Pick<PreviewPlan, 'route' | 'scenarioRoute'>, roleMode: boolean,
+export function sceneEntry(plan: Pick<PreviewPlan, 'route' | 'scenarioRoute' | 'memoryRoute'>, roleMode: boolean,
   scene: ScenarioConfig | undefined) {
   const route = plan.scenarioRoute ? scene?.route : plan.route
   const nav = route && localRoute(route)
@@ -17,6 +17,7 @@ export function sceneEntry(plan: Pick<PreviewPlan, 'route' | 'scenarioRoute'>, r
   return {
     __SCENARIO_JSON__: payload ? json(payload) : 'undefined',
     __PROPS_JSON__: json(scene?.props ?? {}),
-    __NAVIGATION_JSON__: nav ? json({ route, href: nav.pathname + nav.search + nav.hash }) : 'undefined',
+    __NAVIGATION_JSON__: nav ? json({ route, memoryRoute: plan.memoryRoute,
+      href: nav.pathname + nav.search + nav.hash }) : 'undefined',
   }
 }

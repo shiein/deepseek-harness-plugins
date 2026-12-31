@@ -50,6 +50,7 @@ test('review resolves Vue route titles and declared paths, IDs, and explicit fil
   const { root } = await setup(t)
   const target = { projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' } }
   assert.deepEqual(await resolvePageReviewTarget('预览应用中心界面', root), target)
+  assert.deepEqual(await resolvePageReviewTarget('预览应用中心界面', root, undefined, true), target)
   const route = { projectId: 'web', target: { kind: 'route', path: '/apps' } }
   assert.deepEqual(await resolvePageReviewTarget('/apps', root), route)
   assert.deepEqual(await resolvePageReviewTarget('web:app-center', root), {
@@ -348,7 +349,7 @@ test('analysis command drops stray runtime-context on late abort and settles cle
   assert.equal((await pendingReject)?.result.kind, 'error')
 })
 
-test('native review executes exactly one open inside an auditable turn and consumes its model input', async t => {
+for (const r7 of [false, true]) test('native review opens once without a model call, r7=' + r7, async t => {
   const { root } = await setup(t)
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
@@ -370,7 +371,7 @@ test('native review executes exactly one open inside an auditable turn and consu
     })()
   } }
   const calls = []
-  registerPageReviewCommand(ctx, { async open(args, exec) {
+  registerPageReviewCommand(ctx, { r7, async open(args, exec) {
     calls.push(args)
     assert.equal(exec.agent, agent)
     assert.equal(await ctx.approval.request({
@@ -378,7 +379,8 @@ test('native review executes exactly one open inside an auditable turn and consu
     }), 'allowed-once')
     return {
       status: 'ok', diagnostics: [{ code: 'preview_shown_in_sidebar' }], availableScenarios: ['ops'],
-      preview: { strategy: 'isolated', readiness: { targetMounted: { mountSignal: 'observed' } },
+      preview: { strategy: 'isolated', ...(r7 ? { presentation: 'blocked' } : {}),
+        readiness: { targetMounted: { mountSignal: 'observed' } },
         verification: 'pending', startupTiming: { serviceReadyMs: 10, mountFeedbackMs: 20 } },
       timing: { totalMs: 25, preflightMs: 4, runnerRequestMs: 5, readinessWaitMs: 16 },
     }
@@ -392,7 +394,12 @@ test('native review executes exactly one open inside an auditable turn and consu
   assert.match(outcome.result.text, /预检 4 ms[^\n]*等待反馈 16 ms/)
   assert.match(outcome.result.text, /服务可达 10 ms[^\n]*挂载反馈 20 ms/)
   await idle
-  assert.deepEqual(calls, [{ projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' }, waitFor: 'mount' }])
+  if (r7) {
+    assert.match(outcome.result.text, /正文 受阻/)
+    assert.deepEqual(calls, [{ intent: '预览应用中心界面', waitFor: 'mount' }])
+  } else {
+    assert.deepEqual(calls, [{ projectId: 'web', target: { kind: 'file', path: 'src/Apps.vue' }, waitFor: 'mount' }])
+  }
 })
 
 test('native review surfaces diagnostic hint and setupDraft snippet on needs_configuration', async t => {
@@ -463,4 +470,13 @@ test('directory preserves registered IDs, route titles and dynamic parameters', 
   assert.ok(pages.some(page => page.route === '/apps/:id'))
   assert.ok(pages.some(page => page.title === '应用中心'))
   assert.ok(pages.some(page => page.title === '隐藏页面'))
+})
+
+test('R7 local title discovery never treats partial coverage as a unique match', async t => {
+  const { root, put } = await setup(t)
+  await put('web/src/views/000.vue', '<template><h1>本地清单</h1></template>')
+  for (let i = 1; i < 258; i++) await put('web/src/views/page' + i + '.vue', '<template>Other</template>')
+  const result = await resolvePageReviewTarget('本地清单', root, undefined, true)
+  assert.equal(result.kind, 'analyze')
+  assert.equal(result.incomplete, true)
 })

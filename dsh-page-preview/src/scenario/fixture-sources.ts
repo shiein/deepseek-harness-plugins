@@ -54,7 +54,10 @@ export interface FixtureSourceOptions {
  * 任何单文件解析失败只跳过该文件，不使整个草稿失败。
  */
 export async function collectFixtureSources(appRoot: string, options: FixtureSourceOptions = {}):
-  Promise<{ resolve(entry: DraftSourceEntry): FixtureSource | undefined }> {
+  Promise<{
+    resolve(entry: DraftSourceEntry): FixtureSource | undefined
+    conflicts(entry: DraftSourceEntry): boolean
+  }> {
   // realpath：与 readProjectText 的 isWithinRoot 核对使用同一规范化根（缺失时 ENOENT 向上抛）。
   const root = await realpath(appRoot)
   if (!(await stat(root)).isDirectory()) throw new Error('Application root missing')
@@ -116,12 +119,11 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
     return hit === undefined ? undefined
       : { body: hit.body, provenance: 'Copied from project mock data file ' + hit.file }
   }
+  const matchCount = (entry: DraftSourceEntry) => openapi.flatMap(doc =>
+    Object.entries(doc.paths).filter(([path, item]) => openApiPathMatch(path, entry.path)
+      && isRecord(item) && isRecord(item[entry.method.toLowerCase()]))).length
   const fromOpenApi = (entry: DraftSourceEntry): FixtureSource | undefined => {
-    if (options.strict) {
-      const matches = openapi.flatMap(doc => Object.entries(doc.paths).filter(([path, item]) =>
-        openApiPathMatch(path, entry.path) && isRecord(item) && isRecord(item[entry.method.toLowerCase()])))
-      if (matches.length !== 1) return undefined
-    }
+    if (options.strict && matchCount(entry) !== 1) return undefined
     for (const doc of openapi) {
       for (const [pattern, item] of Object.entries(doc.paths)) {
         if (pattern !== entry.path && !openApiPathMatch(pattern, entry.path)) continue
@@ -141,10 +143,16 @@ export async function collectFixtureSources(appRoot: string, options: FixtureSou
     }
     return undefined
   }
-  return { resolve: entry => {
-    const mock = fromMock(entry)
-    return mock === undefined ? fromOpenApi(entry) : mock ?? undefined
-  } }
+  return {
+    resolve(entry) {
+      const mock = fromMock(entry)
+      return mock === undefined ? fromOpenApi(entry) : mock ?? undefined
+    },
+    conflicts(entry) {
+      const mock = fromMock(entry)
+      return mock === null || (mock === undefined && matchCount(entry) > 1)
+    },
+  }
 }
 
 /** mock/…/api/orders.get.json → { path:'/api/orders', method:'get' }；无方法后缀的文件匹配任意方法。 */

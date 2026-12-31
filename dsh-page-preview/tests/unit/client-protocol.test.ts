@@ -13,7 +13,8 @@ test('wire descriptors expose catalog/follow/stop/open/refresh under the pagePre
   const ids = remoteInfo.descriptors.map(value => value.id)
   assert.deepEqual(ids.sort(), [
     'dsh-page-preview#pagePreview/catalog',
-    'dsh-page-preview#pagePreview/follow', 'dsh-page-preview#pagePreview/open',
+    'dsh-page-preview#pagePreview/follow', 'dsh-page-preview#pagePreview/followV2',
+    'dsh-page-preview#pagePreview/open',
     'dsh-page-preview#pagePreview/refresh', 'dsh-page-preview#pagePreview/stop',
   ])
   const follow = remoteInfo.descriptors.find(value => value.method === 'follow')

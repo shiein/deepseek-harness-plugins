@@ -32,14 +32,39 @@ export class PanelService extends TypertRemoteService {
 
   /** 面板状态流：初始快照后仅在 Runner 会话事实前进时再次投影；不轮询、不伪造状态。 */
   async *follow(sessionId: string, signal: AbortSignal): AsyncIterable<PanelSnapshot> {
+    for await (const snapshot of this.followV2(sessionId, signal)) {
+      const { pendingRequest, ...legacy } = snapshot
+      yield { ...legacy, previews: snapshot.previews.map(({ presentation, ...preview }) => {
+        if (preview.offline?.variant.sample === 'original') delete preview.offline
+        else if (preview.offline?.assist) {
+          const { assist, ...profile } = preview.offline
+          preview.offline = profile
+        }
+        return preview
+      }) }
+    }
+  }
+
+  async *followV2(sessionId: string, signal: AbortSignal): AsyncIterable<PanelSnapshot> {
     const caller = await this.caller(sessionId)
     // 跟随期间登记：open 据此知道侧边栏 Browser 会自动加载新预览，可等待真实挂载证据。
     const release = this.registry.trackFollower(caller.ownerSessionId)
     try {
       let version = this.registry.currentPanelVersion()
+      let previous: PanelSnapshot = { previews: [], diagnostics: [] }
+      let dataVersion = -1
+      let pending: PanelSnapshot['pendingRequest']
       while (!signal.aborted) {
-        const snapshot = await this.registry.panelSnapshot(caller)
-        yield snapshot
+        const current = this.registry.pendingRequest(caller.ownerSessionId)
+        const data = this.registry.currentDataVersion()
+        if (data !== dataVersion) {
+          if (current && current !== pending) yield { ...previous, pendingRequest: current }
+          previous = await this.registry.panelSnapshot(caller)
+          dataVersion = data
+        }
+        pending = current
+        const active = this.registry.pendingRequest(caller.ownerSessionId)
+        yield active ? { ...previous, pendingRequest: active } : previous
         const next = await this.registry.panelChanges(version, signal, caller.ownerSessionId)
         if (next === undefined) return
         version = next

@@ -715,6 +715,7 @@ function transplantInitializer(call: ts.CallExpression, ctx: TransplantContext):
 }
 
 export interface DraftOptions {
+  memory?: boolean
   /** 绝对文件路径在草稿中的导入写法（插件虚拟模块里用 /@fs/）；缺省原样写出。 */
   importPath?: (file: string) => string
 }
@@ -819,6 +820,14 @@ export function generateSetupDraft(result: EntryReplayResult, vue: VueMajor, opt
   }
   const restore = guarded && family === '3' ? ['      ' + framework + '.use = __previewUse'] : []
   lines.push('    } finally {', ...restore, '    }')
-  lines.push('    return { rootOptions: ' + rootOptions + ' }', '  },', '  async createContext({ installation }) { return installation },', '}', '')
+  const memory = guarded && family === '3' && options.memory
+  if (memory) {
+    lines.push(
+      '    if (!' + framework + '.config.globalProperties.$router) ' + framework + '.use(__previewInertRouter)',
+      '    if (' + framework + '.config.globalProperties.$router !== __previewInertRouter)',
+      '      throw new Error("Preview memory router was replaced")')
+  }
+  lines.push('    return { rootOptions: ' + rootOptions + (memory ? ', router: __previewInertRouter' : '') + ' }',
+    '  },', '  async createContext({ installation }) { return installation },', '}', '')
   return lines.join('\n')
 }

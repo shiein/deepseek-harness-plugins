@@ -52,12 +52,12 @@ async function checkedFile(file: string, root?: string): Promise<string | undefi
   return canonical
 }
 
-export async function readProjectHeader(file: string, root: string): Promise<string | undefined> {
+export async function readProjectHeader(file: string, root: string, limit = 2048): Promise<string | undefined> {
   const canonical = await checkedFile(file, root)
   if (!canonical) return undefined
   const handle = await open(canonical, 'r')
   try {
-    const { buffer, bytesRead } = await handle.read(Buffer.alloc(2048), 0, 2048, 0)
+    const { buffer, bytesRead } = await handle.read(Buffer.alloc(limit), 0, limit, 0)
     return buffer.toString('utf8', 0, bytesRead)
   } finally { await handle.close() }
 }

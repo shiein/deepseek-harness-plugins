@@ -30,6 +30,7 @@ export const DiagnosticCode = {
   previewRestarted: 'preview_restarted',
   /** 工作区被另一会话或自身未完成清理的预览占用；结果附带占用者摘要。 */
   previewBusy: 'preview_busy',
+  previewCancelled: 'preview_cancelled',
   runtimeError: 'runtime_error',
   /** 业务请求未命中任何 fixture。 */
   unmatchedRequest: 'unmatched_request',

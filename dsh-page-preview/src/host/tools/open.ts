@@ -14,7 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { Session } from '@deepseek-ai/dsh-session'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { DiagnosticCode } from '../../shared/errors.ts'
-import { renderResult, toJson } from '../output.ts'
+import { renderOpen, renderResult, toJson } from '../output.ts'
 import type { ReviewOptions } from '../page-review.ts'
 import type { SessionRegistry } from '../session-registry.ts'
 import { targetParameterSchema } from './target-schema.ts'
@@ -30,8 +30,10 @@ export function openTool(registry: SessionRegistry, ctx: Context) {
   })
   return defineTool({
     name: 'page_preview_open',
-    description:
-      'Open or reuse a preview of a real page in the project. Returns state and capability gaps. ' +
+    description: registry.r7
+      ? 'Preview a real local page offline. Pass intent (page title) or target once. '
+        + 'No project commands, login, backend, screenshots, writes or status polling. Report presentation.'
+      : 'Open or reuse a preview of a real page in the project. Returns state and capability gaps. ' +
       'For UI edits use offline: true to avoid starting the project or attaching to a service. ' +
       'For file targets, use a workspace-relative path without projectId (e.g. web/src/views/x/index.vue), ' +
       'or an application-relative path with projectId (e.g. src/views/x/index.vue). ' +
@@ -49,11 +51,13 @@ export function openTool(registry: SessionRegistry, ctx: Context) {
       'Report preparing/starting as in progress. For an explicit verification request, use page_preview_status ' +
       'with detail:true for the full plan and diagnostics.',
     parameters: {
+      ...(registry.r7 ? { intent: { type: 'string' as const, description: 'Page title or target.' } } : {}),
       projectId: { type: 'string', description: 'Application id. Required when several apps match.' },
       target: targetParameterSchema(),
       scope: { type: 'string', enum: ['page', 'component', 'shell'] },
       offline: { type: 'boolean', description: 'Require static or isolated rendering and mock-only networking.' },
-      strategy: { type: 'string', enum: ['auto', 'static', 'isolated', 'project', 'attach'] },
+      strategy: { type: 'string', enum: registry.r7
+        ? ['auto', 'static', 'isolated'] : ['auto', 'static', 'isolated', 'project', 'attach'] },
       scenario: { type: 'string' },
       waitFor: {
         type: 'string', enum: ['mount', 'assertions'],
@@ -71,26 +75,34 @@ export function openTool(registry: SessionRegistry, ctx: Context) {
         type: 'array',
         items: { type: 'string', enum: ['isolated-target', 'mock-only'] },
       },
-      writeSetupTo: {
-        type: 'string',
+      ...(registry.r7 ? {} : { writeSetupTo: {
+        type: 'string' as const,
         description:
           'Write a generated setup draft into the project at this new path relative to the application root, ' +
           'e.g. preview/setup.js. The user confirms the write in the DSH approval dialog; existing files are ' +
           'never overwritten and the draft never auto-executes.',
-      },
+      } }),
     },
     output: {
       schema: { type: 'json' },
-      render: (_args, value) => renderResult(value),
+      render: (_args, value) => registry.r7 ? renderOpen(value) : renderResult(value),
     },
     async execute(args, exec) {
-      const { offline, ...request } = args
+      const { offline, intent, ...request } = args
+      const invalid = (message: string) => toJson({ status: 'error', diagnostics: [{
+        code: DiagnosticCode.configInvalid, phase: 'resolve', message,
+      }] })
+      if (registry.r7 && offline === false) return invalid('R7 requires offline preview')
+      if (intent !== undefined) {
+        if (!registry.r7 || !exec.agent || request.target || !intent.trim() || intent.length > 256
+          || /[\r\n\0:]|(?:^|\s)--/.test(intent)) return invalid('Use one R7 page title or target')
+      }
       const review = exec.agent && reviews.get(exec.agent.session)
       if (review) {
         const conflict = (['projectId', 'scenario', 'waitFor'] as const).some(key =>
           review[key] !== undefined && request[key] !== undefined && review[key] !== request[key])
         const unsafeStrategy = request.strategy === 'project' || request.strategy === 'attach'
-        if (conflict || offline === false || unsafeStrategy || request.writeSetupTo !== undefined) {
+        if (intent || conflict || offline === false || unsafeStrategy || request.writeSetupTo !== undefined) {
           return toJson({ status: 'error', diagnostics: [{
             code: DiagnosticCode.configInvalid, phase: 'resolve',
             message: 'Preview arguments conflict with the active /page-review command.',
@@ -100,7 +112,7 @@ export function openTool(registry: SessionRegistry, ctx: Context) {
         }
         return toJson(await registry.open({ ...request, ...review }, exec, true))
       }
-      return toJson(await registry.open(request, exec, offline === true))
+      return toJson(await registry.open(intent ? { ...request, intent } : request, exec, offline === true))
     },
   })
 }

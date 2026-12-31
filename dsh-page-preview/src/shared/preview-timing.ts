@@ -14,6 +14,7 @@ export type PreviewStartupTiming = z.infer<typeof startupTimingSchema>
 /** 此次 open 调用的 Host 观测（可以复用既有预览），独立于 Runner 首次启动数据。 */
 export interface OpenTiming {
   totalMs: number
+  resolveMs?: number
   preflightMs?: number
   approvalMs?: number
   runnerRequestMs?: number

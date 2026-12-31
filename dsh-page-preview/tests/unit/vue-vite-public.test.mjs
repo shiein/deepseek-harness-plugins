@@ -28,7 +28,7 @@ import { chromeAvailable, launchChrome } from '../helpers/headless-chrome.ts'
 const options = { skip: integrationSkip, timeout: 30000 }
 const openArgs = { projectId: 'vue-app', target: { kind: 'file', path: 'src/Target.vue' }, scope: 'component', requirements: ['isolated-target'] }
 
-async function setup(t) {
+async function setup(t, r7 = false) {
   if (!modules) throw new Error('Explicit existing DSH_PREVIEW_TEST_MODULES is required')
   const fixture = await createVueViteFixture(modules)
   const dataDir = join(fixture.root, 'plugin')
@@ -43,7 +43,7 @@ async function setup(t) {
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session, ctx, options: {} }
   const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })
-  const registry = new SessionRegistry(client, undefined, { dataDir,
+  const registry = new SessionRegistry(client, undefined, { dataDir, r7,
     requestApproval: (caller, config, exec, previous, generated) =>
       requestExecutionApproval(ctx.get('approval'), dataDir, caller, config, exec, previous, generated) })
   registerTools(ctx, registry)
@@ -737,4 +737,107 @@ test('cancelled open retains the actual warm target in status when Runner commit
   assert.match(await fetch(url).then(response => response.text()), /Next\.vue/)
   const detail = await f.invoke('status', { previewId: id, detail: true })
   assert.equal(detail.plan.selector.path, 'src/Next.vue')
+})
+
+async function followR7(t, r7 = true) {
+  const f = await setup(t, r7)
+  f.ctx.on('approval/request', async () => 'allowed-once')
+  const release = f.registry.trackFollower('vue-public-user')
+  const chrome = await launchChrome(t)
+  t.after(async () => { release(); await chrome.close() })
+  let navigated = false
+  f.client.onMessage(message => {
+    if (message.type !== 'state' || navigated || !message.url || message.state !== 'reachable') return
+    navigated = true
+    void chrome.navigate(message.url)
+  })
+  return { f, chrome }
+}
+
+const r7Options = { ...options, skip: integrationSkip || !chromeAvailable() }
+test('R7 binds a real Vue leaf with params, query and title in memory without entering guards', r7Options, async t => {
+  const { f, chrome } = await followR7(t)
+  const pkg = JSON.parse(await readFile(join(f.appRoot, 'package.json'), 'utf8'))
+  pkg.dependencies['vue-router'] = '4.5.0'
+  await f.put('package.json', JSON.stringify(pkg))
+  await symlink(await realpath(join(modules, 'vue-router')), join(f.appRoot, 'node_modules/vue-router'))
+  await f.put('src/main.js', `import { createApp } from 'vue'
+import App from './Target.vue'
+import router from './router.js'
+createApp(App).use(router).mount('#app')`)
+  await f.put('src/router.js', `import {createRouter,createMemoryHistory} from 'vue-router'
+const router = createRouter({ history: createMemoryHistory(), routes: [
+  { path: '/orders/:id', meta: {title: '订单详情'}, component: () => import('./Detail.vue') },
+] })
+router.beforeEach(() => { throw new Error('guard ran') })
+export default router`)
+  await f.put('src/Detail.vue', `<template><article><ul>
+    <li>{{ $route.meta.title }} {{ $route.params.id }} {{ $route.query.tab }}</li>
+  </ul></article></template>`)
+  const missing = await f.invoke('open', { intent: '订单详情' })
+  assert.equal(missing.status, 'needs_selection')
+  const opened = await f.invoke('open', { intent: '/orders/42?tab=info' })
+  assert.equal(opened.status, 'ok', JSON.stringify(opened))
+  assert.equal(opened.preview.presentation, 'visible', JSON.stringify(opened))
+  assert.match(await chrome.evaluate('document.body.innerText'), /订单详情 42 info/)
+})
+
+const runs = process.env.DSH_R7_BENCH === '1' ? 5 : 1
+for (let index = 0; index < runs; index++) {
+  for (const r7 of runs > 1 ? [false, true] : [true]) {
+    test('R7 open and hot switch probe ' + index + ' enabled=' + r7, r7Options, async t => {
+      const { f, chrome } = await followR7(t, r7)
+      await f.put('src/Next.vue', '<template><main>Next page</main></template>')
+      const show = async (file, expected) => {
+        const started = performance.now()
+        const target = { kind: 'file', path: 'src/' + file + '.vue' }
+        const result = await f.invoke('open', { ...openArgs, target, offline: true, waitFor: 'mount' })
+        assert.equal(result.status, 'ok', JSON.stringify(result))
+        for (let trial = 0; trial < 160; trial++) {
+          if ((await chrome.evaluate('document.body.innerText')).includes(expected)) {
+            t.diagnostic('r7=' + r7 + ' ' + file + ' ' + Math.round(performance.now() - started) + ' ms')
+            if (r7) assert.ok(result.pageText?.text.includes(expected), JSON.stringify(result))
+            return result.preview.previewId
+          }
+          await delay(25)
+        }
+        assert.fail('did not render ' + expected)
+      }
+      assert.equal(await show('Target', 'Real adapter target'), await show('Next', 'Next page'))
+    })
+  }
+}
+
+test('R7 does not classify navigation, hidden lists, login or blank pages as useful content', r7Options, async t => {
+  const { f } = await followR7(t)
+  for (const [file, html, expected] of [
+    ['Blank', '<main></main>', 'unknown'],
+    ['Menu', '<main><nav><li>Orders</li></nav><ul hidden><li>Secret</li></ul></main>', 'unknown'],
+    ['Login', '<form><label>Password</label><input type="password"></form>', 'blocked'],
+    ['Alert', '<article><p role="alert">Offline</p><li>Partial</li></article>', 'partial'],
+  ]) {
+    await f.put('src/' + file + '.vue', '<template>' + html + '</template>')
+    const result = await f.invoke('open', { ...openArgs, target: { kind: 'file', path: 'src/' + file + '.vue' } })
+    assert.equal(result.preview?.presentation, expected, JSON.stringify(result))
+    assert.equal(result.preview.readiness.targetMounted.mountSignal, 'observed')
+  }
+})
+
+test('R7 downgrades failed reads and invalidates visible content on navigation', r7Options, async t => {
+  const { f, chrome } = await followR7(t)
+  const open = path => f.invoke('open', { ...openArgs, target: { kind: 'file', path } })
+  await f.put('src/Search.vue', `<script setup>fetch('/api/missing')</script>
+    <template><form><label>Filter</label><input></form></template>`)
+  const failed = await open('src/Search.vue')
+  assert.equal(failed.preview?.presentation, 'partial', JSON.stringify(failed))
+  await f.put('src/Items.vue', '<template><article><ul><li>Field</li></ul></article></template>')
+  const result = await open('src/Items.vue')
+  assert.equal(result.preview?.presentation, 'visible', JSON.stringify(result))
+  await chrome.evaluate("history.pushState({}, '', '/login')")
+  for (let i = 0; i < 60; i++) {
+    await delay(50)
+    const status = await f.invoke('status', { previewId: result.preview.previewId })
+    if (status.preview?.presentation === 'blocked') return
+  }
+  assert.fail('The old document remained visible after navigation')
 })

@@ -56,7 +56,7 @@ export async function createViteSources(input: ViteWorkerInput,
   const config = provided ?? await readVueBuildConfig(input.appRoot, 'vite')
   const generated = !setup && input.plan.generatedSetup
     ? await verifiedGeneratedSetup(input.appRoot, input.plan.generatedSetup, version,
-      viteResolvableImport, config) : undefined
+      viteResolvableImport, config, !!input.plan.memoryRoute) : undefined
   if (generated !== undefined) modules.set(VITE_VIRTUAL_PREFIX + 'setup', generated)
   // 生成的 setup 照搬入口导入（含 TS 入口里指向 .ts 的 `.js` 说明符），须按入口语言参与 Vite 解析。
   const moduleLangs = new Map<string, string>()

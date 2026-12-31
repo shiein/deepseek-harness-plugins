@@ -34,7 +34,7 @@ export const inject = ['tools', 'sessions', 'workingDirectory']
  * 插件配置（cordis.patch.yml 的 page-preview 条目 config 段）。
  * trigger：turn/end 后的触发模式（R3-5，默认 smart）；非法值按配置错误抛错，不静默回退。
  */
-export interface Config { dataDir?: string; nodeExecutable?: string; trigger?: TriggerMode }
+export interface Config { dataDir?: string; nodeExecutable?: string; trigger?: TriggerMode; r7?: boolean }
 
 /**
  * 会话沙箱是否为 danger-full-access（Full access 与 Auto 预设）。经 DSH 的 sandboxPolicy 服务按会话解析；
@@ -55,6 +55,7 @@ export function sessionHasFullAccess(ctx: Context, exec: ToolRunContext): boolea
 
 export function apply(ctx: Context, config: Config = {}) {
   const dataDir = config.dataDir
+  if (config.r7 !== undefined && typeof config.r7 !== 'boolean') throw new Error('Invalid page-preview r7 flag')
   if (config.trigger !== undefined && !(TRIGGER_MODES as readonly string[]).includes(config.trigger)) {
     throw new Error('Invalid page-preview trigger mode ' + JSON.stringify(config.trigger)
       + '; expected one of ' + TRIGGER_MODES.join(', '))

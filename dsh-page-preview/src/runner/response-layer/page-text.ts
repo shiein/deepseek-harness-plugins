@@ -5,5 +5,6 @@ import { sameDocumentUrl } from './assertions.ts'
 
 export function observePageText(report: BrowserReport, targetUrl: string): PageTextObservation | undefined {
   if (report.kind !== 'page-text' || !sameDocumentUrl(report.url, targetUrl)) return undefined
-  return { text: report.text, truncated: report.truncated, url: targetUrl, receivedAt: new Date().toISOString() }
+  return { ...(report.presentation ? { presentation: report.presentation } : {}),
+    text: report.text, truncated: report.truncated, url: targetUrl, receivedAt: new Date().toISOString() }
 }

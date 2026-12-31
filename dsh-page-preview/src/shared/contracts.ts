@@ -120,10 +120,14 @@ export interface ReadinessEvidence {
   targetMounted: Evidence
 }
 
+export const presentations = ['pending', 'blocked', 'partial', 'visible', 'unknown'] as const
+export type Presentation = typeof presentations[number]
+
 export const PAGE_TEXT_LIMIT = 2048
 
 /** 最近一次受控目标文档的文本观察（§13 第 8 条脱敏后）；不等于当前画面或源码对应证明。 */
 export interface PageTextObservation {
+  presentation?: Presentation
   text: string
   truncated: boolean
   url: string
@@ -181,6 +185,7 @@ export interface PreviewPlan {
   /** true 表示文件目标的导航随场景重算。 */
   scenarioRoute?: boolean
   offline?: OfflineProfile
+  memoryRoute?: { path: string; title?: string }
   route?: { path: string; params?: Record<string, string>; query?: Record<string, string> }
   /** 路由目标请求父布局时：挂载 router-view 宿主、导航到具体路由，渲染静态父链（R5-4）。 */
   layout?: boolean
@@ -215,6 +220,7 @@ export type TargetAssertion =
 
 /** 默认输出摘要（§4.2 输出预算）。完整信息通过 detail 获取。 */
 export interface PreviewSummary {
+  presentation?: Presentation
   offline?: import('./offline.ts').Variant & { choices: string[]; login: boolean; overlay: boolean }
   previewId: string
   projectId: string

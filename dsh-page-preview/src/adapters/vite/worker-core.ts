@@ -672,7 +672,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         if (!accepting || swappable === undefined) throw new Error('Unexpected scenario update')
         const update = parseViteScenarioUpdate(raw)
         const nextProfile = profile && update.variant ? { ...profile, variant: update.variant } : profile
-        const nextScene = await offlineScene(root, nextProfile, update.scenario, projectMocks, fixtureCache)
+        const nextScene = await offlineScene(root, nextProfile, update.scenario, projectMocks, fixtureCache,
+          update.name !== '@offline')
         const entry = sources.rerenderEntry(update.scenario)
         if (typeof viteServer.moduleGraph.invalidateModule !== 'function') {
           throw new Error('Installed Vite lacks module graph invalidation; the updated entry cannot be served')
@@ -684,8 +685,8 @@ export async function runViteWorker(hooks: ViteWorkerHooks): Promise<void> {
         profile = nextProfile
         sources.modules.set(VITE_VIRTUAL_PREFIX + 'entry', entry)
         reloadSeq += 1
-        notifyBuild()
         await send({ type: 'scenario-ack', stale: expectBuild === undefined })
+        notifyBuild()
       })().catch(async error => {
         try {
           await send({ type: 'scenario-ack',

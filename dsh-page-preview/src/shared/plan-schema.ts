@@ -16,6 +16,7 @@ const refresh = capability.extend({ mode: z.enum(['hmr', 'reload', 'rebuild', 'm
 const diagnostic = z.strictObject({ code: text, phase: z.enum(['resolve', 'detect', 'plan', 'start', 'ready', 'update', 'scenario', 'capture', 'stop', 'config', 'ledger']), message: z.string(), hint: z.string().exactOptional(), previewId: z.string().exactOptional(), location: z.strictObject({ file: z.string().exactOptional(), line: z.int().positive().exactOptional(), request: z.string().exactOptional() }).exactOptional() })
 export const previewPlanSchema = z.strictObject({
   projectId: text, targetId: text, selector: targetSelectorSchema, scope: z.enum(['page', 'component', 'shell']), strategy: z.enum(['static', 'isolated', 'project', 'attach']),
+  memoryRoute: z.strictObject({ path: text, title: text.exactOptional() }).exactOptional(),
   offline: offlineSchema.exactOptional(),
   scenarioRoute: z.boolean().exactOptional(),
   route: route.exactOptional(), layout: z.boolean().exactOptional(),

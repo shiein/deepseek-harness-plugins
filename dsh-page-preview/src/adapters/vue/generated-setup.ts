@@ -33,10 +33,10 @@ const setupCache = new Map<string, CachedGenerated>()
  */
 export async function buildGeneratedSetup(
   appRoot: string, entry: string, major: VueMajor | 'unknown', importPath?: (file: string) => string,
-  config?: Parameters<typeof parseEntryRegistrations>[2],
+  config?: Parameters<typeof parseEntryRegistrations>[2], memory = false,
 ): Promise<GeneratedSetup | { reason: string, replay?: EntryReplayResult }> {
   const mode = importPath === undefined ? 'default' : importPath === viteResolvableImport ? 'vite' : undefined
-  const key = mode && config ? fingerprintJson({ appRoot, entry, major, mode, config }) : undefined
+  const key = mode && config ? fingerprintJson({ appRoot, entry, major, mode, config, memory }) : undefined
   const cached = key ? setupCache.get(key) : undefined
   if (cached && await cached.inputs.unchanged()) return cached.value
   const inputs = key ? planInputs(appRoot) : undefined
@@ -47,7 +47,7 @@ export async function buildGeneratedSetup(
   if (!replay.draft.frameworks.length || replay.draft.frameworks.some(value => value !== family)) {
     return { reason: 'The entry has no single replayable Vue ' + family + ' application', replay }
   }
-  const source = generateSetupDraft(replay, major, importPath ? { importPath } : {})
+  const source = generateSetupDraft(replay, major, { ...(importPath ? { importPath } : {}), memory })
   const hash = createHash('sha256').update(source).digest('hex')
   const built: GeneratedSetup = { entry: projectRelative(appRoot, replay.entryFile), source, hash, replay }
   if (key && inputs && await inputs.unchanged()) {
@@ -69,11 +69,11 @@ function majorFromVersion(version: string | undefined): VueMajor | undefined {
 export async function verifiedGeneratedSetup(
   appRoot: string, planned: { entry: string, hash: string }, vueVersion: string | undefined,
   importPath?: (file: string) => string,
-  config?: Parameters<typeof parseEntryRegistrations>[2],
+  config?: Parameters<typeof parseEntryRegistrations>[2], memory = false,
 ): Promise<string> {
   const major = majorFromVersion(vueVersion)
   if (major === undefined) throw new Error('Vue runtime version is unresolved for the generated setup')
-  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath, config)
+  const built = await buildGeneratedSetup(appRoot, planned.entry, major, importPath, config, memory)
   if ('reason' in built) throw new Error('The generated setup can no longer be built: ' + built.reason)
   if (built.hash !== planned.hash) {
     throw new Error('The application entry changed after the generated setup was approved; open the preview again')

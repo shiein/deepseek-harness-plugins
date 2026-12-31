@@ -98,7 +98,9 @@ test('real-traits envelope: data-only fixtures cross the interceptor into the su
 // envelopeHint 给出 code:0 建议）→ write_scenario create → write_scenario {merge, applyTo}
 // → headless Chrome 进入成功分支显示 fixture 数据，未命中列表清空。证据为 headless Chrome，
 // 非 DSH 载体。
-test('real-traits one-round fill: status draft, apply fixtures and render the success branch in Chrome',
+for (const mode of ['baseline', 'optional', 'strict', 'renamed']) test(mode === 'baseline'
+  ? 'real-traits one-round fill: status draft, apply fixtures and render the success branch in Chrome'
+  : 'R7 real-traits with ' + mode + ' startup login',
   { skip, timeout: 180000 }, async t => {
   const { Context } = await import('@deepseek-ai/cordis')
   const { ToolCallId } = await import('@deepseek-ai/dsh-llm')
@@ -108,7 +110,8 @@ test('real-traits one-round fill: status draft, apply fixtures and render the su
   const { SessionRegistry } = await import('../../src/host/session-registry.ts')
   const { requestExecutionApproval } = await import('../../src/host/execution-approval.ts')
   const { registerTools } = await import('../../src/host/tools/index.ts')
-  const { writeFile } = await import('node:fs/promises')
+  const { writeFile, readFile } = await import('node:fs/promises')
+  const r7 = mode !== 'baseline'
   type OpenResult = import('../../src/shared/contracts.ts').OpenResult
   type StatusResult = import('../../src/shared/contracts.ts').StatusResult
   type WriteScenarioResult = import('../../src/shared/contracts.ts').WriteScenarioResult
@@ -124,7 +127,7 @@ test('real-traits one-round fill: status draft, apply fixtures and render the su
   session.append('turn/start', { turn: 1 })
   const agent = { id: session.id, session, ctx, options: {} }
   const client = new RunnerClient({ dataDir, nodeExecutable: process.execPath })
-  const registry = new SessionRegistry(client, undefined, { dataDir,
+  const registry = new SessionRegistry(client, undefined, { dataDir, r7,
     requestApproval: (caller, config, exec, previous, generated) =>
       requestExecutionApproval(ctx.get('approval'), dataDir, caller, config, exec, previous, generated),
     requestConfigWrite: async () => 'approved' })
@@ -146,9 +149,73 @@ test('real-traits one-round fill: status draft, apply fixtures and render the su
     await f.cleanup()
   })
 
-  await writeFile(join(f.root, 'page-preview.config.json'),
+  if (!r7) await writeFile(join(f.root, 'page-preview.config.json'),
     JSON.stringify({ schemaVersion: 1, projects: [f.input.config.project] }))
   ctx.on('approval/request', async () => 'allowed-once')
+  if (r7) {
+    const path = join(f.input.appRoot, 'src/main.ts')
+    const original = await readFile(path, 'utf8')
+    let entry = mode === 'optional' ? original : original.replace('// 登录信息缺失不阻断页面初始化', 'throw error')
+    if (mode === 'renamed') {
+      const rename = (text: string) => text.replaceAll('getLoginInfo', 'readSession')
+        .replaceAll('getUserInfo', 'loadAccount').replaceAll('getMenuList', 'queryCatalog')
+        .replaceAll('/api/login', '/session/read').replaceAll('/api/user/info', '/account/current')
+        .replace("getRequest('/api/menu/list')", "postRequest('/catalog/search', params)")
+        .replace('function queryCatalog()', 'function queryCatalog(params)')
+        .replace('queryCatalog().then', 'queryCatalog({page: 1}).then')
+        .replace('body.code !== 0', 'body.status !== 200').replace('return body.data', 'return body.payload')
+      entry = rename(entry)
+      for (const file of ['src/api/user.ts', 'src/views/HomeView.vue', 'src/request.ts']) {
+        const target = join(f.input.appRoot, file)
+        await writeFile(target, rename(await readFile(target, 'utf8')))
+      }
+    }
+    await writeFile(path, entry)
+    const release = registry.trackFollower(session.id)
+    const chrome = await launchChrome(t)
+    t.after(async () => { release(); await chrome.close() })
+    let navigated = false
+    client.onMessage(message => {
+      if (message.type !== 'state' || navigated || !message.url || message.state !== 'reachable') return
+      navigated = true
+      void chrome.navigate(message.url)
+    })
+    const opened = await invoke('open', { intent: '预览 real-traits 页面' }) as unknown as OpenResult
+    t.diagnostic('open ms ' + opened.timing?.totalMs + ', rendered chars ' + rendered.length)
+    assert.equal(opened.status, 'ok', JSON.stringify(opened))
+    assert.ok(rendered.length < 800, rendered)
+    assert.equal(opened.preview?.presentation, 'visible', JSON.stringify(opened))
+    const previewId = opened.preview!.previewId
+    const body = String(await chrome.evaluate('document.body.innerText'))
+    assert.match(body, /real-traits Preview/)
+    assert.match(body, /preview/)
+    assert.match(body, /示例 5/)
+    assert.doesNotMatch(body, /load-failed/)
+    const info = await invoke('status', { previewId, detail: true }) as unknown as StatusResult
+    assert.deepEqual(info.unmatched?.entries.filter(item => item.path !== '/favicon.ico') ?? [], [])
+    assert.equal((await readFile(path, 'utf8')), entry)
+    await assert.rejects(access(join(f.root, 'page-preview.config.json')), { code: 'ENOENT' })
+    if (mode === 'renamed') {
+      const unexpected = await chrome.evaluate(`fetch('/catalog/search', { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: '{"action":"remove"}' }).then(r => r.ok)`)
+      assert.equal(unexpected, false)
+    }
+    if (mode === 'optional') {
+      const transport = join(f.input.appRoot, 'src/request.ts')
+      const source = await readFile(transport, 'utf8')
+      await writeFile(transport, source.replace('body.code !== 0', 'body.code !== 200'))
+      const stale = await invoke('refresh', { previewId, sample: 'empty' }) as unknown as OpenResult
+      assert.notEqual(stale.status, 'ok')
+      assert.ok(stale.diagnostics.some(d => d.code === 'preview_needs_restart'), JSON.stringify(stale))
+    }
+    const refreshed = await invoke('refresh', { previewId, sample: 'original' }) as unknown as OpenResult
+    assert.equal(refreshed.status, 'ok', JSON.stringify(refreshed))
+    await waitFor(async () => {
+      const result = await invoke('status', { previewId }) as unknown as StatusResult
+      return result.preview?.presentation === 'blocked' ? true : undefined
+    }, 'withdrawal reports blocked mount or load-error')
+    return
+  }
   const opened = await invoke('open', { projectId: 'real-traits-app',
     target: { kind: 'file', path: 'src/views/HomeView.vue' }, scope: 'page',
     requirements: ['isolated-target'] }) as unknown as OpenResult

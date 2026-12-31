@@ -27,6 +27,7 @@ const dictionaries: Record<string, Record<string, string>> = {
     noPages: '没有匹配的页面', mode: '预览范围', file: '仅组件', route: '按路由', layout: '包含父布局',
     'scenario.offline': '离线模拟',
     all: '全部权限', viewer: '只读', none: '无权限', overlay: '显示弹窗 / 抽屉', display: '尺寸与对比',
+    sample_original: '撤回模拟数据',
     sample_normal: '默认数据', sample_empty: '空列表', sample_many: '100 条', sample_long: '长文本',
     sample_error: '请求失败', sample_loading: '延迟 8 秒', sample_interactive: '可增删改', sample_schema: '结构样例',
     resetMock: '重置数据', offlineNote: '仅模拟。优先使用项目示例，结构样例需手动选择。未匹配请求会失败。',
@@ -71,6 +72,10 @@ const dictionaries: Record<string, Record<string, string>> = {
     'freshness.current': '已是最新',
     'freshness.stale': '未同步最新改动',
     'freshness.unverified': '新鲜度未确认',
+    'stage.resolve': '正在定位页面', 'stage.plan': '正在检查页面依赖', 'stage.approval': '等待执行授权',
+    'stage.start': '正在准备离线预览', 'stage.observe': '正在确认正文',
+    'presentation.visible': '已观察到正文', 'presentation.partial': '仅部分内容',
+    'presentation.pending': '等待正文', 'presentation.blocked': '正文受阻', 'presentation.unknown': '正文未确认',
     'mount.observed': '页面已挂载',
     'mount.failed': '页面挂载失败',
     'scenario.none': '未选择 Mock 场景',
@@ -87,6 +92,7 @@ const dictionaries: Record<string, Record<string, string>> = {
     all: 'All permissions', viewer: 'Read only', none: 'No permissions', overlay: 'Show overlay',
     display: 'Resize and compare', sample_normal: 'Default', sample_empty: 'Empty list', sample_many: '100 rows',
     sample_long: 'Long text', sample_error: 'Error', sample_loading: 'Delay 8s', sample_interactive: 'Editable',
+    sample_original: 'Remove simulated data',
     sample_schema: 'Schema sample', resetMock: 'Reset data',
     offlineNote: 'Simulation using project examples first. Schema samples are opt-in. Unmatched requests fail.',
     loginNote: ' Auth detected. Stores and guards need project setup.',
@@ -130,6 +136,10 @@ const dictionaries: Record<string, Record<string, string>> = {
     'freshness.current': 'Up to date',
     'freshness.stale': 'Behind latest edits',
     'freshness.unverified': 'Freshness unverified',
+    'stage.resolve': 'Locating page', 'stage.plan': 'Checking dependencies', 'stage.approval': 'Awaiting approval',
+    'stage.start': 'Preparing preview', 'stage.observe': 'Checking content',
+    'presentation.visible': 'Content observed', 'presentation.partial': 'Partial content',
+    'presentation.pending': 'Pending', 'presentation.blocked': 'Blocked', 'presentation.unknown': 'Unconfirmed',
     'mount.observed': 'Page mounted',
     'mount.failed': 'Page mount failed',
     'scenario.none': 'No Mock scenario selected',
@@ -159,7 +169,10 @@ export async function apply(ctx: Context): Promise<void> {
   // Phase 0 实测约束（docs/phase0-verification.md）：动态 $mount 后必须 ctx.inject 声明具体 Remote 命名空间，
   // 否则 Cordis 拒绝访问 ctx.remote.pagePreview。跟随只依赖侧栏会话 ID。
   ctx.inject(['remote.pagePreview'], scope => {
-    const follow = shareFollow(scope.remote.pagePreview)
+    const remote = scope.remote.pagePreview
+    const v2 = typeof remote.followV2 === 'function'
+    if (!v2) scope.logger.error('Preview progress unavailable. Host supports only pagePreview/follow.')
+    const follow = shareFollow({ follow: (id, signal) => v2 ? remote.followV2(id, signal) : remote.follow(id, signal) })
     // 屏幕上会话新开的预览自动在 DSH Browser 页签展示（浏览器加载后回传挂载证据，open 据此等待）。
     scope.effect(() => startAutoOpen({
       mounted: scope.sidebarRight.mounted,

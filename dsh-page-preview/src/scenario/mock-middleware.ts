@@ -12,6 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { DiagnosticCode } from '../shared/errors.ts'
 import type { Diagnostic } from '../shared/contracts.ts'
 import type { HttpFixture, SseFixture } from '../shared/config/schema.ts'
+import { acceptsBody, syntheticRead } from './offline.ts'
 import { applyEnvelope } from '../shared/envelope.ts'
 import type { EnvelopeConfig } from '../shared/envelope.ts'
 import type { Middleware } from '../runner/response-layer/server.ts'
@@ -27,6 +28,7 @@ export interface MockMiddlewareOptions {
   businessPaths: string[]
   store: ScenarioStore
   fixtures?: readonly HttpFixture[]
+  lateRead?: (path: string) => HttpFixture | undefined
   /** R6-1：场景级响应包装；声明后在本函数物化 fixtures 时统一展开（文件头下方注释）。 */
   envelope?: EnvelopeConfig
   /** R5-1g：声明式 SSE 通道；GET 命中声明路径即供出事件流（先于 businessPaths 闸）。 */
@@ -73,7 +75,16 @@ export function createMockMiddleware(options: MockMiddlewareOptions): Middleware
     const channel = !remote && req.method === 'GET' && url.origin === origin.origin
       ? sseFixtures.find(value => value.path === url.pathname) : undefined
     if (channel !== undefined) { serveSse(res, channel); return }
-    if (!remote && !paths.some(matches => matches(url.pathname))) { next(); return }
+    if (!remote && !paths.some(matches => matches(url.pathname))) {
+      const late = options.lateRead && req.method === 'GET' && url.origin === origin.origin
+        && !url.username && !url.password && !url.search && options.lateRead(url.pathname)
+      if (late) {
+        send(res, 'GET', late.response, responseBytes(late.response.body), responseType(late.response.body))
+        return
+      }
+      next()
+      return
+    }
     void handle(req, res, url).catch(next)
   }
 
@@ -106,7 +117,9 @@ export function createMockMiddleware(options: MockMiddlewareOptions): Middleware
       ...(duplicateQueryKeys.size ? { duplicateQueryKeys } : {}),
       ...(body === undefined ? {} : { body }),
     }
-    const match = matchFixture(request, fixtures, options.previewOrigin)
+    const eligible = method === 'POST'
+      ? fixtures.filter(f => !syntheticRead(f) || (!url.search && acceptsBody(f, body))) : fixtures
+    const match = matchFixture(request, eligible, options.previewOrigin)
     if (match.kind === 'ambiguous') {
       options.onDiagnostic({ code: DiagnosticCode.configInvalid, phase: 'scenario', message: 'Several HTTP fixtures matched; no response or handler was selected' })
       replyError(res, 409, DiagnosticCode.configInvalid); return
@@ -115,7 +128,7 @@ export function createMockMiddleware(options: MockMiddlewareOptions): Middleware
       const response = match.fixture.response
       const bytes = response.bodyFile
         ? Buffer.from(await options.readBodyFile!(response.bodyFile)) : responseBytes(response.body)
-      if (['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
+      if (!syntheticRead(match.fixture) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
         const writeKey = `${method} ${reported}`
         if (!warnedStaticWrites.has(writeKey)) {
           warnedStaticWrites.add(writeKey)

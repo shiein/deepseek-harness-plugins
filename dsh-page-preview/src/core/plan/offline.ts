@@ -1,5 +1,6 @@
 /** §5、§6.2 从具体目标的 AST 声明、静态调用与直接导入的局部 API 模块收集预览线索。不执行项目代码。 */
 import ts from 'typescript'
+import { fingerprintJson } from '../../shared/fingerprint.ts'
 import { realpath } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import { readProjectText } from '../../shared/profile.ts'
@@ -28,11 +29,11 @@ function scriptKindOf(file: string, lang = ''): ts.ScriptKind {
   return ts.ScriptKind.JSX
 }
 
-function parseScripts(file: string, text: string): ts.SourceFile[] {
+export function parseScripts(file: string, text: string, parents = false): ts.SourceFile[] {
   const opts: ts.CreateSourceFileOptions = {
     languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
   }
-  if (!/\.vue$/i.test(file)) return [ts.createSourceFile(file, text, opts, false, scriptKindOf(file))]
+  if (!/\.vue$/i.test(file)) return [ts.createSourceFile(file, text, opts, parents, scriptKindOf(file))]
   let scripts
   try { scripts = parseVueSfc(text).scripts } catch { return [] }
   const inline = scripts.filter(block => block.src === undefined)
@@ -40,10 +41,10 @@ function parseScripts(file: string, text: string): ts.SourceFile[] {
     return [ts.createSourceFile(file + '.ts', text, opts, false, ts.ScriptKind.TS)]
   }
   return inline.map((block, index) =>
-    ts.createSourceFile(file + '#' + index, block.source, opts, false, scriptKindOf(file, block.lang)))
+    ts.createSourceFile(file + '#' + index, block.source, opts, parents, scriptKindOf(file, block.lang)))
 }
 
-function walkAst(root: ts.Node, visit: (node: ts.Node) => void): void {
+export function walkAst(root: ts.Node, visit: (node: ts.Node) => void): void {
   const stack: ts.Node[] = [root]
   while (stack.length) {
     const node = stack.pop()!
@@ -60,7 +61,7 @@ function keyName(name: ts.PropertyName | undefined): string | undefined {
   return undefined
 }
 
-function cleanReadPath(raw: string): string | undefined {
+export function cleanReadPath(raw: string): string | undefined {
   const path = raw.split(/[?#]/, 1)[0] ?? ''
   if (!path.startsWith('/') || path.startsWith('//') || path.includes('..')
     || path.length > 190 || SECRET_PATH.test(path)) return undefined
@@ -290,11 +291,15 @@ function collectLocalImports(trees: readonly ts.SourceFile[]): ImportedApiRef[] 
   return [...refs.values()]
 }
 
-async function resolveImportedModule(appRoot: string, fromFile: string, specifier: string,
-  tsPaths: DeclaredTsPaths | undefined): Promise<{ file: string; source: string } | undefined> {
+export async function resolveImportedModule(appRoot: string, fromFile: string, specifier: string,
+  tsPaths: DeclaredTsPaths | undefined, assist = false): Promise<{ file: string; source: string } | undefined> {
   const bases: string[] = []
   if (specifier.startsWith('.')) bases.push(resolve(dirname(fromFile), specifier))
   else if (tsPaths) bases.push(...resolveTsPathCandidates(appRoot, tsPaths, specifier))
+  if (assist && !bases.length && /^\/?@\//.test(specifier)) {
+    bases.push(resolve(appRoot, 'src', specifier.replace(/^\/?@\//, '')))
+  }
+  if (assist) bases.push(...bases.filter(p => p.endsWith('.js')).map(p => p.slice(0, -3) + '.ts'))
   for (const base of bases) {
     for (const ext of SCRIPT_EXTS) {
       const candidate = base + ext
@@ -352,7 +357,7 @@ function readsFromExportedBindings(file: string, source: string, ref: ImportedAp
   return out
 }
 
-export async function offlineProfile(root: string, project: ProjectConfig, plan: PreviewPlan) {
+export async function offlineProfile(root: string, project: ProjectConfig, plan: PreviewPlan, assist = false) {
   root = await realpath(root)
   const targetSelector = plan.selector
   const selector = targetSelector.kind === 'registered'
@@ -361,6 +366,25 @@ export async function offlineProfile(root: string, project: ProjectConfig, plan:
   const target = file && await resolveProjectPath(root, file, project.runtime.dependencyRoots)
   const text = target && await readProjectText(target, root)
   const profile = inferProfile(text ?? '', file, !!project.roles || !!project.runtime.setup)
+  if (assist && target && text && plan.adapter.id === 'vue-vite' && plan.toolchain.vue?.startsWith('3.')) {
+    const { inferRecipes } = await import('./recipes.ts')
+    const recipes = profile.managed || plan.scenario ? []
+      : await inferRecipes(root, target, text, plan.generatedSetup?.entry)
+    const dynamicReads: string[] = []
+    if (!profile.managed && !plan.scenario) {
+      for (const tree of parseScripts(file, text)) walkAst(tree, node => {
+        if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)
+          || node.expression.text !== 'fetch' || node.arguments.length !== 1) return
+        const arg = node.arguments[0]!
+        if (!ts.isTemplateExpression(arg) || arg.templateSpans.length !== 1
+          || arg.templateSpans[0]?.literal.text !== '') return
+        const prefix = arg.head.text
+        if (prefix.length <= 160 && cleanReadPath(prefix) && /^\/(?:[\w-]+\/)+$/.test(prefix)) dynamicReads.push(prefix)
+      })
+    }
+    profile.assist = { version: 1, recipes, dynamicReads: unique(dynamicReads, 8) }
+    if (recipes.some(r => r.kind === 'bootstrap' || r.kind === 'identity')) profile.login = true
+  }
   if (!target || !text || profile.reads.length >= 32) return profile
   const imports = collectLocalImports(parseScripts(file, text))
   if (!imports.length) return profile
@@ -376,4 +400,10 @@ export async function offlineProfile(root: string, project: ProjectConfig, plan:
     reads.push(...readsFromExportedBindings(resolved.file, resolved.source, ref))
   }
   return { ...profile, reads: unique(reads, 32) }
+}
+
+export async function currentAssist(root: string, project: ProjectConfig, plan: PreviewPlan) {
+  if (!plan.offline?.assist) return true
+  const checked = await offlineProfile(root, project, plan, true)
+  return fingerprintJson(checked.assist ?? null) === fingerprintJson(plan.offline.assist)
 }

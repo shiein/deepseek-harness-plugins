@@ -13,7 +13,7 @@
  * 组件中立：不出现任何 UI 组件库分支（AGENTS.md §5 第 8 条）。
  */
 
-import { interactiveLists } from '../scenario/offline.ts'
+import { interactiveLists, lateReadFor, syntheticRead } from '../scenario/offline.ts'
 import type { ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { ScenarioConfig, WsFixture } from '../shared/config/schema.ts'
@@ -67,10 +67,14 @@ export function createSwappableScenario(options: SwappableScenarioOptions): Swap
   // 已加载 handler 模块的绑定路径；替换只允许同一绑定（不同绑定意味着要执行另一个项目模块）。
   const handlersPath = options.initial?.scenario.handlers
   const build = (name: string, scenario: ScenarioConfig, epoch: number, interactive?: boolean) => {
-    const fixtures = interactive ? structuredClone(scenario.http ?? []) : scenario.http ?? []
+    const fixtures = interactive
+      ? (scenario.http ?? []).map(item => syntheticRead(item) && item.method === 'POST' ? item : structuredClone(item))
+      : scenario.http ?? []
     const rest = interactive && !options.handlers.length && !scenario.envelope
       ? interactiveLists(fixtures, options.previewOrigin) : undefined
+    const lateRead = lateReadFor(scenario)
     return createMockMiddleware({
+      ...(lateRead ? { lateRead } : {}),
       previewOrigin: options.previewOrigin,
       businessPaths: [...(scenario.businessPaths ?? []), ...(rest?.paths ?? [])],
       fixtures,

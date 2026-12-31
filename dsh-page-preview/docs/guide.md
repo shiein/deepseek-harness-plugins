@@ -3,6 +3,12 @@
 > 面向使用者（在 DSH 中由 Agent 调用本插件的人）。只写当前代码真实具备、且有证据的行为；
 > 未验证项在 `docs/limitations.md`，配置字段全集在 `docs/config-reference.md`，内部结构在 `docs/architecture.md`。
 
+## 试用按页面名离线预览
+
+在 DSH 的 `page-preview` 插件条目下设置 `config.r7: true`，默认关闭。仅在已信任且依赖已安装的工作区试用。启用后，输入 `/page-review 订单管理`，或让助手调用 `page_preview_open({"intent":"订单管理"})`。遇到同名页面或动态参数，传入项目标识或完整路径，例如 `/page-review web:/orders/42`。命令在本地查找，找不到时给出提示。普通聊天仍由宿主模型决定是否调用工具。
+
+工具只走离线策略。它会在本机运行插件管理的编译环境，项目构建配置和入口仍需按现有规则授权。Vue 3 + Vite 可以对一部分启动身份请求和列表查询提供本地示例。侧栏分别显示挂载、正文和断言，看到“部分内容”时需检查页面缺失区域。选择 Mock 下的“撤回模拟数据”可停用推断响应和自动 props，或传给 `page_preview_refresh` 的 `sample` 值 `original`。该操作也会清除当前手工 temporary，保留手写场景和内存路由。要恢复此前所有打开策略，停止试用预览、关闭开关并重新加载同版本插件。详见[已知限制](limitations.md)。
+
 ## 1. 安装与启用
 
 - 包以 `cordis.patch.yml` 的 bundle patch 加载：

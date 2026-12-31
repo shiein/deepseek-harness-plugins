@@ -109,6 +109,24 @@ export async function startVuePreview(options) {
     checkSignal(options.signal)
     if (options.navigation) {
       var navigate = hook(setup, 'navigate')
+      var memory = options.navigation.memoryRoute
+      if (memory && !navigate && installation && installation.router) {
+        navigate = async function (target) {
+          var router = installation.router
+          router.addRoute({ path: memory.path, meta: { title: memory.title },
+            component: { render: function () { return null } } })
+          await router.push(target.href)
+          var current = router.currentRoute.value
+          if (!current.matched.some(function (record) { return record.path === memory.path })) {
+            throw new Error('[dsh-page-preview] memory route did not match the selected leaf')
+          }
+          router.afterEach(function (to) {
+            var bridge = window.__DSH_PREVIEW__
+            if (bridge && bridge.routeChanged) bridge.routeChanged(!sameNavigation(to.fullPath, target.href))
+          })
+          return current.fullPath
+        }
+      }
       if (!navigate) throw new Error('[dsh-page-preview] navigation requires an explicit setup.navigate binding')
       var resolved = await navigate({ route: options.navigation.route, href: options.navigation.href, context: context, installation: installation })
       if (!sameNavigation(resolved, options.navigation.href)) throw new Error('[dsh-page-preview] project navigation did not resolve the requested route')

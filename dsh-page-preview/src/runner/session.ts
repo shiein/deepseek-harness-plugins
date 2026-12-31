@@ -45,6 +45,7 @@ export interface ScenarioReloadBinding {
 
 export class RunnerSession {
   state: SessionState = 'preparing'
+  private bindingsChanged = false
   freshness: Freshness = 'unverified'
   /** 最近一次目标文档的文本观察；已在回传通道边界脱敏。 */
   pageText: PageTextObservation | undefined
@@ -265,6 +266,7 @@ export class RunnerSession {
         return result
       }
       this.plan = structuredClone(nextPlan)
+      this.bindingsChanged = false
       this.context = nextContext
       this.temporary = undefined
       this.diagnostics.length = 0
@@ -304,6 +306,21 @@ export class RunnerSession {
     }
   }
 
+  private async checkBindings() {
+    const { plan, context } = this
+    if (!plan.offline?.assist || plan.scenario || !context) return
+    const { currentAssist } = await import('../core/plan/offline.ts')
+    const valid = await currentAssist(context.appRoot, context.config.project, plan)
+    if (this.plan !== plan || this.control.signal.aborted) return
+    if (!valid) {
+      this.bindingsChanged = true
+      this.freshness = 'stale'
+      this.publish(this.snapshot())
+      throw sessionError(DiagnosticCode.previewNeedsRestart, 'update', 'Offline bindings changed. Reopen the preview.')
+    }
+    this.bindingsChanged = false
+  }
+
   refresh(): Promise<UpdateOutcome> {
     if (this.switching) {
       return Promise.reject(sessionError(DiagnosticCode.previewBusy, 'update',
@@ -316,7 +333,11 @@ export class RunnerSession {
       return Promise.reject(sessionError(
         DiagnosticCode.unsupportedCapability, 'update', 'This preview does not support refresh'))
     }
-    return this.runUpdate(async () => refresh.call(this.handle!))
+    const apply = () => this.runUpdate(async () => refresh.call(this.handle!))
+    if (!this.plan.offline?.assist || this.plan.offline.variant.sample === 'original') return apply()
+    if (this.updateTask) return this.updateTask
+    this.switching = true
+    return this.checkBindings().then(apply).finally(() => { this.switching = false })
   }
 
   /**
@@ -328,10 +349,16 @@ export class RunnerSession {
    */
   switchScenario(name?: string, variant?: Variant, temporary?: string): Promise<UpdateOutcome> {
     const offline = this.plan.offline
+    const withdraw = (variant ?? offline?.variant)?.sample === 'original'
+    if (withdraw && temporary !== undefined && temporary.trim() !== '{}') {
+      return Promise.reject(sessionError(DiagnosticCode.configInvalid, 'scenario',
+        'Select a simulated data mode before providing temporary data'))
+    }
     if (!offline && temporary !== undefined) {
       return Promise.reject(sessionError(DiagnosticCode.configInvalid, 'scenario', 'Temporary data requires offline'))
     }
-    if (variant && (!offline || (variant.reveal && !offline.overlay)
+    if (variant && (!offline || (variant.sample === 'original' && !offline.assist)
+      || (variant.reveal && !offline.overlay)
       || (variant.access !== 'all' && !accessChoices(offline).includes(variant.access)))) {
       return Promise.reject(sessionError(DiagnosticCode.configInvalid, 'scenario', 'Invalid offline selection'))
     }
@@ -358,6 +385,7 @@ export class RunnerSession {
       ...(binding.initialHandlers === undefined ? {} : { initialHandlers: binding.initialHandlers }),
     })
     return prepared.then(async update => {
+      if (offline?.assist && !withdraw && !name) await this.checkBindings()
       const module = temporary !== undefined || this.temporary !== undefined
         ? await import('./temporary.ts') : undefined
       if (this.updateTask) {
@@ -365,7 +393,7 @@ export class RunnerSession {
       }
       const changed = (name !== undefined && name !== this.plan.scenario)
         || (variant && variant.access !== offline?.variant.access)
-      const data = temporary ?? (changed ? undefined : this.temporary)
+      const data = withdraw ? undefined : temporary ?? (changed ? undefined : this.temporary)
       if (data !== undefined && !module?.applyTemporary(update, data)) {
         throw sessionError(DiagnosticCode.configInvalid, 'scenario',
           'Invalid temporary data. Use synthetic props and unique local GET paths outside configured fixtures.')
@@ -375,6 +403,7 @@ export class RunnerSession {
         const outcome = await switcher.call(this.handle!, update)
         if (outcome.kind === 'updated' && !this.control.signal.aborted) {
           this.temporary = data
+          if (withdraw || name) this.bindingsChanged = false
           if (offline && update.variant) offline.variant = update.variant
           if (name !== undefined || this.plan.scenario !== undefined) this.plan.scenario = update.name
           this.plan.fingerprints.scenario = update.fingerprint
@@ -443,6 +472,16 @@ export class RunnerSession {
       if (/^\.env(?:\.|$)/.test(path.split('/').pop() ?? path)) { restart.push(path); continue }
       if (fixtureFiles.has(path)) { fixtureHit.push(path); continue }
       rest.push(path)
+    }
+    if (!approval.length && !restart.length && this.plan.offline?.assist
+      && this.plan.offline.variant.sample !== 'original'
+      && rest.some(path => /\.(?:[cm]?[jt]sx?|vue|json)$/i.test(path))) {
+      try { await this.checkBindings() }
+      catch (error) {
+        if (!(error instanceof RunnerSessionError)) throw error
+        this.record({ code: DiagnosticCode.previewNeedsRestart, phase: 'update', message: error.message })
+        return
+      }
     }
     if (approval.length || restart.length) {
       this.freshness = 'stale'
@@ -569,7 +608,10 @@ export class RunnerSession {
         this.pageText = { ...event.observation, text: this.redactor.text(event.observation.text, PAGE_TEXT_LIMIT), url: this.redactor.url(event.observation.url) }
         this.publish(this.snapshot())
         return
-      case 'freshness': this.freshness = event.freshness; this.publish(this.snapshot()); return
+      case 'freshness':
+        this.freshness = this.bindingsChanged ? 'stale' : event.freshness
+        this.publish(this.snapshot())
+        return
       case 'exited':
         void this.fail(sessionError(DiagnosticCode.runtimeError, this.state === 'updating' ? 'update' : this.state === 'starting' ? 'start' : 'ready', `Preview process exited (code=${event.code}, signal=${event.signal})`))
         return
@@ -588,9 +630,10 @@ export class RunnerSession {
           }
           if (event.layer === 'targetMounted' && event.evidence.status !== 'unverified'
             && this.plan.readiness.assertions?.length) this.noteStartup('assertionSettledMs')
-          const mountSignal = this.readiness[event.layer].mountSignal
+          const { mountSignal, at } = this.readiness[event.layer]
           this.readiness[event.layer] = {
-            at: new Date().toISOString(), ...(mountSignal === undefined ? {} : { mountSignal }), ...event.evidence,
+            ...event.evidence, ...(mountSignal === undefined ? {} : { mountSignal }),
+            at: mountSignal === 'observed' && at ? at : event.evidence.at ?? new Date().toISOString(),
           }
         }
         if (event.evidence.status === 'failed') {

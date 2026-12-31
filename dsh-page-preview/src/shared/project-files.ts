@@ -10,7 +10,7 @@ const DEFERRED_DIRS = new Set([
 ])
 
 export async function scanProjectFiles(root: string, budget = 5000,
-  excludeRoots: readonly string[] = []): Promise<{ files: string[], limited: boolean }> {
+  excludeRoots: readonly string[] = [], signal?: AbortSignal): Promise<{ files: string[], limited: boolean }> {
   const priority: string[] = [root]
   const deferred: string[] = []
   const files: string[] = []
@@ -19,6 +19,7 @@ export async function scanProjectFiles(root: string, budget = 5000,
   let pCursor = 0
   let dCursor = 0
   while (pCursor < priority.length || dCursor < deferred.length) {
+    signal?.throwIfAborted()
     const batch: string[] = []
     while (batch.length < 8 && pCursor < priority.length) batch.push(priority[pCursor++]!)
     while (batch.length < 8 && dCursor < deferred.length) batch.push(deferred[dCursor++]!)

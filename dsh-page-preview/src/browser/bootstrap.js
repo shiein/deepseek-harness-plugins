@@ -36,6 +36,10 @@
         (url.pathname.indexOf('/__dsh_preview/') !== 0 || url.pathname.indexOf(remotePrefix) === 0)
     } catch (e) { return false }
   }
+  var assist = config.offline && config.offline.assist
+  var originalPage = location.href
+  var wrongRoute = false
+  var failedRead = false
   var seqHeader = 'X-DSH-Preview-Seq'
   if (typeof window.fetch === 'function') {
     var nativeFetch = window.fetch
@@ -47,7 +51,13 @@
         headers.set(seqHeader, String(config.seq))
         init = Object.assign({}, init, { headers: headers })
       }
-      if (rewritten === undefined) return nativeFetch.call(this, input, init)
+      if (rewritten === undefined) {
+        var response = nativeFetch.call(this, input, init)
+        if (assist && tagRequest(raw)) response.then(function (reply) {
+          if (!reply.ok) { failedRead = true; queueText() }
+        }, function () { failedRead = true; queueText() })
+        return response
+      }
       if (typeof Request === 'function' && input instanceof Request) {
         return nativeFetch.call(this, new Request(rewritten, input), init)
       }
@@ -220,29 +230,111 @@
     if (!textTimer) textTimer = setTimeout(sendText, firstChange ? 100 : PAGE_TEXT_INTERVAL_MS)
     firstChange = false
   }
+  // 只观察当前挂载容器。正文可见性与挂载、项目断言相互独立。
+  function presentation() {
+    if (!assist || !mounted) return
+    if (wrongRoute || location.href !== originalPage) return 'blocked'
+    var root = document.getElementById('__dsh_preview_root')
+    if (!root) return 'unknown'
+    function any(selector, content) {
+      return Array.prototype.some.call(root.querySelectorAll(selector), function (element) {
+        if (!visible(element) ||
+            element.closest('nav,aside,header,footer,[role=menu],[role=navigation],[aria-hidden="true"]')) return false
+        var box = element.getBoundingClientRect()
+        if (!box.width || !box.height || box.bottom <= 0 || box.top >= window.innerHeight ||
+            box.right <= 0 || box.left >= window.innerWidth) return false
+        return !content || !!element.innerText.trim()
+      })
+    }
+    if (any('input[type=password],.error-page,.login-page')) return 'blocked'
+    var rows = any('tbody td,article li,main li,[role=row] [role=cell]', true)
+    var form = any('form label', true) && any('form input,form select,form textarea')
+    var empty = any('.empty-state', true) && any('table,[role=grid],form')
+    var core = rows || form || empty
+    if (any('.load-error,[role=alert]', true)) return core ? 'partial' : 'blocked'
+    if (any('[aria-busy=true],[role=progressbar],.skeleton,.loading')) return 'pending'
+    if (failedRead) return core ? 'partial' : 'blocked'
+    if (core) return 'visible'
+    if (any('h1,h2,p,section,button', true)) return 'partial'
+    return 'unknown'
+  }
+  var candidate
+  var confirmed
+  var revision = 0
+  var fallbackTimer
+  var settleTimer
+  function checkPresentation() {
+    var observed = presentation()
+    if (observed === undefined) return
+    if (observed === candidate) return confirmed || 'pending'
+    candidate = observed
+    confirmed = undefined
+    var round = ++revision
+    clearTimeout(fallbackTimer)
+    clearTimeout(settleTimer)
+    function settle(value) {
+      if (round !== revision) return
+      clearTimeout(fallbackTimer)
+      confirmed = value
+      sendText()
+    }
+    // 后台标签页暂停绘制时，不能把未经复核的正文报告为可见。
+    fallbackTimer = setTimeout(function () { settle('unknown') }, 500)
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () {
+        if (revision !== round) return
+        if (assist.count && (observed === 'partial' || observed === 'unknown')) {
+          settleTimer = setTimeout(function () { settle(observed) }, 180)
+        } else settle(observed)
+      })
+    })
+    return 'pending'
+  }
+  if (assist) {
+    window.addEventListener('hashchange', queueText)
+    window.addEventListener('popstate', queueText)
+    ;['pushState', 'replaceState'].forEach(function (name) {
+      var original = window.history[name]
+      window.history[name] = function () {
+        var result = original.apply(this, arguments)
+        queueText()
+        return result
+      }
+    })
+  }
   function sendText() {
     var timer = textTimer
     textTimer = undefined
     if (timer) clearTimeout(timer)
     if (!document.body) return
     var limit = config.pageTextLimit || 2048
-    var content = document.body.innerText.trim()
+    var departed = assist && (wrongRoute || location.href !== originalPage)
+    var content = departed ? '' : document.body.innerText.trim()
     var text = content.slice(0, limit)
     var truncated = content.length > limit
-    var signature = JSON.stringify([location.href, text, truncated])
+    var state = checkPresentation()
+    var signature = JSON.stringify([location.href, text, truncated, state])
     if (signature === previousText) return
     previousText = signature
-    report({ kind: 'page-text', url: location.href, text: text, truncated: truncated })
+    report({ kind: 'page-text', url: departed ? originalPage : location.href,
+      text: text, truncated: truncated, presentation: state })
   }
   function observeText() {
     sendText()
     // 真实浏览器必有 MutationObserver；缺失时仍保留初次与挂载后的采集，不影响页面。
     if (document.body && !textObserver && typeof MutationObserver === 'function') {
       textObserver = new MutationObserver(queueText)
-      textObserver.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['class', 'style', 'hidden', 'open'] })
+      var attrs = ['class', 'style', 'hidden', 'open']
+      if (config.offline && config.offline.assist) attrs.push('aria-hidden', 'aria-busy', 'role', 'type')
+      textObserver.observe(document.body, {
+        subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: attrs,
+      })
     }
   }
   window.addEventListener('pagehide', function () {
+    revision += 1
+    if (fallbackTimer) clearTimeout(fallbackTimer)
+    if (settleTimer) clearTimeout(settleTimer)
     if (textObserver) textObserver.disconnect()
     if (textTimer) clearTimeout(textTimer)
     textTimer = undefined
@@ -250,7 +342,7 @@
   // §7.1 只提供组件已声明的参数。项目自有绑定及显式 props 具有优先权。
   function offlineProps(props, app) {
     var profile = config.offline
-    if (!profile) return props
+    if (!profile || profile.variant.sample === 'original') return props
     var user = profile.user
     var variant = profile.variant
     var grants = user.permissions
@@ -291,6 +383,7 @@
     return Object.assign(defaults, props)
   }
   window.__DSH_PREVIEW__ = {
+    routeChanged: function (different) { wrongRoute = different; queueText() },
     offlineProps: offlineProps,
     // 预览入口模块上报已应用的 HMR 版本（module-updated）；未经 nonce 的项目脚本伪造不了通道。
     report: report,

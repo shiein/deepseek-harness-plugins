@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Middleware } from './server.ts'
 import { createRedactor } from '../../shared/redact.ts'
 import type { Redactor } from '../../shared/redact.ts'
-import { PAGE_TEXT_LIMIT } from '../../shared/contracts.ts'
+import { PAGE_TEXT_LIMIT, presentations, type Presentation } from '../../shared/contracts.ts'
 
 export const CHANNEL_PREFIX = '/__dsh_preview'
 export const HEALTH_PATH = `${CHANNEL_PREFIX}/health`
@@ -34,7 +34,7 @@ export type BrowserReport =
   | { kind: 'runtime-error'; message: string; stack?: string; source?: string }
   | { kind: 'unhandled-rejection'; message: string; stack?: string }
   | { kind: 'csp-violation'; blockedURI: string; directive: string }
-  | { kind: 'page-text'; url: string; text: string; truncated: boolean }
+  | { kind: 'page-text'; url: string; text: string; truncated: boolean; presentation?: Presentation }
 
 const MAX_BODY_BYTES = 64 * 1024
 const MAX_REPORTS_PER_SECOND = 100
@@ -216,6 +216,7 @@ export function isBrowserReport(value: unknown): value is BrowserReport {
     case 'unhandled-rejection': return text('message') && optionalText('stack')
     case 'csp-violation': return text('blockedURI') && text('directive')
     case 'page-text': return text('url') && typeof value.text === 'string' && value.text.length <= PAGE_TEXT_LIMIT && typeof value.truncated === 'boolean'
+      && (value.presentation === undefined || presentations.some(p => p === value.presentation))
     default: return false
   }
 }
@@ -238,6 +239,8 @@ function redactReport(report: BrowserReport, redactor: Redactor): BrowserReport 
     case 'runtime-error': return { kind: report.kind, message: text(report.message), ...(report.stack === undefined ? {} : { stack: redactor.stack(report.stack) }), ...(report.source === undefined ? {} : { source: url(report.source) }) }
     case 'unhandled-rejection': return { kind: report.kind, message: text(report.message), ...(report.stack === undefined ? {} : { stack: redactor.stack(report.stack) }) }
     case 'csp-violation': return { kind: report.kind, blockedURI: url(report.blockedURI), directive: text(report.directive) }
-    case 'page-text': return { kind: report.kind, url: address(report.url), text: text(report.text, PAGE_TEXT_LIMIT), truncated: report.truncated }
+    case 'page-text': return { kind: report.kind, url: address(report.url),
+      text: text(report.text, PAGE_TEXT_LIMIT), truncated: report.truncated,
+      ...(report.presentation ? { presentation: report.presentation } : {}) }
   }
 }

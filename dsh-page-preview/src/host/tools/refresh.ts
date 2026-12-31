@@ -10,8 +10,8 @@ import type { SessionRegistry } from '../session-registry.ts'
 export function refreshTool(registry: SessionRegistry) {
   return defineTool({
     name: 'page_preview_refresh',
-    description:
-      'Reload the document of a preview you own, e.g. after changing files that the build does not watch. ' +
+    description: registry.r7 ? 'Only on explicit request, reload or change the offline sample. No polling.'
+      : 'Reload the document of a preview you own, e.g. after changing files that the build does not watch. ' +
       'With `scenario` it switches to another configured scenario; without it the current scenario data ' +
       '(fixtures etc.) is re-read, so fixture drafts filled into the config take effect without reopening. ' +
       'Returns the refreshed preview summary; compilation failures surface as stale freshness with diagnostics.',
@@ -19,10 +19,12 @@ export function refreshTool(registry: SessionRegistry) {
       previewId: { type: 'string', required: true },
       access: { type: 'string', description: 'Offline simulation. Use one of preview.offline.choices.' },
       sample: { type: 'string',
-        description: 'Offline GET sample: normal, empty, many, long, loading, error, interactive or schema.' },
+        description: 'Offline sample: normal, empty, many, long, loading, error, interactive, schema.'
+          + (registry.r7 ? ' original removes simulated and temporary data.' : '') },
       reveal: { type: 'boolean', description: 'Show or hide an offline modal or drawer with a visibility prop.' },
       temporary: { type: 'string',
-        description: 'Offline only. Replace in-memory synthetic JSON, e.g. {"props":{"id":1},' +
+        description: registry.r7 ? 'Explicit local GET or props JSON only. Never auto-repair.'
+          : 'Offline only. Replace in-memory synthetic JSON, e.g. {"props":{"id":1},' +
           '"http":[{"path":"/api/orders","body":[]}]}. Local GET only. No secrets. Use {} to clear. ' +
           'Cleared on role or scenario change. Check status with detail after mount.' },
       scenario: { type: 'string',

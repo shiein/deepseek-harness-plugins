@@ -53,6 +53,16 @@ function scenarioLabel(preview: { scenario?: string; roles?: string[]; offline?:
 export function PreviewPanel(props: PreviewPanelProps) {
   const t = props.t ?? ((key: string) => key)
   const [snapshot, setSnapshot] = useState<PanelSnapshot | undefined>(undefined)
+  const request = snapshot?.pendingRequest
+  const [shownRequest, setShownRequest] = useState<string | undefined>(undefined)
+  const requestId = request?.requestId
+  const startedAt = request?.startedAt
+  useEffect(() => {
+    if (!requestId || startedAt === undefined) return
+    const delay = Math.min(150, Math.max(0, startedAt + 150 - Date.now()))
+    const timer = setTimeout(() => setShownRequest(requestId), delay)
+    return () => clearTimeout(timer)
+  }, [requestId, startedAt])
   const [error, setError] = useState<string | undefined>(undefined)
   // 进行中的停止/打开（按预览或建议序号），按钮期间禁用，避免重复请求。
   const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
@@ -126,8 +136,9 @@ export function PreviewPanel(props: PreviewPanelProps) {
       e('button', { style: styles.dismiss, title: t('dismiss'), 'aria-label': t('dismiss'),
         onClick: () => setError(undefined) }, '×')),
     e(PageCatalog, { key: props.sessionId, controller: props, t, run, pending: pending.has('catalog') }),
+    request && shownRequest === requestId && e('p', { role: 'status' }, t('stage.' + request.stage)),
     snapshot === undefined ? e('p', null, t('loading'))
-      : snapshot.previews.length === 0 ? e('p', null, t('empty'))
+      : snapshot.previews.length === 0 ? (request ? null : e('p', null, t('empty')))
       : e('ul', { style: { margin: 0, padding: 0 } }, snapshot.previews.map(preview => e('li', { key: preview.previewId, style: styles.item },
           e('div', null,
             e('strong', null, preview.targetId),
@@ -136,6 +147,7 @@ export function PreviewPanel(props: PreviewPanelProps) {
           e('div', { style: styles.meta }, [preview.projectId, preview.scope, preview.strategy, readinessLabel(preview),
             preview.readiness.targetMounted.mountSignal === undefined ? undefined
               : t('mount.' + preview.readiness.targetMounted.mountSignal),
+            preview.presentation ? t('presentation.' + preview.presentation) : undefined,
             scenarioLabel(preview, t),
             preview.verification === undefined ? undefined : t('verification.' + preview.verification),
           ].filter(value => value !== undefined).join(' · ')),

@@ -20,7 +20,12 @@ export function toJson(value: ToolResultBase): JsonValue {
   return JSON.parse(JSON.stringify(value)) as JsonValue
 }
 
-export function truncateDiagnostics<T extends ToolResultBase>(result: T): T {
+const informational = new Set(['preview_shown_in_sidebar', 'page_text_pending', 'project_mock_detected',
+  'unverified_toolchain', 'preview_restarted', 'config_source_ignored', 'setup_missing_styles'])
+
+export function truncateDiagnostics<T extends ToolResultBase>(result: T, errorsFirst = false): T {
+  if (errorsFirst) result = { ...result, diagnostics: [...result.diagnostics].sort((a, b) =>
+    Number(informational.has(a.code)) - Number(informational.has(b.code))) }
   if (result.diagnostics.length <= MAX_DIAGNOSTICS) return result
   return {
     ...result,
@@ -40,6 +45,40 @@ export function visiblePlan(plan: PreviewPlan): DisplayedPreviewPlan {
 }
 
 /** 工具结果的模型可见渲染：逐字段投影为短行；未识别的结构退回原值序列化，不补造字段。 */
+export function renderOpen(value: JsonValue) {
+  const result = objectOf(value)
+  const preview = objectOf(result?.preview)
+  if (!result) return renderResult(value)
+  const lines = ['Offline preview · status=' + (stringOf(result.status) ?? 'unknown')]
+  if (preview) {
+    lines.push(fields(preview, ['previewId', 'state', 'freshness', 'presentation', 'verification']))
+    lines.push(fields(preview, ['projectId', 'targetId']).slice(0, 160))
+    const mount = objectOf(objectOf(preview.readiness)?.targetMounted)
+    lines.push('mount=' + (stringOf(mount?.mountSignal) ?? 'unknown') + ' · ' + (stringOf(preview.url) ?? ''))
+  }
+  if (arrayOf(result.diagnostics).some(item => objectOf(item)?.code === 'preview_shown_in_sidebar')) {
+    lines.push('Sidebar loaded')
+  }
+  let shown = 0
+  for (const item of arrayOf(result.diagnostics)) {
+    const entry = objectOf(item)
+    if (!entry || entry.code === 'preview_shown_in_sidebar' || entry.code === 'page_text_pending') continue
+    if (shown++ >= 2) continue
+    lines.push(diagnosticLine(item).slice(0, 184))
+  }
+  const omitted = Math.max(0, shown - 2) + Number(result.diagnosticsTruncated ?? 0)
+  if (omitted) lines.push('More diagnostics: ' + omitted)
+  const candidates = arrayOf(result.candidates)
+  for (const candidate of candidates.slice(0, 3)) {
+    const item = objectOf(candidate)
+    if (!item) continue
+    const choice = JSON.stringify({ projectId: item.projectId, target: item.selector })
+    lines.push(choice.length <= 220 ? choice : 'Long selector omitted. Ask for a specific file or route.')
+  }
+  if (candidates.length > 3) lines.push('More candidates: ' + (candidates.length - 3))
+  return [{ type: 'text' as const, text: lines.join('\n') }]
+}
+
 export function renderResult(value: JsonValue) {
   return [{ type: 'text' as const, text: summarizeResult(value) }]
 }
@@ -126,9 +165,11 @@ function previewLines(value: JsonValue): string[] {
   if (offline) {
     lines.push('  offline simulation: ' + fields(offline, ['access', 'sample', 'overlay', 'reveal', 'login'])
       + ' choices=' + JSON.stringify(offline.choices))
-    if (preview.unmatchedCount) lines.push('  Check page_preview_status detail for unmatched GETs. ' +
+    if (!preview.presentation && preview.unmatchedCount) lines.push(
+      '  Check page_preview_status detail for unmatched GETs. ' +
       'Use page_preview_refresh temporary with synthetic JSON, then verify the rendered page.')
   }
+  if (preview.presentation) lines.push('  presentation: ' + stringOf(preview.presentation))
   if (!offline && preview.scenario === undefined) lines.push('  scenario: none selected')
   if (stringOf(preview.verification)) lines.push('  verification: ' + stringOf(preview.verification))
   const timing = timingLine(preview.startupTiming)

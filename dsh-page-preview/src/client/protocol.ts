@@ -41,6 +41,7 @@ export type Catalog = z.infer<typeof catalogSchema>
 export type CatalogPage = Catalog['apps'][number]['pages'][number]
 
 export const panelPreviewSchema = z.strictObject({
+  presentation: z.enum(['pending', 'blocked', 'partial', 'visible', 'unknown']).exactOptional(),
   offline: offlineSchema.exactOptional(),
   previewId: z.string().min(1).max(128),
   projectId: z.string().min(1).max(512),
@@ -83,7 +84,13 @@ export const panelSuggestionSchema = z.strictObject({
     target: z.string().min(1).max(2048),
   }).exactOptional(),
 })
+export const pendingRequestSchema = z.strictObject({
+  requestId: z.uuid(), startedAt: z.int().nonnegative(),
+  stage: z.enum(['resolve', 'plan', 'approval', 'start', 'observe']),
+})
+export type PendingRequest = z.infer<typeof pendingRequestSchema>
 export const panelSnapshotSchema = z.strictObject({
+  pendingRequest: pendingRequestSchema.exactOptional(),
   previews: z.array(panelPreviewSchema).max(64),
   diagnostics: z.array(panelDiagnosticSchema).max(32),
   diagnosticsTruncated: z.int().min(0).exactOptional(),
@@ -154,6 +161,11 @@ const spec = {
       service: 'pagePreview', invocation: { kind: 'direct' },
       parameters: [sessionParameter], result: codec(catalogSchema, 'Catalog'),
     },
+    'pagePreview/followV2': {
+      service: 'pagePreview', invocation: { kind: 'direct' }, mode: 'stream',
+      parameters: [sessionParameter], cancellation: { parameter: 'signal' },
+      result: codec(panelSnapshotSchema, 'PanelSnapshotV2'),
+    },
     'pagePreview/follow': {
       service: 'pagePreview', invocation: { kind: 'direct' }, mode: 'stream',
       parameters: [sessionParameter], cancellation: { parameter: 'signal' },
@@ -196,6 +208,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     pagePreview: {
       // Client 不能导入 Host Context 的类型增强；两端 sessions 服务并非同一接口。
       catalog(sessionId: string): Promise<RemoteResult<Catalog>>
+      followV2(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       follow(sessionId: string, signal: AbortSignal): RemoteStreamHandle<PanelSnapshot, never>
       stop(sessionId: string, previewId: string): Promise<RemoteResult<PanelStopReply>>
       open(sessionId: string, request: PanelSuggestionOpen, signal?: AbortSignal): Promise<RemoteResult<PanelOpenReply>>

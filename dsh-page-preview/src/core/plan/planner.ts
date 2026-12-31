@@ -53,6 +53,7 @@ export interface PlanInput {
   target: ResolvedTarget
   strategy: StrategyRequest
   catalog?: boolean
+  assist?: boolean
   requirements?: Requirement[]
   scenario?: string
   viewport?: Viewport
@@ -123,7 +124,11 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
     return { kind: 'unsupported', reason: 'Role simulation requires an isolated preview' }
   }
   if (candidates[1]?.strategy === selected.strategy) return missing(DiagnosticCode.ambiguousTarget, 'Several adapters match this application; configure one adapter explicitly')
-  const outcome = await selected.adapter.plan(context, structuredClone(target), scenario, { requirements, ...(input.viewport ? { viewport: { ...input.viewport } } : {}), ...(route ? { route: structuredClone(route) } : {}) })
+  const outcome = await selected.adapter.plan(context, structuredClone(target), scenario, {
+    assist: input.assist === true, requirements,
+    ...(input.viewport ? { viewport: { ...input.viewport } } : {}),
+    ...(route ? { route: structuredClone(route) } : {}),
+  })
   // 适配器显式终态（如载体视口）如实透传；其余可配置缺失与草稿并行展示，互不吞并。
   if (outcome.kind === 'unsupported') return { kind: 'unsupported', reason: outcome.reason, ...(outcome.missing?.length ? { diagnostics: outcome.missing } : {}), ...(outcome.setupDraft === undefined ? {} : { setupDraft: outcome.setupDraft }) }
   if (outcome.kind === 'missing') return { kind: 'needs-configuration', missing: outcome.missing, ...(outcome.setupDraft === undefined ? {} : { setupDraft: outcome.setupDraft }) }
@@ -172,7 +177,7 @@ export async function buildPlan(input: PlanInput): Promise<PlanOutcome> {
   // 自动生成的 setup 与配置执行项同审：其摘要并入执行指纹（§0.3 第 10 条）。
   if (input.catalog && plan.strategy === 'isolated') {
     const { offlineProfile } = await import('./offline.ts')
-    plan.offline = await offlineProfile(appRoot, config.project, plan)
+    plan.offline = await offlineProfile(appRoot, config.project, plan, input.assist)
     plan.knownDifferences.push('Offline simulation: local examples and inferred bindings may differ from real data')
   }
   const generated = plan.generatedSetup?.hash

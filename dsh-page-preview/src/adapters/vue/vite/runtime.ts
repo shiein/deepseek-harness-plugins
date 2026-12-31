@@ -23,9 +23,10 @@ export function startVueVite(ctx: StartContext): Promise<RunningHandle> {
     supportsRetarget: true,
     unverifiedFacts: unverifiedViteFacts,
     verifyBindings: (c, plan) => planVue(c,
-      { projectId: plan.projectId, targetId: plan.targetId, selector: plan.selector, scope: plan.scope },
+      { projectId: plan.projectId, targetId: plan.targetId, scope: plan.scope,
+        selector: plan.memoryRoute && plan.route ? { kind: 'route', ...plan.route } : plan.selector },
       'vite', plan.scenario, {
-        verifyBindings: true, requirements: plan.requirements,
+        verifyBindings: true, assist: !!plan.memoryRoute, requirements: plan.requirements,
         ...(plan.viewport ? { viewport: plan.viewport } : {}),
         ...(plan.route ? { route: plan.route } : {}),
       }).then(outcome => outcome.kind === 'plan' ? outcome.plan : undefined),

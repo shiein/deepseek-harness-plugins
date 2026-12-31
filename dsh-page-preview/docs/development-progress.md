@@ -4,6 +4,7 @@
 
 **写法约定：**每项只写一行状态加证据链接。详细的完成说明写进提交信息或 `docs/progress-log.md`，不要再在本文件里写长段落。
 
+- 2026-12-31 R7 首批 Vue 3 + Vite 离线预览默认关闭，[本地验证和未验收项](evidence/2026-12-31-r7.md)，[后续阶段](r7-preview-design.md#9-迁移顺序与退出条件)。
 - 2026-12-29 按需加载解析器、合并面板订阅并修复执行复核和资源回收，见[启动对照与验证范围](evidence/2026-12-29-preview-startup.md)。
 - 2026-12-29 DSH 0.4.0-rc.1 的工具、会话、审批与 Remote 适配见[方案 §4.1](../dsh-page-preview-development-plan.md#41-核对到的宿主机制)与[Host 回归](../tests/unit/dsh-host.test.mjs)，新版桌面 UI 待实测。
 - 2026-12-16 [离线快捷预览](guide.md#改完一个界面直接看)已接入自动触发、模拟权限、临时数据和尺寸对比，见 [Vue 回归](../tests/unit/toolchain-scenario.test.mjs)、[React 回归](../tests/unit/react-vite-runtime.test.ts)和[验证边界](limitations.md)。
