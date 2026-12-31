@@ -26,21 +26,19 @@ export function createPreviewApp() {
   var disposed = false
   var pending = false
   var settled = false
-  var mountError
   var resolveMount
   var rejectMount
   var cleanupSignal
 
   function failMount(error) {
     if (settled) { reportRuntimeError(error); return }
-    mountError = mountError || error
     settled = true
     if (cleanupSignal) cleanupSignal()
     if (rejectMount) rejectMount(error)
   }
 
   function finishMount() {
-    if (settled) return
+    if (settled || pending) return
     settled = true
     if (cleanupSignal) cleanupSignal()
     if (resolveMount) resolveMount({ unmount: unmount })
@@ -58,7 +56,8 @@ export function createPreviewApp() {
       if (!Suspense) return tree
       return h(Suspense, {
         onPending: function () { pending = true },
-        onResolve: function () { pending = false; finishMount() },
+        // Suspense 先 resolve，再执行挂载钩子。等待本轮钩子结束后才能确认成功。
+        onResolve: function () { pending = false; nextTick().then(finishMount, failMount) },
       }, { default: function () { return tree } })
     },
   })
@@ -99,8 +98,7 @@ export function createPreviewApp() {
           }
         }
         try { app.mount(el) } catch (error) { failMount(error); return }
-        if (mountError) { reject(mountError); return }
-        if (!pending) finishMount()
+        if (!Suspense) nextTick().then(finishMount, failMount)
       })
     },
     unmount: unmount,

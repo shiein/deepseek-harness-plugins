@@ -1091,3 +1091,37 @@ test('same-app Vite target switch hot-swaps in the warm worker and falls back to
       assert.ok(pid3?.kind === 'process' && pid3.pid !== pid1.pid, 'config change must spawn a new worker')
     } finally { await chrome.close() }
   })
+
+test('Vue 3 reports mounted-hook failures and preserves project stylesheet order and media',
+  { skip: integrationSkip || !chromeAvailable(), timeout: 30000 }, async t => {
+    if (!modules) throw new Error('Expected Vue toolchain')
+    const f = await createVueViteFixture(modules)
+    let running: RunningHandle | undefined
+    t.after(async () => { if (running) await running.stop(); await f.cleanup() })
+    await f.put('index.html', `<style>body { color: red }</style>
+      <link rel="stylesheet" href="./theme.css">
+      <style media="print">body { color: green }</style>
+      <div id="app"></div><script type="module" src="/src/main.js"></script>`)
+    await f.put('theme.css', 'body { color: rgb(10, 20, 30) }')
+    await f.put('src/Target.vue', `<script setup>
+      import { onMounted } from 'vue'
+      onMounted(() => { throw new Error('HOOK_FAILED') })
+      </script><template><main>hook test</main></template>`)
+    const result = await vueViteAdapter.plan(f.input, {
+      projectId: 'vue-app', targetId: 'actual', scope: 'component',
+      selector: { kind: 'file', path: 'src/Target.vue' },
+    })
+    assert.equal(result.kind, 'plan')
+    f.input.plan = result.plan
+    running = await vueViteAdapter.start(f.input)
+    const chrome = await launchChrome(t)
+    try {
+      await chrome.navigate(running.url)
+      const signals = () => f.events.flatMap(e => e.type === 'evidence' && e.layer === 'targetMounted'
+        && e.evidence.mountSignal ? [e.evidence.mountSignal] : [])
+      for (let i = 0; i < 100 && !signals().length; i++) await new Promise(resolve => setTimeout(resolve, 50))
+      const color = await chrome.evaluate('getComputedStyle(document.body).color')
+      assert.deepEqual({ color, signals: signals() }, { color: 'rgb(10, 20, 30)', signals: ['failed'] })
+      assert.ok(f.events.some(e => e.type === 'diagnostic' && e.diagnostic.message.includes('HOOK_FAILED')))
+    } finally { await chrome.close() }
+  })
