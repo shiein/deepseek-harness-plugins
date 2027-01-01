@@ -4,8 +4,9 @@
  *   node --test test/module-map.test.mjs
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -243,6 +244,7 @@ test('modules routes are registered alongside flow routes, enforce loopback/meth
     '/api/dsh-business-flow/modules/list',
     '/api/dsh-business-flow/modules/get',
     '/api/dsh-business-flow/modules/node-files',
+    '/api/dsh-business-flow/modules/chat-context',
     '/api/dsh-business-flow/modules/open-file',
     '/api/dsh-business-flow/modules/check',
     '/api/dsh-business-flow/modules/progress',
@@ -476,4 +478,86 @@ test('distinct verified files allow explicit page selection, never a guessed def
   map.coverage = { uncovered: [{ path: first.file, reason: 'unresolved' }] };
   second.uiEntries.push({ kind: 'page', name: 'Details', evidence: 'static', dynamicParams: ['id'] });
   assert.ok(toCompactTree(map).nodes[2].ui.pages.every(p => !p.previewTarget));
+});
+
+function chatFixture() {
+  const snapshot = makeValidSnapshot(3);
+  snapshot.realRoot = realpathSync(projectDir);
+  snapshot.rulesVersion = MODULE_MAP_RULES_VERSION;
+  snapshot.evidence = [];
+  for (const node of snapshot.nodes) node.evidenceIds = [];
+  const add = (file, role, text, extra = {}) => {
+    const id = 'e' + snapshot.evidence.length;
+    writeFileSync(join(projectDir, file), text);
+    snapshot.baseline.files[file] = { sha256: createHash('sha256').update(text).digest('hex') };
+    snapshot.evidence.push({ id, file, role, status: 'located', line: 1, ...extra });
+    snapshot.nodes[2].evidenceIds.push(id);
+  };
+  const routes = mountRoutes({ store: { readSnapshot: async () => snapshot } });
+  const request = (overrides = {}) => invoke(routes, '/api/dsh-business-flow/modules/chat-context', {
+    body: { projectPath: projectDir, mapId: snapshot.mapId, expectedVersion: 1, nodeId: 'page_2', ...overrides },
+  });
+  return { add, request, snapshot };
+}
+
+test('chat resolves only the selected page, checks current symbols and withholds stale lines and sensitive data', async () => {
+  const { add, request, snapshot } = chatFixture();
+  snapshot.instruction = 'private map instruction';
+  snapshot.nodes[2].summary = 'token=secret-value';
+  add('sibling.tsx', 'page_entry', 'const Other = 1;', { uiEntries: [{ kind: 'page', name: 'Other' }] });
+  add('order.tsx', 'page_entry', 'const Order = 2;', { uiEntries: [
+    { kind: 'page', name: 'List', route: '/list' },
+    { kind: 'page', name: 'Order', route: '/orders/:id?token=private#order', line: 1, symbol: 'Order' },
+  ] });
+  add('rules.js', 'service', 'function old() {}');
+  add('orders.go', 'api', 'package orders', { apiEndpoints: [{ method: 'GET', path: '/orders?apiKey=private' }] });
+  add('.env.secret', 'config', 'private');
+  writeFileSync(join(projectDir, 'order.tsx'), '// source-only text\nconst Order = 2;');
+  writeFileSync(join(projectDir, 'rules.js'), 'function current() {}');
+  const result = await request({ pageIndex: 2, file: 'sibling.tsx', summary: 'client override' });
+  assert.equal(result.status, 200);
+  const { body } = result;
+  assert.deepEqual(body.path, ['Playback', 'Item 2']);
+  assert.deepEqual(body.page, { name: 'Order', route: '/orders/:id', located: true });
+  assert.deepEqual(body.files[0], { file: 'order.tsx', line: 2, role: 'page_entry', symbol: 'Order' });
+  assert.deepEqual(body.files[1], { file: 'rules.js', role: 'service' });
+  assert.equal(body.files[2].endpoint, 'GET /orders');
+  assert.doesNotMatch(JSON.stringify({ ...body, realRoot: undefined }), /secret|private|client override|source-only|sibling|\.env|sha256|\/list/);
+  assert.equal((await request({ pageIndex: -1 })).status, 400);
+  assert.equal((await request({ pageIndex: 3 })).status, 400);
+  assert.equal((await request({ nodeId: 'missing' })).status, 404);
+  assert.equal((await request({ expectedVersion: 2 })).status, 409);
+  assert.equal((await request({ expectedVersion: undefined })).status, 400);
+});
+
+test('chat ranks distinct roles across all descendants before trimming and never borrows another module', async () => {
+  const { add, request, snapshot } = chatFixture();
+  for (let i = 0; i < 55; i++) add('a-' + i + '.js', 'other', '// file');
+  add('z-entry.html', 'page_entry', '<h1>Index</h1>');
+  add('z-api.ts', 'api', '// API');
+  add('z-api.ts', 'service', '// API');
+  const { body } = await request({ nodeId: 'mod_root' });
+  assert.deepEqual(body.path, ['Playback']);
+  assert.equal(body.files.length, 10);
+  assert.equal(body.files[0].file, 'z-entry.html');
+  assert.equal(body.files.filter(file => file.file === 'z-api.ts').length, 1);
+  assert.equal(new Set(body.files.map(item => item.file)).size, 10);
+  assert.deepEqual((await request({ nodeId: 'api_sum' })).body.files, []);
+  snapshot.realRoot = join(projectDir, 'different');
+  assert.equal((await request()).status, 409);
+});
+
+test('unassigned page chat requires a recorded page and can still identify it after deletion', async () => {
+  const { request, snapshot } = chatFixture();
+  snapshot.coverage = { unassignedPages: [{ file: 'unassigned.html', kind: 'page', name: 'Report' }] };
+  writeFileSync(join(projectDir, 'unassigned.html'), '<html></html>');
+  const target = { nodeId: undefined, pageIndex: 0 };
+  assert.equal((await request({ nodeId: undefined, file: 'unassigned.html' })).status, 400);
+  assert.equal((await request(target)).body.files[0].file, 'unassigned.html');
+  rmSync(join(projectDir, 'unassigned.html'));
+  const result = await request(target);
+  assert.equal(result.status, 200);
+  assert.equal(result.body.page.located, false);
+  assert.equal(result.body.page.name, 'Report');
+  assert.deepEqual(result.body.files, []);
 });

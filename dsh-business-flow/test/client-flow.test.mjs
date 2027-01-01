@@ -6,13 +6,13 @@ import { runInNewContext } from 'node:vm';
 // Probe the self-contained browser factory without exposing private helpers to DSH.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 let factory;
-runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState,"), {
+runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,"), {
   window: { __ModuleLoader__: { load(plugin) { factory = plugin.factory; } } },
   setTimeout, clearTimeout, AbortController,
 });
 const {
   graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, previewBlockReason, previewBridge,
-  PAGE_STATE, flowStateKey, setFlowState,
+  PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,
 } = factory(() => ({}));
 
 test('client warning keys and interpolations agree in both locales', () => {
@@ -139,4 +139,76 @@ test('the active draft can progress instead of re-opening the same empty view', 
   const draft = { mapId: 'draft', hasDraft: true, instruction: 'build' };
   assert.equal(moduleMapCacheAction([draft], '', 'build', false).action, 'open');
   assert.equal(moduleMapCacheAction([draft], 'draft', 'build', false).action, 'resume');
+});
+
+test('preview failure identifies the blocking condition and returns to the module panel', async t => {
+  let status;
+  const panels = [];
+  const original = previewBridge.scope;
+  t.after(() => { previewBridge.scope = original; previewBridge.sessions.delete('/shop'); });
+  previewBridge.scope = {
+    sidebarRight: { mounted: { getSnapshot: () => 'target', subscribe: () => () => {} } },
+    workspaces: { create: async () => ({ workspaceId: 'shop' }) },
+    uiWorkspace: { connectWorkspace: async () => 'target', openSession() {} },
+    remote: { pagePreview: { openMappedPage: async () => ({ ok: true, value: { status } }) } },
+    layout: { selectPanel: panel => panels.push(panel) },
+  };
+  const reasons = {
+    session_busy: 'mmPreviewSessionBusy', panel_unavailable: 'mmPreviewPanel',
+    root_mismatch: 'mmPreviewRoot', needs_selection: 'mmPreviewChoice', not_found: 'mmPreviewMissing',
+  };
+  for (const [code, reason] of Object.entries(reasons)) {
+    status = code;
+    await assert.rejects(previewBridge.open('/shop', { file: 'index.html' }, () => true, key => ZH[key]),
+      error => error.message.includes(ZH[reason]));
+    assert.equal(panels.pop(), 'business-flow');
+  }
+});
+
+const chatMap = { realRoot: '/projects/shop', mapId: 'abc123' };
+const chatContext = {
+  ...chatMap, path: ['商城', '订单', '订单详情'], summary: '管理订单',
+  page: { name: 'OrderView', route: '/orders/:id', located: true },
+  files: [{ file: 'web/Order.vue', role: 'page_entry', line: 13, symbol: 'OrderView' },
+    { file: 'api/Order.java', role: 'api', endpoint: 'GET /orders/:id' }],
+};
+
+test('module chat initializes an editable workspace draft without preview, extra navigation or submission', async () => {
+  const starts = [];
+  const services = {
+    workspaces: { async create({ path }) { assert.equal(path, chatMap.realRoot); return { workspaceId: 'shop' }; } },
+    uiWorkspace: { startSession(id, options) { starts.push({ id, ...options }); } },
+  };
+  const ctx = { get(key) { assert.ok(Object.hasOwn(services, key), key); return services[key]; } };
+  await openModuleChat(ctx, chatMap, chatContext, new AbortController().signal, key => ZH[key]);
+  assert.equal(starts.length, 1);
+  const [{ id, prompt, whenDraftExists }] = starts;
+  assert.equal(id, 'shop');
+  assert.equal(whenDraftExists, 'append');
+  for (const hint of ['商城 / 订单 / 订单详情', '管理订单', 'OrderView', '/orders/:id', 'web/Order.vue:13', 'GET /orders/:id']) {
+    assert.ok(prompt.includes(hint), hint);
+  }
+  assert.ok(prompt.endsWith('我的需求\n'));
+  assert.ok(!prompt.includes('/projects/'));
+  const many = Array.from({ length: 10 }, (_, i) => ({ file: 'src/' + 'm'.repeat(260) + i + '.ts', role: 'service' }));
+  const bounded = moduleChatPrompt({ ...chatContext, files: [...chatContext.files, ...many] }, key => EN[key]);
+  assert.ok(bounded.length <= 2000 && bounded.includes('web/Order.vue:13'));
+  assert.ok(!bounded.includes(many.at(-1).file));
+  assert.ok(bounded.endsWith('My request\n'));
+});
+
+test('module chat refuses cross-project, cross-map and superseded draft initialization', async () => {
+  const controller = new AbortController();
+  let creates = 0;
+  const services = {
+    workspaces: { async create() { creates++; controller.abort(); return { id: 'late' }; } },
+    uiWorkspace: { startSession() { assert.fail('must not navigate'); } },
+  };
+  const open = changes => openModuleChat({ get: key => services[key] }, chatMap,
+    { ...chatContext, ...changes }, controller.signal, key => key);
+  await assert.rejects(open({ realRoot: '/another' }), /mmChatUnavailable/);
+  await assert.rejects(open({ mapId: 'another' }), /mmChatUnavailable/);
+  assert.equal(creates, 0);
+  await assert.rejects(open({}), { name: 'AbortError' });
+  assert.equal(creates, 1);
 });

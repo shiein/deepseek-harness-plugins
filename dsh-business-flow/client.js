@@ -270,8 +270,20 @@ window.__ModuleLoader__.load({
       mmPreview: 'Preview with Page Preview',
       mmPreviewUnavailable: 'Page Preview unavailable',
       mmPreviewReasonOffline: 'Check that Page Preview is running under Plugins. Reload both plugins after an upgrade.',
-      mmChoosePreview: 'Choose a page to preview',
+      mmChoosePreview: 'Choose a page to preview or discuss',
+      mmChat: 'Chat',
+      mmChatHint: 'Append code locations to the project draft without sending it',
+      mmChatUnavailable: 'Cannot open this project’s chat. Check the workspace and reload Flow Analyst.',
+      mmChatContext: 'Module map',
+      mmChatCheck: 'Verify these locations against the current code.',
+      mmChatTask: 'My request',
+      mmChatMissing: 'The entry could not be verified. Check the current project files.',
       mmPreviewBusy: 'The workspace already has an active preview. Stop it in the owning session, then try again.',
+      mmPreviewSessionBusy: 'The preview session is running a task. Retry when it finishes.',
+      mmPreviewPanel: 'The Page Preview sidebar did not connect. Check that the plugin is running.',
+      mmPreviewRoot: 'The preview session belongs to another project. Reopen this project from Recent projects.',
+      mmPreviewChoice: 'Page Preview needs a specific app, route or route parameters. Select these in Page Preview.',
+      mmPreviewChat: 'You can still use Chat to open the code locations.',
       mmPreviewMissing: 'No independent page matched this file. For a layout, select a child page.',
       mmFilterGenerated: 'build outputs {n}',
       mmPreviewReasonNone: 'No preview target is known for this page.',
@@ -522,8 +534,20 @@ window.__ModuleLoader__.load({
       mmPreview: '用 Page Preview 预览',
       mmPreviewUnavailable: 'Page Preview 不可用',
       mmPreviewReasonOffline: '请在「插件」中检查 Page Preview 是否运行。升级后需重新加载两个插件。',
-      mmChoosePreview: '选择要预览的页面',
+      mmChoosePreview: '选择页面后预览或对话',
+      mmChat: '对话',
+      mmChatHint: '将代码位置追加到项目对话草稿，不自动发送',
+      mmChatUnavailable: '无法打开项目对话，请检查工作区并重新加载流程分析插件。',
+      mmChatContext: '模块地图',
+      mmChatCheck: '请先对照当前代码核实以下位置。',
+      mmChatTask: '我的需求',
+      mmChatMissing: '入口未能核实，请在当前项目中确认文件位置。',
       mmPreviewBusy: '此项目已有预览。请先在原会话的「页面预览」中停止它，再重试。',
+      mmPreviewSessionBusy: '预览会话正在执行任务，请在任务结束后重试。',
+      mmPreviewPanel: '页面预览侧栏未连接，请检查 Page Preview 是否正在运行。',
+      mmPreviewRoot: '预览会话与当前项目不一致，请从「最近项目」重新打开此项目。',
+      mmPreviewChoice: '需要在 Page Preview 中指定应用、路由或路由参数。',
+      mmPreviewChat: '仍可点「对话」带入代码位置。',
       mmPreviewMissing: '预览目录中没有匹配的独立页面。若该文件是布局，请选择子页面。',
       mmFilterGenerated: '构建产物 {n}',
       mmPreviewReasonNone: '该页面没有已知预览目标。',
@@ -1120,7 +1144,10 @@ window.__ModuleLoader__.load({
       .bf-mm-uncovered summary:hover { color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-mm-side-actions { display: flex; flex-wrap: wrap; gap: 6px; }
       .bf-mm-choices { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
-      .bf-mm-choices .bf-btn { justify-content: flex-start; }
+      .bf-mm-pair { display: flex; align-items: stretch; gap: 6px; min-width: 0; }
+      .bf-mm-pair > .bf-btn:first-child { flex: 1; min-width: 0; }
+      .bf-mm-pair > .bf-btn:last-child { flex-shrink: 0; }
+      .bf-mm-choices .bf-btn:first-child { justify-content: flex-start; }
       .bf-mm-choices span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bf-mm-children-list { display: flex; flex-direction: column; gap: 3px; max-height: 196px; overflow-y: auto; }
       .bf-mm-file-group { display: flex; flex-direction: column; gap: 6px; }
@@ -1169,7 +1196,7 @@ window.__ModuleLoader__.load({
       .bf-mm-card-summary { min-height: 2.8em; font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-secondary, #57606a);
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
       .bf-mm-card-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
-      .bf-mm-card-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+      .bf-mm-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
       .bf-mm-card-actions .bf-btn { font-size: 12px; }
       .bf-mm-page-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 16px 12px; padding: 10px;
         display: flex; flex-direction: column; gap: 8px; border-radius: 14px;
@@ -1714,6 +1741,7 @@ window.__ModuleLoader__.load({
       more: 'M3.5 8h.01 M8 8h.01 M12.5 8h.01',
       undo: 'M4 6.5h5.5a3.5 3.5 0 1 1 0 7H7 M6.5 4L4 6.5 6.5 9',
       preview: 'M2.5 3.5h11a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z M1.5 6.5h13',
+      chat: 'M4 2h8a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H7l-4 2.5V12a2 2 0 0 1-1-2V4a2 2 0 0 1 2-2z M5 6h6 M5 8.5h4',
       focus: 'M5.5 2.5h-3v3 M10.5 2.5h3v3 M5.5 13.5h-3v-3 M10.5 13.5h3v-3 M8 6.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z',
       copy: 'M5.5 5.5h7v8h-7z M3.5 10.5h-1v-8h7v1',
       check: 'M3.2 8.4l3 3L12.8 4.8',
@@ -2580,8 +2608,12 @@ window.__ModuleLoader__.load({
             if (status === 'busy') throw new Error(t('mmPreviewBusy'));
             if (status === 'not_found') throw new Error(t('mmPreviewMissing'));
             if (status === 'stale_page') throw new Error(t('mmPreviewReasonChanged'));
+            const reason = {
+              session_busy: 'mmPreviewSessionBusy', panel_unavailable: 'mmPreviewPanel',
+              root_mismatch: 'mmPreviewRoot', needs_selection: 'mmPreviewChoice',
+            }[status];
             const detail = result.value?.diagnostics?.[0]?.message ?? result.error?.message;
-            throw new Error([t('mmPreviewFail'), status, detail].filter(Boolean).join(' · '));
+            throw new Error([t(reason || 'mmPreviewFail'), status, detail].filter(Boolean).join(' · '));
           }
         } catch (error) {
           if (signal.aborted) return;
@@ -3021,7 +3053,44 @@ window.__ModuleLoader__.load({
       return topModules.length <= 6 ? topModules.map((n) => n.id) : [];
     }
 
-    function ModuleMapWorkspace({ projectPath, t, projectList = null }) {
+    function moduleChatPrompt({ path, summary, page, files }, t) {
+      const rows = [t('mmChatContext') + ' · ' + (path.join(' / ') || t('mmUnassigned')), summary, t('mmChatCheck')];
+      if (page) {
+        const info = [page.name, page.route].filter(Boolean).join(' · ');
+        if (info) rows.push(t('mmKindPage') + ' · ' + info);
+      }
+      if (!files.length || (page && !page.located)) rows.push(t('mmChatMissing'));
+      const tail = '\n\n' + t('mmChatTask') + '\n';
+      let text = rows.filter(Boolean).join('\n');
+      for (const item of files) {
+        const location = item.file + (item.line ? ':' + item.line : '');
+        const symbol = item.symbol === page?.name ? '' : item.symbol;
+        const row = [t('mmRole_' + item.role), location, symbol, item.endpoint].filter(Boolean).join(' · ');
+        // Keep paths intact and reserve the last line for the user's task.
+        if (text.length + row.length + tail.length + 3 <= 2000) text += '\n- ' + row;
+      }
+      return text + tail;
+    }
+
+    async function openModuleChat(ctx, snapshot, context, signal, t) {
+      signal.throwIfAborted();
+      const workspaces = ctx.get('workspaces');
+      const ui = ctx.get('uiWorkspace');
+      if (!workspaces?.create || !ui?.startSession || !snapshot.realRoot ||
+        snapshot.realRoot !== context.realRoot || snapshot.mapId !== context.mapId) {
+        throw new Error(t('mmChatUnavailable'));
+      }
+      const prompt = moduleChatPrompt(context, t);
+      const view = await workspaces.create({ path: snapshot.realRoot });
+      signal.throwIfAborted();
+      const id = view?.id ?? view?.workspaceId;
+      if (!id) throw new Error(t('mmChatUnavailable'));
+      // startSession reveals the conversation after draft initialization. Manually
+      // closing the panel here cancels that navigation before the prompt is applied.
+      ui.startSession(id, { prompt, whenDraftExists: 'append' });
+    }
+
+    function ModuleMapWorkspace({ ctx, projectPath, t, projectList = null }) {
       const cacheKey = 'mm:' + JSON.stringify(projectPath);
       const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
       const mapStateKey = `${cacheKey}:${activeMapId || 'none'}`;
@@ -3334,6 +3403,27 @@ window.__ModuleLoader__.load({
         previewBridge.open(snapshot.realRoot, node.previewTarget, () => alive.current, t)
           .catch(error => setPreviewError(error.message));
       };
+
+      const chatButton = (node, page, compact = true) => h('button', {
+        type: 'button', className: compact ? 'bf-btn bf-btn-sm' : 'bf-btn',
+        disabled: !!mmBusy, title: t('mmChatHint'),
+        onDoubleClick: event => event.stopPropagation(),
+        onClick: event => {
+          event.stopPropagation();
+          run('chat', async signal => {
+            // A pending preview navigation must not take focus back from this draft.
+            previewBridge.active?.abort();
+            const pages = node ? [...(node.ui?.pages ?? []), ...(node.ui?.embedded ?? [])] : snapshot.coverage?.unassignedPages;
+            const context = await post('chat-context', {
+              mapId: snapshot.mapId, expectedVersion: snapshot.version, nodeId: node?.id,
+              ...(page ? { pageIndex: pages.indexOf(page) } : {}),
+            }, signal);
+            await openModuleChat(ctx, snapshot, context, signal, t);
+          });
+        },
+      }, h(Icon, { d: ICON.chat, size: compact ? 13 : 14 }), t('mmChat'));
+
+      const singlePage = node => node.kind === 'page' && node.ui?.pages?.length === 1 ? node.ui.pages[0] : null;
 
       const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds]);
       const toggleExpand = useCallback((id) => {
@@ -3745,7 +3835,8 @@ window.__ModuleLoader__.load({
               className: 'bf-btn bf-btn-sm',
               disabled: !!mmBusy || !previewSupported || stale(node.previewTarget),
               onClick: (event) => { event.stopPropagation(); handleSelectNode(node.id); handlePreviewPage(node); },
-            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null));
+            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null,
+            chatButton(node, singlePage(node))));
       };
 
       const pageRows = directory.filter(({ page, node }) => {
@@ -3781,7 +3872,8 @@ window.__ModuleLoader__.load({
               className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || needs,
               title: previewSupported ? t('mmPreview') : t('mmPreviewUnavailable'),
               onClick: () => { handleSelectNode(node.id); handlePreviewPage(page); },
-            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null));
+            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null,
+            chatButton(node, page)));
       };
 
       const changeCount = checkResult
@@ -3820,8 +3912,8 @@ window.__ModuleLoader__.load({
       const selectedChildren = selectedNode ? (childrenByParent.get(selectedNode.id) ?? []) : [];
       const selectedVKind = selectedNode ? moduleVisualKind(selectedNode) : 'module';
       const selectedPreviewChanged = Boolean(selectedNode?.previewTarget && stale(selectedNode.previewTarget));
-      const previewChoices = selectedNode?.kind === 'page' && !selectedNode.previewTarget
-        ? (selectedNode.ui?.pages ?? []).filter(page => page.previewTarget) : [];
+      const pageOptions = selectedNode?.kind === 'page' && !selectedNode.previewTarget ? selectedNode.ui?.pages ?? [] : [];
+      const previewChoices = pageOptions.length > 1 || pageOptions[0]?.previewTarget ? pageOptions : [];
       const selectedPreviewReason = selectedNode ? previewBlockReason(selectedNode, {
         supported: previewSupported, changed: selectedPreviewChanged, upgrade: snapshot?.needsUpgrade,
       }) : '';
@@ -3848,26 +3940,26 @@ window.__ModuleLoader__.load({
           selectedNode.ui || selectedNode.api ? h('div', { className: 'bf-mm-card-stats' }, renderNodeBadges(selectedNode)) : null,
           selectedNode.api?.endpoints?.length ? h('div', { className: 'bf-mm-meta' },
             selectedNode.api.endpoints.slice(0, 4).map(item => `${item.method} ${item.path}`).join(' · ')) : null,
-          previewSupported && previewChoices.length > 0
+          previewChoices.length > 0
             ? h('div', { className: 'bf-mm-choices' },
               h('div', { className: 'bf-summary' }, t('mmChoosePreview')),
-              previewChoices.map(page => h('button', {
-                key: page.file, className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || stale(page),
-                title: stale(page) ? t('mmPreviewReasonChanged') : page.file,
-                onClick: () => handlePreviewPage(page),
-              }, h(Icon, { d: ICON.preview, size: 13 }),
-              h('span', null, page.file.split('/').pop() + (page.route ? ' · ' + page.route : '')))))
-            : selectedNode.kind === 'page'
-            ? h('button', {
-              className: 'bf-btn bf-btn-primary bf-btn-block',
-              disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
-              title: selectedPreviewReason ? t(selectedPreviewReason) : t('mmPreview'),
-              onClick: () => handlePreviewPage(selectedNode),
-            },
-              h(Icon, { d: ICON.preview, size: 14 }),
-              !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
-                selectedPreviewChanged ? t('mmNeedsVerification') : t('mmPreview'))
-            : null,
+              previewChoices.map((page, index) => h('div', { key: index + ':' + page.file, className: 'bf-mm-pair' },
+                h('button', {
+                  className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || !page.previewTarget || stale(page),
+                  title: !previewSupported ? t('mmPreviewUnavailable') : stale(page) ? t('mmPreviewReasonChanged')
+                    : page.dynamicParams?.length ? t('mmPreviewReasonDynamic') : !page.previewTarget ? t('mmPreviewReasonUnverified') : page.file,
+                  onClick: () => handlePreviewPage(page),
+                }, h(Icon, { d: ICON.preview, size: 13 }),
+                h('span', null, page.file.split('/').pop() + (page.route ? ' · ' + page.route : ''))),
+                chatButton(selectedNode, page))))
+            : h('div', { className: 'bf-mm-pair' },
+              selectedNode.kind === 'page' ? h('button', {
+                className: 'bf-btn bf-btn-primary',
+                disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || selectedPreviewChanged,
+                title: selectedPreviewReason ? t(selectedPreviewReason) : t('mmPreview'),
+                onClick: () => handlePreviewPage(selectedNode),
+              }, h(Icon, { d: ICON.preview, size: 14 }), t('mmOpenPreviewShort')) : null,
+              chatButton(selectedNode, singlePage(selectedNode), false)),
           selectedNode.kind === 'page' && selectedPreviewReason && (!previewSupported || !previewChoices.length)
             ? h('div', { className: 'bf-summary' }, t(selectedPreviewReason))
             : null,
@@ -4045,7 +4137,7 @@ window.__ModuleLoader__.load({
               }, h(Icon, { d: ICON.trash, size: 13 }), t('mmDeleteProject')) : null) : null) : null),
         mmError || previewError ? h('div', { className: 'bf-error', role: 'alert' },
           h('div', { className: 'bf-error-main' },
-            h('span', { className: 'bf-error-text' }, mmError || previewError),
+            h('span', { className: 'bf-error-text' }, mmError || previewError + ' ' + t('mmPreviewChat')),
             h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: clearError }, '×'))) : null,
         snapshot?.needsUpgrade && !isLongJob ? h('div', { className: 'bf-mm-banner is-upgrade', role: 'status' },
           h('span', null, t('mmUpgradeBanner')),
@@ -4770,7 +4862,6 @@ window.__ModuleLoader__.load({
             const id = view && (view.id ?? view.workspaceId);
             if (id === undefined) throw new Error('workspace create returned no id');
             ui.startSession(id, { prompt, whenDraftExists: 'replace' });
-            ctx.get('layout')?.selectPanel?.(null);
           } catch (e) {
             if (!controller.signal.aborted) setFlowState(targetProject, { error: `${t('openFail')}: ${e.message}`, errorDetail: '', errorRetry: null });
           } finally {
@@ -5055,7 +5146,7 @@ window.__ModuleLoader__.load({
               : null)),
           h('div', { className: 'bf-body' },
             mmEnabled
-              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, t, projectList: recentProjectList })
+              ? h(ModuleMapWorkspace, { key: projectPath, ctx, projectPath, t, projectList: recentProjectList })
               : h(React.Fragment, null,
                 h('div', { className: 'bf-main' },
                   h('div', { className: 'bf-ask' },

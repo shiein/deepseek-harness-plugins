@@ -22,6 +22,7 @@ import {
 import { createModuleMapStore } from './module-map-store.js';
 import { createModuleMapScanner } from './module-map-scanner.js';
 import { createModuleMapEngine } from './module-map-engine.js';
+import { moduleChatContext } from './module-map-chat.js';
 
 function optionalString(value) {
   return typeof value === 'string' ? value : '';
@@ -148,6 +149,17 @@ export function createModuleMapRoutes(ctx, deps = {}) {
       }
       const page = await scanner.getNodeFiles(snapshot, nodeId, pagination);
       return { realRoot, mapId, nodeId, ...page };
+    }],
+
+    // Only resolve the clicked map revision. Re-check the shortlisted files locally, without AI.
+    ['/modules/chat-context', ['POST'], async (body, signal) => {
+      const realRoot = await resolveRealRoot(body);
+      const mapId = assertValidMapId(body.mapId);
+      const snapshot = await store.readSnapshot(realRoot, mapId);
+      if (!snapshot || snapshot.realRoot !== realRoot || snapshot.version !== requirePositiveInt(body.expectedVersion, 'expectedVersion')) {
+        throw moduleMapError('version_conflict', '地图已更新，请重新打开。', 409);
+      }
+      return { realRoot, mapId, ...await moduleChatContext(snapshot, scanner, body, signal) };
     }],
 
     // Revalidate membership and real path on click, including when a source was replaced by a link.

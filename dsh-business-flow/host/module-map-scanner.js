@@ -202,11 +202,14 @@ async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileB
   };
 }
 
-async function readTextCapture(path, limit = VERIFY_TEXT_BYTES) {
+async function readTextCapture(path, limit = VERIFY_TEXT_BYTES, expectedHash) {
   const chunks = [];
   for await (const chunk of createReadStream(path, { end: limit })) chunks.push(chunk);
   const bytes = Buffer.concat(chunks);
-  return { text: bytes.subarray(0, limit).toString('utf8'), truncated: bytes.length > limit };
+  return {
+    text: bytes.subarray(0, limit).toString('utf8'), truncated: bytes.length > limit,
+    ...(expectedHash ? { unchanged: bytes.length <= limit && createHash('sha256').update(bytes).digest('hex') === expectedHash } : {}),
+  };
 }
 
 function safeRelative(root, file) {
@@ -1339,7 +1342,7 @@ export function createModuleMapScanner(deps = {}) {
         try {
           const fileStat = await stat(realFile);
           if (!fileStat.isFile()) throw new Error('not a regular file');
-          info = await readTextCapture(realFile, options.maxBytes ?? VERIFY_TEXT_BYTES);
+          info = await readTextCapture(realFile, options.maxBytes ?? VERIFY_TEXT_BYTES, options.baseline?.files?.[rel]?.sha256);
         } catch (error) {
           return {
             ...next,
@@ -1393,6 +1396,7 @@ export function createModuleMapScanner(deps = {}) {
           verification: {
             checkedAt,
             fileExists: true,
+            ...(info.unchanged !== undefined ? { unchanged: info.unchanged } : {}),
             evidenceLevel,
             lineChecked: lineIndex !== undefined,
             lineMatched,
@@ -1427,21 +1431,13 @@ export function createModuleMapScanner(deps = {}) {
     return result;
   }
 
-  /**
-   * Return paginated file/evidence details for one node. Module nodes aggregate and deduplicate
-   * descendant evidence; leaf nodes return direct evidence. Pagination never drops the `total`.
-   */
-  async function getNodeFiles(snapshot, nodeId, pagination = {}) {
+  // Both the paginated view and the chat shortlist must use the same descendant scope.
+  function nodeEvidence(snapshot, nodeId, file) {
     if (!snapshot || !Array.isArray(snapshot.nodes) || !Array.isArray(snapshot.evidence)) {
       throw moduleMapError('invalid_request', 'a valid snapshot with nodes and evidence is required', 400);
     }
     const node = snapshot.nodes.find((item) => item.id === nodeId);
     if (!node) throw moduleMapError('map_not_found', `module map node "${String(nodeId)}" not found`, 404);
-    const offset = Math.max(0, Number.isInteger(pagination.offset) ? pagination.offset : 0);
-    const limit = Math.min(
-      MAX_NODE_FILES_LIMIT,
-      Math.max(1, Number.isInteger(pagination.limit) ? pagination.limit : DEFAULT_NODE_FILES_LIMIT),
-    );
     const ids = new Set(node.kind === 'module' ? descendantIds(snapshot.nodes, nodeId) : [nodeId]);
     const evidenceById = new Map(snapshot.evidence.map((item) => [item.id, item]));
     const byIdentity = new Map();
@@ -1449,7 +1445,7 @@ export function createModuleMapScanner(deps = {}) {
       if (!ids.has(current.id)) continue;
       for (const evidenceId of current.evidenceIds ?? []) {
         const evidence = evidenceById.get(evidenceId);
-        if (!evidence || (pagination.file && evidence.file !== pagination.file)) continue;
+        if (!evidence || (file && evidence.file !== file)) continue;
         const key = [evidence.file, evidence.role, evidence.line ?? 0, evidence.symbol ?? ''].join('\0');
         const existing = byIdentity.get(key);
         if (existing) {
@@ -1460,7 +1456,16 @@ export function createModuleMapScanner(deps = {}) {
         }
       }
     }
-    const all = [...byIdentity.values()].sort((a, b) => String(a.file).localeCompare(String(b.file))
+    return [...byIdentity.values()];
+  }
+
+  async function getNodeFiles(snapshot, nodeId, pagination = {}) {
+    const offset = Math.max(0, Number.isInteger(pagination.offset) ? pagination.offset : 0);
+    const limit = Math.min(
+      MAX_NODE_FILES_LIMIT,
+      Math.max(1, Number.isInteger(pagination.limit) ? pagination.limit : DEFAULT_NODE_FILES_LIMIT),
+    );
+    const all = nodeEvidence(snapshot, nodeId, pagination.file).sort((a, b) => String(a.file).localeCompare(String(b.file))
       || (a.line ?? 0) - (b.line ?? 0) || String(a.role).localeCompare(String(b.role)));
     return {
       items: all.slice(offset, offset + limit),
@@ -1473,6 +1478,7 @@ export function createModuleMapScanner(deps = {}) {
     discover,
     checkChanges,
     verifyEvidenceBatch,
+    nodeEvidence,
     getNodeFiles,
   };
 }
