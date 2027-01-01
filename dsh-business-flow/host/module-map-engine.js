@@ -6,7 +6,8 @@ import {
   MODULE_MAP_FORMAT_VERSION, MODULE_MAP_RULES_VERSION,
 } from './module-map-schema.js';
 
-const MAX_BATCH_FILES = 36;
+const MAX_BATCH_FILES = 72;
+const MAX_UPDATE_FILES = 36;
 const MAX_BATCH_CHARS = 18000;
 const MAX_SKELETON_CHARS = 18000;
 const MAX_SKELETON_NODES = 80;
@@ -42,11 +43,13 @@ const FORMAT = `根据已定骨架，把候选文件归入主体页面或核心�
 规则：
 - 优先复用 skeleton.nodes 中 kind 为 page 或 feature 的 targetKey；多个文件可以并应归到同一个核心节点。模块级公共文件也可归到所属 module 的 key。
 - 一个文件确实属于多个能力时，用 items 数组返回多个赋值，例如 {"id":1,"outcome":"changed","items":[{"targetKey":"...","role":"service"},{"targetKey":"...","role":"route"}]}。
-- 仅当骨架遗漏了真实主体页面或核心独立能力时，使用 newNode：{"parentKey":"所属模块key","kind":"page","name":"名称","summary":"简短职责"}。每批最多新增 3 个，禁止新建 module，禁止超过 3 层。不要为类型定义、共享组件、图标、API 客户端、辅助工具或单个子步骤使用 newNode。
+- 仅当骨架遗漏了真实主体页面或核心独立能力时，使用 newNode：{"parentKey":"所属模块key","kind":"page","name":"名称","summary":"简短职责"}。每批最多新增 3 个，除增量补充规则允许外禁止新建 module，禁止超过 3 层。不要为类型定义、共享组件、图标、API 客户端、辅助工具或单个子步骤使用 newNode。
 - 仅候选字段 backend=true 的后端文件可以返回 api：{"domain":"业务域","service":"服务名","summary":"职责"}；合并同类服务，严禁逐接口列出。backend=false 的前端调用文件禁止返回 api 或 api_summary。
 - role 仅取 page_entry / route / service / gateway / task / api / config / other。line 与 symbol 无依据就省略。
-- 对有 previous 原归属的文件，保留原关联时使用对应节点作为 targetKey；移动或改名也必须覆盖原 nodeId。确实移除关联时在 retire 数组列出原节点 ID，必须覆盖全部原关联。
+- 对有 previous 原归属的文件，保留原关联时使用对应节点作为 targetKey；移动或改名也必须标明原 nodeId。仅移除关联时只填 retire 数组列出原节点 ID。
 - 无业务影响或按指令排除用 outcome=no_op，不确定用 unresolved，这两种不填 targetKey、items、newNode、api、retire。不要发明功能。\n`;
+
+const UPDATE_FORMAT_SUFFIX = `增量补充规则：只有候选文件确实展示了新业务能力（例如新的页面入口、路由、任务或后端服务实现），才可用 newNode 新建一级 module：{"kind":"module","name":"新业务模块","summary":"职责","parentKey":null}；新建后页面/功能仍可挂到该 module。禁止仅凭目录名、main/bootstrap、面板/卡片/对话框组件或通用工具新建一级模块。\n`;
 
 const PAGE_FILE_RE = /\.(?:vue|[cm]?[jt]sx?|svelte|html?|razor|jsp|aspx?|php|dart|swift|kt|wxml|axml|swan|ttml|qml|xaml|mdx|astro|hbs|handlebars|ejs|ftl|vm|twig|erb|njk|pug|jade|cshtml|vbhtml)$/i;
 const BACKEND_EXT_RE = /\.(?:[cm]?[jt]s|java|kt|cs|go|py|rb|php|rs|cpp|cc|proto|thrift)$/i;
@@ -57,6 +60,7 @@ const SERVER_LANG_CODE_RE = /(?:\.(?:GET|POST|PUT|DELETE|PATCH|Handle|HandleFunc
 
 function isBackendCandidate(entry, excerpt) {
   if (!BACKEND_EXT_RE.test(entry.file)) return false;
+  if (entry.serviceImplementation === true || (Array.isArray(entry.apiEndpoints) && entry.apiEndpoints.length > 0)) return true;
   if (BACKEND_CODE_COMMON_RE.test(excerpt)) return true;
   if (!SERVER_ONLY_EXT_RE.test(entry.file)) return false;
   return SERVER_LANG_CODE_RE.test(excerpt) || BACKEND_PATH_RE.test(entry.file);
@@ -164,11 +168,29 @@ function extractSkeletonJson(text) {
   throw invalid('未解析到模块骨架 JSON');
 }
 
+function mergeUsageStats(stats, usage) {
+  if (!stats || !usage || typeof usage !== 'object') return;
+  const read = (...names) => {
+    for (const name of names) {
+      const value = usage[name];
+      if (Number.isFinite(value) && value >= 0) return value;
+    }
+    return undefined;
+  };
+  const input = read('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens');
+  const output = read('outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens');
+  const total = read('totalTokens', 'total_tokens') ?? ((input ?? 0) + (output ?? 0) || undefined);
+  if (input !== undefined) stats.inputTokens = (stats.inputTokens ?? 0) + input;
+  if (output !== undefined) stats.outputTokens = (stats.outputTokens ?? 0) + output;
+  if (total !== undefined) stats.totalTokens = (stats.totalTokens ?? 0) + total;
+}
+
 async function requestModel(ctx, model, prompt, signal, opts = {}) {
   const cancel = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
   const requestedMaxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   let text = '';
   let finishReason = null;
+  let usage;
   let prepared;
   try {
     prepared = await ctx.get('llm').prepareCall(
@@ -194,6 +216,7 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
   if (typeof prepared?.stream !== 'function') throw incompatible();
   try {
     const messages = [{ role: 'user', content: [{ type: 'text', text: prompt }] }];
+    if (opts.stats) opts.stats.requests = (opts.stats.requests ?? 0) + 1;
     for await (const part of prepared.stream({
       ...prepared.config, purpose: 'business-module-map', messages, tools: [], signal: cancel,
     })) {
@@ -202,7 +225,11 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
       else if (part.type === 'block-end' && text === '' && part.block?.type === 'text' && typeof part.block.text === 'string') {
         text = part.block.text;
       }
-      if (part.type === 'finish') finishReason = part.reason?.kind ?? 'unknown';
+      usage = part.usage ?? part.metrics ?? part.block?.usage ?? usage;
+      if (part.type === 'finish') {
+        finishReason = part.reason?.kind ?? 'unknown';
+        usage = part.usage ?? part.reason?.usage ?? part.metrics ?? usage;
+      }
       if (part.type === 'error' || part.type.startsWith('tool')) throw incompatible();
       if (text.length > 64000) throw invalid('响应超过 64 KiB 上限');
     }
@@ -211,6 +238,8 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
     if (error.code === 'invalid_patch' || error.code === 'model_incompatible') throw error;
     if (error.code === 'ACP_AUXILIARY_CALL' || error.failure?.code === 'ACP_AUXILIARY_CALL') throw incompatible();
     throw moduleMapError('model_error', '无工具请求失败，请检查模型兼容性和连接。原地图已保留。', 502);
+  } finally {
+    mergeUsageStats(opts.stats, usage);
   }
   cancel.throwIfAborted();
   if (finishReason === 'error') {
@@ -225,8 +254,8 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
   return text;
 }
 
-async function classify(ctx, model, prompt, signal) {
-  return extractResultsJson(await requestModel(ctx, model, prompt, signal));
+async function classify(ctx, model, prompt, signal, stats) {
+  return extractResultsJson(await requestModel(ctx, model, prompt, signal, { stats }));
 }
 
 function coercePositiveInt(value) {
@@ -335,6 +364,19 @@ function baseName(file) {
 
 function compactKeyEntry(entry) {
   const backend = isBackendCandidate(entry, String(entry.excerpt ?? ''));
+  const uiEntries = Array.isArray(entry.uiEntries)
+    ? entry.uiEntries.slice(0, 4).map(item => ({
+      kind: item.kind,
+      ...(item.name ? { name: item.name } : {}),
+      ...(item.route ? { route: item.route } : {}),
+      ...(item.lazy ? { lazy: true } : {}),
+      ...(item.conditional ? { conditional: true } : {}),
+      ...(Array.isArray(item.dynamicParams) && item.dynamicParams.length ? { dynamicParams: item.dynamicParams.slice(0, 4) } : {}),
+    }))
+    : [];
+  const apiEndpoints = Array.isArray(entry.apiEndpoints)
+    ? entry.apiEndpoints.slice(0, 4).map(item => ({ method: item.method, path: item.path }))
+    : [];
   return {
     file: entry.file,
     appRoot: entry.appRoot,
@@ -343,12 +385,14 @@ function compactKeyEntry(entry) {
     ...(entry.title ? { title: entry.title } : {}),
     ...(entry.route ? { route: entry.route } : {}),
     ...(Array.isArray(entry.exports) && entry.exports.length ? { exports: entry.exports.slice(0, 5) } : {}),
+    ...(uiEntries.length ? { uiEntries } : {}),
+    ...(apiEndpoints.length ? { apiEndpoints } : {}),
   };
 }
 
-function buildGlobalSummary(discovery) {
+export function buildGlobalSummary(discovery) {
   const directories = new Map();
-  const keyEntries = [];
+  const important = [];
   const backendEntries = [];
   const keyRoles = new Set(['page_entry', 'route', 'gateway', 'task']);
   for (const entry of discovery.entries) {
@@ -359,41 +403,68 @@ function buildGlobalSummary(discovery) {
     item.roles[entry.role] = (item.roles[entry.role] ?? 0) + 1;
     if (item.representatives.length < 4) item.representatives.push(baseName(entry.file));
     const compact = compactKeyEntry(entry);
-    if (keyRoles.has(entry.role)) keyEntries.push(compact);
+    if (keyRoles.has(entry.role) || uiEntriesLength(entry) > 0) important.push(compact);
     else if (compact.backend) backendEntries.push(compact);
   }
-  const keyBuckets = new Map();
-  for (const entry of [...keyEntries, ...backendEntries.slice(0, 80)]) {
+
+  const roleRank = new Map([['page_entry', 0], ['route', 1], ['gateway', 2], ['task', 3], ['backend', 4]]);
+  const byDirectory = new Map();
+  for (const entry of [...important, ...backendEntries]) {
     const bucket = entry.backend && !keyRoles.has(entry.role) ? 'backend' : entry.role;
-    if (!keyBuckets.has(bucket)) keyBuckets.set(bucket, []);
-    keyBuckets.get(bucket).push(entry);
+    const dir = posixDir(entry.file);
+    if (!byDirectory.has(dir)) byDirectory.set(dir, []);
+    byDirectory.get(dir).push({ ...entry, bucket });
   }
-  const bucketOrder = ['page_entry', 'route', 'gateway', 'task', 'backend']
-    .map(role => (keyBuckets.get(role) ?? []).sort((a, b) => a.file.localeCompare(b.file)));
-  keyEntries.length = 0;
-  for (let index = 0; bucketOrder.some(bucket => index < bucket.length); index += 1) {
-    for (const bucket of bucketOrder) if (index < bucket.length) keyEntries.push(bucket[index]);
+  for (const list of byDirectory.values()) {
+    list.sort((a, b) => (roleRank.get(a.bucket) ?? 8) - (roleRank.get(b.bucket) ?? 8) || a.file.localeCompare(b.file));
   }
-  const summary = {
-    apps: discovery.apps.map(app => ({ id: app.id, root: app.root, kind: app.kind })),
-    directories: [...directories.values()].sort((a, b) => a.path.localeCompare(b.path)),
-    keyEntries,
-  };
-  while (JSON.stringify(summary).length > MAX_SKELETON_CHARS && summary.keyEntries.length > 0) summary.keyEntries.pop();
-  summary.directories.sort((a, b) => b.fileCount - a.fileCount || a.path.localeCompare(b.path));
-  while (JSON.stringify(summary).length > MAX_SKELETON_CHARS && summary.directories.length > 0) {
-    let trimmed = false;
-    for (const dir of summary.directories) {
-      if (dir.representatives.length > 2) {
-        dir.representatives = dir.representatives.slice(0, 2);
-        trimmed = true;
-      }
+  const orderedDirs = [...byDirectory.keys()].sort((a, b) => {
+    const aCount = directories.get(a)?.fileCount ?? 0;
+    const bCount = directories.get(b)?.fileCount ?? 0;
+    return bCount - aCount || a.localeCompare(b);
+  });
+  const keyEntries = [];
+  // Visit each representative once, even with one large directory and many tiny ones.
+  let active = orderedDirs.map(dir => byDirectory.get(dir));
+  for (let index = 0; active.length; index++) {
+    for (const list of active) {
+      const { bucket, ...compact } = list[index];
+      keyEntries.push(compact);
     }
-    if (trimmed) continue;
-    summary.directories = summary.directories.slice(0, Math.floor(summary.directories.length / 2));
+    active = active.filter(list => list.length > index + 1);
   }
-  while (JSON.stringify(summary).length > MAX_SKELETON_CHARS && summary.apps.length > 0) summary.apps.pop();
+
+  const apps = discovery.apps.map(app => ({ id: app.id, root: app.root, kind: app.kind })).slice(0, 40);
+  const directoryRows = [...directories.values()]
+    .sort((a, b) => b.fileCount - a.fileCount || a.path.localeCompare(b.path))
+    .map(item => ({ ...item, representatives: item.representatives.slice(0, 3) }));
+
+  const entryBudget = Math.floor(MAX_SKELETON_CHARS * 0.58);
+  const directoryBudget = Math.floor(MAX_SKELETON_CHARS * 0.28);
+  const fitRows = (rows, budget) => {
+    const kept = [];
+    let used = 2;
+    for (const row of rows) {
+      const length = JSON.stringify(row).length + 1;
+      if (kept.length > 0 && used + length > budget) continue;
+      if (kept.length === 0 && length > budget) continue;
+      kept.push(row);
+      used += length;
+    }
+    return kept;
+  };
+  const backend = fitRows(keyEntries.filter(row => row.backend), Math.floor(entryBudget * 0.18));
+  const included = new Set(backend);
+  const summary = {
+    apps: fitRows(apps, MAX_SKELETON_CHARS - entryBudget - directoryBudget - 80),
+    directories: fitRows(directoryRows, directoryBudget),
+    keyEntries: fitRows([...backend, ...keyEntries.filter(row => !included.has(row))], entryBudget),
+  };
   return summary;
+}
+
+function uiEntriesLength(entry) {
+  return Array.isArray(entry?.uiEntries) ? entry.uiEntries.length : 0;
 }
 
 function skeletonShape(kind, middleware = false) {
@@ -645,7 +716,21 @@ function normalizeApi(rawApi, candidate, location) {
   return { domain, service, summary };
 }
 
-function normalizeAssignment(raw, candidate, skeleton, location) {
+function candidateSupportsNewModule(candidate) {
+  if (candidate.backend || ['gateway', 'task'].includes(candidate.role)) return true;
+  if (Array.isArray(candidate.apiEndpoints) && candidate.apiEndpoints.length > 0) return true;
+  return Array.isArray(candidate.uiEntries) && candidate.uiEntries.some(item => item?.kind === 'page' || item?.kind === 'embedded_ui');
+}
+
+function candidateHasPageEntryEvidence(candidate) {
+  if (!PAGE_FILE_RE.test(candidate.file)) return false;
+  const facts = Array.isArray(candidate.uiEntries) ? candidate.uiEntries : [];
+  if (facts.some(item => item?.kind === 'page')) return true;
+  if (facts.length > 0) return false;
+  return candidate.role === 'page_entry' || /(?:^|\/)(?:pages|views|screens)\//i.test(candidate.file);
+}
+
+function normalizeAssignment(raw, candidate, skeleton, location, { allowNewModules = false } = {}) {
   if (!raw || typeof raw !== 'object') throw invalid(`${location} 不是有效赋值对象`);
   const details = assignmentDetails(raw);
   const explicitTarget = compactKeyText(raw.targetKey) || compactKeyText(raw.target);
@@ -658,7 +743,7 @@ function normalizeAssignment(raw, candidate, skeleton, location) {
       throw invalid(`${location} 的 targetKey 不是骨架中的有效节点`);
     }
     let role = normalizeRole(raw.role, target.kind, candidate);
-    if (role === 'page_entry' && (target.kind !== 'page' || !PAGE_FILE_RE.test(candidate.file))) {
+    if (role === 'page_entry' && (target.kind !== 'page' || !candidateHasPageEntryEvidence(candidate))) {
       role = EVIDENCE_ROLE_SET.has(candidate.role) && candidate.role !== 'page_entry' ? candidate.role : 'other';
     }
     return {
@@ -683,18 +768,26 @@ function normalizeAssignment(raw, candidate, skeleton, location) {
   if (raw.newNode !== undefined) {
     const input = raw.newNode && typeof raw.newNode === 'object' ? raw.newNode : {};
     const shape = skeletonShape(input.kind, false);
-    if (!shape || (shape.kind !== 'page' && shape.kind !== 'feature')) throw invalid(`${location} newNode 只能是 page/feature`);
-    if (shape.kind === 'page' && !PAGE_FILE_RE.test(candidate.file)) throw invalid(`${location} 非页面文件不能新建页面节点`);
+    if (!shape || !['module', 'page', 'feature'].includes(shape.kind)) throw invalid(`${location} newNode 只能是 module/page/feature`);
+    if (shape.kind === 'module') {
+      if (!allowNewModules) throw invalid(`${location} 首次骨架不允许通过 newNode 新建 module`);
+      if (!candidateSupportsNewModule(candidate)) throw invalid(`${location} 缺少新建一级模块的页面、路由或服务证据`);
+    }
+    if (shape.kind === 'page' && !candidateHasPageEntryEvidence(candidate)) throw invalid(`${location} 缺少页面入口证据，不能新建页面节点`);
     let parentKey = compactKeyText(input.parentKey);
     if (!parentKey && typeof input.module === 'string' && input.module.trim()) {
       const wanted = input.module.trim().toLowerCase();
       parentKey = skeleton.nodes.find(node => node.kind === 'module' && node.name.trim().toLowerCase() === wanted)?.key ?? '';
     }
     const parent = parentKey ? index.byKey.get(parentKey) : null;
-    if (!parent || parent.kind !== 'module') throw invalid(`${location} newNode 的 parentKey 不是骨架模块`);
-    if ((parent.depth ?? 1) >= 3) throw invalid(`${location} newNode 超过 3 层`);
+    if (shape.kind === 'module') {
+      if (parent) throw invalid(`${location} 增量新业务只允许新建一级 module`);
+    } else if (!parent || parent.kind !== 'module') {
+      throw invalid(`${location} newNode 的 parentKey 不是骨架模块`);
+    }
+    if (shape.kind !== 'module' && (parent.depth ?? 1) >= 3) throw invalid(`${location} newNode 超过 3 层`);
     const name = sanitizeLabel(input.name ?? candidate.shortClue ?? baseName(candidate.file), 90, { allowTruncate: true, fieldName: `${location} newNode.name` });
-    const existing = skeleton.nodes.find(node => node.kind === shape.kind && node.parentKey === parent.key
+    const existing = skeleton.nodes.find(node => node.kind === shape.kind && node.parentKey === (parent?.key ?? null)
       && node.name.trim().toLowerCase() === name.trim().toLowerCase());
     if (existing) {
       return {
@@ -711,8 +804,8 @@ function normalizeAssignment(raw, candidate, skeleton, location) {
       targetKey: id,
       role: normalizeRole(raw.role, shape.kind, candidate),
       newNode: {
-        id, key: id, parentKey: parent.key, kind: shape.kind, name, summary,
-        middleware: false, depth: (parent.depth ?? 1) + 1,
+        id, key: id, parentKey: parent?.key ?? null, kind: shape.kind, name, summary,
+        middleware: false, depth: shape.kind === 'module' ? 1 : (parent.depth ?? 1) + 1,
       },
       ...details,
     };
@@ -720,7 +813,7 @@ function normalizeAssignment(raw, candidate, skeleton, location) {
   const normalized = normalizeKind(raw.kind, raw.middleware);
   if (!normalized) throw invalid(`${location} 缺少 targetKey/newNode/api，且 legacy kind 非法`);
   let { kind, middleware } = normalized;
-  if (kind === 'page' && !PAGE_FILE_RE.test(candidate.file)) {
+  if (kind === 'page' && !candidateHasPageEntryEvidence(candidate)) {
     if (explicitNodeId) throw invalid(`${location} 非页面文件不能绑定页面节点`);
     kind = 'feature';
   }
@@ -750,7 +843,7 @@ function normalizeAssignment(raw, candidate, skeleton, location) {
   };
 }
 
-function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = false } = {}) {
+function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = false, allowNewModules = false } = {}) {
   if (!Array.isArray(results) || results.length === 0) throw invalid('results 不是非空数组');
   const byId = new Map();
   const validIds = new Set(batch.map(c => c.id));
@@ -781,7 +874,7 @@ function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = 
         : (row.item && typeof row.item === 'object' ? [row.item]
           : (compact ? [row] : [])));
     const rawRetire = Array.isArray(row.retire) ? row.retire : (row.retire === undefined || row.retire === null ? undefined : null);
-    const outcome = normalizeOutcome(row.outcome, rawItems.length > 0);
+    const outcome = normalizeOutcome(row.outcome, rawItems.length > 0 || rawRetire?.length > 0);
     if (!outcome) throw invalid(`候选 #${candidate.id} 的 outcome 非法`);
     if (outcome !== 'changed') {
       if (rawItems.length || (rawRetire && rawRetire.length)) {
@@ -789,11 +882,12 @@ function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = 
       }
       return { file: candidate.file, outcome };
     }
-    if (!rawItems.length || rawItems.length > 64) throw invalid(`候选 #${candidate.id} 缺少有效 items`);
-    const old = new Set(candidate.previous.map(n => n.id));
+    if ((!rawItems.length && !rawRetire?.length) || rawItems.length > 64) throw invalid(`候选 #${candidate.id} 缺少有效 items`);
+    const previousIds = new Set(candidate.previous.map(n => n.id));
+    const replacedNodeIds = new Set();
     const items = rawItems.map((item, itemIndex) => {
       const location = `候选 #${candidate.id} 第 ${itemIndex + 1} 项`;
-      const normalized = normalizeAssignment(item, candidate, skeleton, location);
+      const normalized = normalizeAssignment(item, candidate, skeleton, location, { allowNewModules });
       if (normalized.newNode) {
         const identity = [
           normalized.newNode.parentKey,
@@ -812,17 +906,18 @@ function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = 
       if (normalized.kind === 'api_summary') {
         const priorApi = candidate.previous.find(n => n.kind === 'api_summary');
         if (priorApi) {
-          old.delete(priorApi.id);
+          replacedNodeIds.add(priorApi.id);
           normalized.nodeId = priorApi.id;
         }
       } else if (normalized.explicitNodeId) {
         const prior = candidate.previous.find(n => n.id === normalized.explicitNodeId);
-        if (!prior || !old.delete(normalized.explicitNodeId) || prior.kind !== normalized.kind) {
+        if (!prior || !previousIds.has(normalized.explicitNodeId) || prior.kind !== normalized.kind) {
           throw invalid(`候选 #${candidate.id} 引用了无效或类型不匹配的 nodeId`);
         }
+        replacedNodeIds.add(normalized.explicitNodeId);
         normalized.nodeId = normalized.explicitNodeId;
-      } else if (normalized.targetKey && old.has(normalized.targetKey)) {
-        old.delete(normalized.targetKey);
+      } else if (normalized.targetKey && previousIds.has(normalized.targetKey)) {
+        replacedNodeIds.add(normalized.targetKey);
         normalized.nodeId = normalized.targetKey;
       }
       delete normalized.explicitNodeId;
@@ -831,11 +926,20 @@ function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = 
     if (newNodeCount > MAX_NEW_NODES_PER_BATCH) {
       throw invalid(`一批最多新增 ${MAX_NEW_NODES_PER_BATCH} 个节点`);
     }
-    if (rawRetire === null || (rawRetire !== undefined && rawRetire.some(id => !old.delete(id)))) {
+    if (rawRetire === null || (rawRetire !== undefined && rawRetire.some(id => !previousIds.has(id)))) {
       throw invalid(`候选 #${candidate.id} 的 retire 包含无效节点 ID`);
     }
-    if (old.size) throw invalid(`候选 #${candidate.id} 未覆盖全部原有节点归属`);
-    return { file: candidate.file, outcome, items };
+    const retiredNodeIds = new Set(rawRetire ?? []);
+    for (const id of retiredNodeIds) {
+      if (replacedNodeIds.has(id)) throw invalid(`候选 #${candidate.id} 同时保留并移除了节点 ${id}`);
+    }
+    return {
+      file: candidate.file,
+      outcome,
+      items,
+      dropNodeIds: [...replacedNodeIds, ...retiredNodeIds],
+      ...(retiredNodeIds.size ? { retire: [...retiredNodeIds] } : {}),
+    };
   });
   return rows;
 }
@@ -843,10 +947,11 @@ function validateResults(results, batch, { skeleton, allowMissingAsUnresolved = 
 function groupByFile(snapshot) {
   const result = new Map();
   if (!snapshot) return result;
-  const files = new Map(snapshot.evidence.map(e => [e.id, e.file]));
+  const files = new Map(snapshot.evidence.filter(e => !e.derivedEndpoint).map(e => [e.id, e.file]));
   const names = new Map(snapshot.nodes.map(n => [n.id, n.name]));
   for (const n of snapshot.nodes) {
     for (const file of new Set(n.evidenceIds.map(id => files.get(id)))) {
+      if (!file) continue;
       if (!result.has(file)) result.set(file, []);
       result.get(file).push({ id: n.id, kind: n.kind, name: n.name, module: names.get(n.parentId) });
     }
@@ -871,19 +976,29 @@ function partition(entries, prior, targets, { excerptFiles = new Set() } = {}) {
     const excerpt = String(entry.excerpt ?? '');
     const candidate = {
       file: entry.file,
-      appRoot: entry.appRoot,
+      ...(entry.appRoot !== "." ? {appRoot: entry.appRoot} : {}),
       role: entry.role,
       backend: isBackendCandidate(entry, excerpt),
       previous: compactPrior(prior.get(entry.file) ?? []),
-      ...(entry.title ? { title: entry.title } : {}),
-      ...(entry.route ? { route: entry.route } : {}),
-      ...(Array.isArray(entry.exports) && entry.exports.length ? { exports: entry.exports.slice(0, 5) } : {}),
-      ...(entry.shortClue ? { shortClue: String(entry.shortClue).slice(0, 160) } : {}),
+      ...(Array.isArray(entry.uiEntries) && entry.uiEntries.length ? {
+        uiEntries: entry.uiEntries.slice(0, 4).map(item => ({
+          kind: item.kind,
+          ...(item.name ? { name: item.name } : {}),
+          ...(item.route ? { route: item.route } : {}),
+          ...(item.lazy ? { lazy: true } : {}),
+          ...(item.conditional ? { conditional: true } : {}),
+          ...(item.realEntry ? { realEntry: true } : {}),
+        })),
+      } : {}),
+      ...(Array.isArray(entry.apiEndpoints) && entry.apiEndpoints.length ? {
+        apiEndpoints: entry.apiEndpoints.slice(0, 4).map(item => ({ method: item.method, path: item.path })),
+      } : {}),
+      ...(entry.shortClue ? { shortClue: String(entry.shortClue).slice(0, 112) } : {}),
       ...(excerptFiles.has(entry.file) && excerpt ? { changeExcerpt: excerpt.slice(0, 400) } : {}),
     };
     const length = JSON.stringify(candidate).length + 16;
     if (length > MAX_BATCH_CHARS) throw moduleMapError('scope_too_large', '单个文件的关联过多，请缩小项目范围。', 422);
-    if (!batches.length || batches.at(-1).length >= MAX_BATCH_FILES || size + length > MAX_BATCH_CHARS) {
+    if (!batches.length || batches.at(-1).length >= (targets ? MAX_UPDATE_FILES : MAX_BATCH_FILES) || size + length > MAX_BATCH_CHARS) {
       batches.push([]);
       size = 0;
     }
@@ -912,18 +1027,40 @@ function ensureSkeletonNode(nodes, skeleton, key) {
   return node;
 }
 
-function merge(previous, discovery, changes, rows, skeleton) {
+function merge(previous, discovery, changes, rows, skeleton, instruction) {
   const nodes = new Map((previous?.nodes ?? []).map(node => [node.id, structuredClone(node)]));
   const paths = new Map((changes?.renamed ?? []).map(r => [r.from, r.to]));
-  const drop = new Set([...(changes?.deleted ?? []), ...rows.filter(r => r.items).map(r => r.file)]);
+  const droppedFiles = new Set(changes?.deleted ?? []);
+  const droppedEvidenceIds = new Set();
+  const previousEvidenceById = new Map((previous?.evidence ?? []).map(item => [item.id, item]));
+  for (const row of rows) {
+    for (const nodeId of row.dropNodeIds ?? []) {
+      const node = nodes.get(nodeId);
+      for (const evidenceId of node?.evidenceIds ?? []) {
+        if (previousEvidenceById.get(evidenceId)?.file === row.file) droppedEvidenceIds.add(evidenceId);
+      }
+    }
+  }
   const evidence = new Map();
   for (const e of previous?.evidence ?? []) {
-    if (!drop.has(e.file)) evidence.set(e.id, { ...e, file: paths.get(e.file) ?? e.file });
+    if (!droppedFiles.has(e.file) && !droppedEvidenceIds.has(e.id)) {
+      evidence.set(e.id, { ...e, ...(previous.rulesVersion < MODULE_MAP_RULES_VERSION && !e.uiEntries ? { legacyRole: true } : {}), file: paths.get(e.file) ?? e.file });
+    }
   }
   for (const n of nodes.values()) n.evidenceIds = (n.evidenceIds ?? []).filter(id => evidence.has(id));
   const files = { ...previous?.baseline.files, ...discovery.baseline.files };
   for (const file of [...(changes?.deleted ?? []), ...paths.keys()]) delete files[file];
+  const entryByFile = new Map((discovery.entries ?? []).map(entry => [entry.file, entry]));
+  const createdEvidenceIds = new Set();
   const pending = [];
+  const unassigned = new Map();
+  for (const page of previous?.coverage?.unassignedPages ?? []) {
+    const file = paths.get(page.file) ?? page.file;
+    if (!droppedFiles.has(file) && !entryByFile.has(file)) {
+      if (!unassigned.has(file)) unassigned.set(file, []);
+      unassigned.get(file).push({ ...page, file });
+    }
+  }
   let apiNode = [...nodes.values()].find(node => node.kind === 'api_summary') ?? null;
   const ensureApiNode = () => {
     if (!apiNode) {
@@ -964,9 +1101,16 @@ function merge(previous, discovery, changes, rows, skeleton) {
   };
   for (const row of rows) {
     if (row.outcome === 'unresolved') {
-      if (previous?.baseline.files[row.file]) files[row.file] = previous.baseline.files[row.file];
+      entryByFile.delete(row.file);
+      const existed = Boolean(previous?.baseline.files[row.file]);
+      if (existed) files[row.file] = previous.baseline.files[row.file];
       else delete files[row.file];
-      pending.push({ path: row.file, reason: 'unresolved' });
+      pending.push({
+        path: row.file,
+        reason: 'unresolved',
+        state: existed ? 'existing_unresolved' : 'added_unresolved',
+        retryable: true,
+      });
     }
     for (const item of row.items ?? []) {
       const appRoot = files[row.file]?.appRoot ?? '.';
@@ -982,13 +1126,58 @@ function merge(previous, discovery, changes, rows, skeleton) {
           appRoot: node.appRoot ?? appRoot,
         });
       }
+      for (const evidenceId of [...(node.evidenceIds ?? [])]) {
+        const priorEvidence = evidence.get(evidenceId);
+        if (priorEvidence?.file === row.file && !createdEvidenceIds.has(evidenceId)) {
+          evidence.delete(evidenceId);
+          node.evidenceIds = node.evidenceIds.filter(itemId => itemId !== evidenceId);
+        }
+      }
       const id = randomUUID();
+      createdEvidenceIds.add(id);
       evidence.set(id, {
         id, appRoot, file: row.file, role: item.role, status: 'unchecked',
         ...(item.line ? { line: item.line } : {}), ...(item.symbol ? { symbol: item.symbol } : {}),
         ...(isApi ? { domain: item.api.domain, service: item.api.service, responsibility: item.api.summary } : {}),
       });
       node.evidenceIds.push(id);
+    }
+  }
+  for (const item of evidence.values()) {
+    const sourceEntry = entryByFile.get(item.file);
+    if (!sourceEntry) continue;
+    delete item.legacyRole;
+    if (Array.isArray(sourceEntry.uiEntries) && sourceEntry.uiEntries.length) item.uiEntries = sourceEntry.uiEntries;
+    else delete item.uiEntries;
+    if (Array.isArray(sourceEntry.apiEndpoints) && sourceEntry.apiEndpoints.length) item.apiEndpoints = sourceEntry.apiEndpoints;
+    else delete item.apiEndpoints;
+    if (sourceEntry.serviceImplementation) item.serviceImplementation = true;
+    else delete item.serviceImplementation;
+  }
+  // Local registrations can support an API summary even when the model
+  // assigned the implementing file only to its business feature.
+  const automatic = new Map();
+  for (const id of apiNode?.evidenceIds ?? []) {
+    const ev = evidence.get(id);
+    if (ev?.derivedEndpoint) {
+      evidence.delete(id);
+    } else if (ev) automatic.set(ev.file, true);
+  }
+  if (apiNode) apiNode.evidenceIds = apiNode.evidenceIds.filter(id => evidence.has(id));
+  for (const node of nodes.values()) {
+    if (node.kind === 'api_summary') continue;
+    for (const id of node.evidenceIds) {
+      const ev = evidence.get(id);
+      if (!ev?.apiEndpoints?.length || automatic.has(ev.file)) continue;
+      const api = ensureApiNode();
+      const derivedId = randomUUID();
+      const { uiEntries, ...service } = ev;
+      evidence.set(derivedId, {
+        ...service, id: derivedId, role: 'api', derivedEndpoint: true,
+        domain: nodes.get(node.parentId)?.name ?? node.name, service: node.name,
+      });
+      api.evidenceIds.push(derivedId);
+      automatic.set(ev.file, true);
     }
   }
   let changed = true;
@@ -1009,6 +1198,14 @@ function merge(previous, discovery, changes, rows, skeleton) {
   for (const n of nodes.values()) {
     n.apiRefs = api && domains.has(n.name) ? [api.id] : [];
   }
+  const linkedFiles = new Set([...evidence.values()].map(e => e.file));
+  if (!instruction) {
+    for (const entry of discovery.entries) {
+      if (linkedFiles.has(entry.file)) continue;
+      const pages = (entry.uiEntries ?? []).filter(x => x.kind === 'page');
+      if (pages.length) unassigned.set(entry.file, pages.map(page => ({ ...page, file: entry.file })));
+    }
+  }
   const uncoveredByKey = new Map();
   for (const item of [...(discovery.baseline.uncovered ?? []), ...pending]) {
     uncoveredByKey.set(`${item.path}\0${item.reason}`, item);
@@ -1018,6 +1215,7 @@ function merge(previous, discovery, changes, rows, skeleton) {
     baseline: { ...discovery.baseline, files },
     coverage: {
       apps: discovery.apps,
+      ...(unassigned.size ? { unassignedPages: [...unassigned.values()].flat() } : {}),
       scanState: discovery.baseline.scanState,
       excluded: discovery.excluded ?? [],
       uncovered: [...uncoveredByKey.values()],
@@ -1026,22 +1224,82 @@ function merge(previous, discovery, changes, rows, skeleton) {
   };
 }
 
-function compactSkeletonForPrompt(skeleton, maxChars = 12000) {
-  const nodes = (skeleton?.nodes ?? []).map(node => ({
-    key: node.key,
-    kind: node.kind,
-    name: node.name,
-    parentKey: node.parentKey,
-    summary: String(node.summary ?? '').slice(0, 120),
-    ...(node.middleware ? { middleware: true } : {}),
-  }));
-  const value = { nodes, apiDomains: skeleton?.apiDomains ?? [] };
-  while (JSON.stringify(value).length > maxChars && value.nodes.length > 0) {
-    const index = value.nodes.map((node, at) => [node, at]).reverse().find(([node]) => node.kind !== 'module')?.[1]
-      ?? value.nodes.length - 1;
-    value.nodes.splice(index, 1);
+// Use short keys on the wire only. Validation and drafts always use the original
+// skeleton and persistent IDs, including references in multi-assignment rows.
+function assignmentRequest(skeleton, batch, instruction, update, nearby) {
+  const nodes = skeleton?.nodes ?? [];
+  const index = new Map(nodes.map(node => [node.key, node]));
+  const keep = new Set();
+  const include = key => {
+    while (index.has(key) && !keep.has(key)) {
+      keep.add(key);
+      key = index.get(key).parentKey;
+    }
+  };
+  for (const candidate of batch) {
+    for (const old of candidate.previous) include(old.id);
+    if (update && !candidate.previous.length) {
+      for (const id of nearby.get(directoryOf(candidate.file)) ?? []) include(id);
+    }
   }
-  return value;
+  // Include the high-level alternatives for a newly added file. Never drop the
+  // original assignments, even if they span more than one branch.
+  const selected = nodes.filter(n => !update || keep.has(n.key) || !n.parentKey);
+  const aliases = new Map();
+  const keys = new Map();
+  for (const { key } of selected) {
+    if (key.length <= 16) continue;
+    let alias = '~' + (aliases.size + 1);
+    while (index.has(alias) || aliases.has(alias)) alias += '_';
+    aliases.set(alias, key);
+    keys.set(key, alias);
+  }
+  const keyOf = key => keys.get(key) ?? key;
+  const compact = selected.map(n => ({
+    key: keyOf(n.key), kind: n.kind, name: n.name,
+    ...(n.parentKey ? { parentKey: keyOf(n.parentKey) } : {}),
+    ...(n.middleware ? { middleware: true } : {}),
+  }));
+  const apiDomains = batch.some(c => c.backend)
+    ? (skeleton?.apiDomains ?? []).slice(0, 10).map(({ domain, service }) => ({ domain, service })) : [];
+  const candidates = batch.map(({ previous, ...c }) => ({
+    ...c, ...(previous.length ? { previous: previous.map(p => ({ ...p, id: keyOf(p.id) })) } : {}),
+  }));
+  const payload = JSON.stringify({ instruction, skeleton: { nodes: compact, apiDomains }, candidates });
+  const format = update ? FORMAT + UPDATE_FORMAT_SUFFIX : FORMAT;
+  const expand = k => aliases.get(k) ?? k;
+  function restore(rows) {
+    if (!aliases.size || !Array.isArray(rows)) return rows;
+    for (const row of rows) {
+      if (Array.isArray(row?.retire)) row.retire = row.retire.map(expand);
+      for (const item of [row, row?.item, ...[row?.items].flat()]) {
+        if (!item || typeof item !== 'object') continue;
+        for (const field of ['targetKey', 'target', 'nodeId']) {
+          if (typeof item[field] === 'string') item[field] = expand(item[field]);
+        }
+        if (typeof item.newNode?.parentKey === 'string') item.newNode.parentKey = expand(item.newNode.parentKey);
+      }
+    }
+    return rows;
+  }
+  return { format, payload, restore };
+}
+
+function directoryOf(file) {
+  return file.slice(0, file.lastIndexOf('/') + 1);
+}
+
+function nearbyTargets(prior) {
+  const dirs = new Map();
+  for (const [file, owners] of prior) {
+    const directory = directoryOf(file);
+    if (!dirs.has(directory)) dirs.set(directory, new Set());
+    const found = dirs.get(directory);
+    for (const { id, kind } of owners) {
+      if (kind !== 'api_summary' && found.size < 4) found.add(id);
+    }
+  }
+  return dirs;
 }
 
 function addNewNodesToSkeleton(skeleton, rows) {
@@ -1105,7 +1363,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     });
     if (!update && !batches.length) throw moduleMapError('empty_project', '没有找到可分析的源码。', 422);
     const backendAvailable = discovery.entries.some(entry => isBackendCandidate(entry, String(entry.excerpt ?? '')));
-    const globalSummary = buildGlobalSummary(discovery);
+    const globalSummary = update ? null : buildGlobalSummary(discovery);
     const fingerprint = digest([
       MODULE_MAP_RULES_VERSION,
       discovery.fingerprint,
@@ -1126,7 +1384,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
       throw moduleMapError('corrupt_snapshot', '草稿骨架不完整，请检查地图。', 500);
     }
     const start = draft?.next ?? 0;
-    const existingSkeleton = update ? skeletonFromSnapshot(current) : (draft?.skeleton ?? null);
+    const existingSkeleton = draft?.skeleton ?? (update ? skeletonFromSnapshot(current) : null);
     const needsSkeleton = !update && !existingSkeleton;
     const skeletonCost = needsSkeleton ? 1 : 0;
     const assignmentBudget = Math.max(0, batchLimit - skeletonCost);
@@ -1138,15 +1396,23 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     const slice = batches.slice(start, next);
     const scope = digest([key, start, next, needsSkeleton, draft?.draftId]);
     const filteredStats = discovery.filteredStats ?? { tests: 0, tooling: 0, scripts: 0, declarations: 0, manifests: 0, total: 0 };
+    const nearby = nearbyTargets(prior);
+    const assignmentChars = slice.reduce((sum, batch) => {
+      const { format, payload } = assignmentRequest(existingSkeleton, batch, instruction, update, nearby);
+      return sum + format.length + payload.length;
+    }, 0);
+    const skeletonChars = needsSkeleton
+      ? SKELETON_FORMAT.length + JSON.stringify({ instruction, ...globalSummary }).length
+      : 0;
     const plan = {
       scope, mapId: id, version, model, resume: Boolean(draft), candidates: slice.flat().length,
       totalFiles: rowCountForBatches(batches),
       estimatedBatches: unitsThisRun,
       totalBatches,
       remainingBatches,
-      estimatedChars: JSON.stringify(slice).length
-        + (needsSkeleton ? JSON.stringify(globalSummary).length + SKELETON_FORMAT.length + instruction.length + 800 : 0)
-        + slice.length * (FORMAT.length + instruction.length + 1600),
+      estimatedChars: skeletonChars + assignmentChars,
+      estimatedCharsExact: !needsSkeleton && slice.length <= 1,
+      estimatedMaxChars: skeletonChars + assignmentChars + (needsSkeleton ? slice.length * 12000 : 0),
       scanState: discovery.scanState,
       uncovered: discovery.uncovered.length,
       filteredFiles: filteredStats.total,
@@ -1158,7 +1424,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     };
     return {
       plan, key, current, changes, discovery, instruction, batches, draft, start, next,
-      skeleton: existingSkeleton, needsSkeleton, globalSummary, backendAvailable,
+      skeleton: existingSkeleton, needsSkeleton, globalSummary, backendAvailable, nearby,
     };
   }
 
@@ -1178,7 +1444,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     let skeleton = null;
     let completedNext = 0;
     let skeletonCompleted = false;
-    let audit = { batches: 0, toolCalls: 0, inputChars: 0, candidates: 0 };
+    let audit = { batches: 0, requests: 0, toolCalls: 0, inputChars: 0, candidates: 0 };
     try {
       task = await prepare(root, id, instruction, expected, signal);
       const { plan, key, current, changes, discovery, batches, draft, start, next } = task;
@@ -1190,7 +1456,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
           rows.some((row, i) => row?.file !== planPrior[i]?.file || !CHANGE_OUTCOME_SET.has(row.outcome)))) {
         throw moduleMapError('corrupt_snapshot', '草稿与扫描范围不符，请检查地图。', 500);
       }
-      audit = { batches: 0, toolCalls: 0, inputChars: 0, candidates: plan.candidates };
+      audit = { batches: 0, requests: 0, toolCalls: 0, inputChars: 0, candidates: plan.candidates };
       skeleton = task.skeleton ? structuredClone(task.skeleton) : null;
       const totalFiles = rowCountForBatches(batches);
       let completedBatches = (expected === undefined ? (skeleton ? 1 : 0) : 0) + start;
@@ -1204,6 +1470,10 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
         moduleCount: (skeleton?.nodes ?? []).filter(node => node.kind === 'module').length,
         nodeCount: skeleton?.nodes.length ?? current?.nodes.length ?? 0,
         inputChars: audit.inputChars,
+        requests: audit.requests,
+        inputTokens: audit.inputTokens,
+        outputTokens: audit.outputTokens,
+        totalTokens: audit.totalTokens,
       });
       setProgress(root, { ...progressPatch(), stage: task.needsSkeleton ? 'skeleton' : 'assigning', message: task.needsSkeleton ? '正在规划全局模块骨架' : '正在归类业务文件' });
 
@@ -1218,7 +1488,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
           const prompt = SKELETON_FORMAT + note + payload;
           try {
             audit.inputChars += prompt.length;
-            const raw = extractSkeletonJson(await requestModel(ctx, plan.model, prompt, signal));
+            const raw = extractSkeletonJson(await requestModel(ctx, plan.model, prompt, signal, { stats: audit }));
             skeleton = normalizeSkeleton(raw, { backendAvailable: task.backendAvailable });
             audit.batches++;
             skeletonCompleted = true;
@@ -1233,19 +1503,22 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
       }
 
       async function classifyBatch(batch, currentSkeleton, depth = 0) {
-        const compactSkeleton = compactSkeletonForPrompt(currentSkeleton);
-        const payload = JSON.stringify({ instruction: task.instruction, skeleton: compactSkeleton, candidates: batch });
+        const { payload, restore, format } = assignmentRequest(currentSkeleton, batch, task.instruction, Boolean(changes), task.nearby);
         let lastError = null;
         for (let attempt = 0; attempt < 2; attempt++) {
           signal.throwIfAborted();
           const note = attempt === 0
             ? ''
             : `注意：上次返回未通过校验（${lastError?.details?.reason ?? '格式错误'}）。请严格只返回单个 JSON 对象 {"results":[...]}，覆盖全部 ${batch.length} 个候选 id，优先复用 targetKey，不要输出解释文字，不要对 backend=false 文件使用 api。\n`;
-          const prompt = FORMAT + note + payload;
+          const prompt = format + note + payload;
           try {
             audit.inputChars += prompt.length;
-            const rawResults = await classify(ctx, plan.model, prompt, signal);
-            const validated = validateResults(rawResults, batch, { skeleton: currentSkeleton, allowMissingAsUnresolved: attempt > 0 });
+            const rawResults = await classify(ctx, plan.model, prompt, signal, audit);
+            const validated = validateResults(restore(rawResults), batch, {
+              skeleton: currentSkeleton,
+              allowMissingAsUnresolved: attempt > 0,
+              allowNewModules: Boolean(changes),
+            });
             audit.batches++;
             return validated;
           } catch (error) {
@@ -1277,7 +1550,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
       const previous = changes ? current : null;
       const skeletonIncomplete = task.needsSkeleton && !skeletonCompleted;
       const partial = skeletonIncomplete || next < batches.length;
-      const data = partial ? null : merge(previous, discovery, changes, rows, skeleton ?? { nodes: [], apiDomains: [] });
+      const data = partial ? null : merge(previous, discovery, changes, rows, skeleton ?? { nodes: [], apiDomains: [] }, task.instruction);
       if (data) {
         if (!changes && !data.nodes.length) throw invalid('所有候选均未产出有效模块节点');
         setProgress(root, { ...progressPatch(), stage: 'verifying', message: '正在核验证据位置' });
@@ -1293,8 +1566,16 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
         for (const node of data.nodes) {
           const items = node.evidenceIds.map(evidenceId => byId.get(evidenceId));
           node.needsVerification = items.some(e => e.status !== 'located' || uncovered.has(e.file));
+          if (node.kind === 'page' && items.length && items.every(e => !e.legacyRole
+            && !e.uiEntries?.some(x => x.kind === 'page')
+            && (!PAGE_FILE_RE.test(e.file) || e.uiEntries?.length || e.serviceImplementation))) {
+            node.kind = 'feature';
+            delete node.previewTarget;
+          }
           if (node.kind === 'page') {
             const pages = items.filter(e => e.role === 'page_entry' && e.status === 'located'
+              && e.uiEntries?.filter(x => x.kind === "page").length === 1
+              && !e.uiEntries.some(x => x.dynamicParams?.length)
               && PAGE_FILE_RE.test(e.file) && !uncovered.has(e.file));
             if (pages.length === 1 && data.baseline.files[pages[0].file]) {
               node.previewTarget = { file: pages[0].file, sha256: data.baseline.files[pages[0].file].sha256 };
@@ -1302,9 +1583,14 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
           }
         }
       }
-      const final = await prepare(root, id, instruction, expected, signal);
+      // Verify every byte again without rebuilding the model prompts. The store
+      // independently checks the base version/fingerprint at the atomic write.
+      const final = await scanner.discover(root, { fingerprintsOnly: true }, signal);
       signal.throwIfAborted();
-      if (plan.scope !== final.plan.scope) throw conflict();
+      const coverageKey = d => digest([d.scanState, d.uncovered.map(u => [u.path, u.reason]).sort()]);
+      if (discovery.fingerprint !== final.fingerprint || discovery.repoIdentity.id !== final.repoIdentity.id
+        || coverageKey(discovery) !== coverageKey(final)
+        || (plan.model && digest(plan.model) !== digest(selectedModel(ctx)))) throw conflict();
       if (partial) {
         const draftId = randomUUID();
         await store.saveDraft(root, id, {

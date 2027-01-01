@@ -470,6 +470,54 @@ test('reading the project leaves the event loop free, and table evidence still r
   assert.equal(result.status, 200);
   assert.ok(turnsAtPrompt > 0, 'other work ran while the project was read');
   assert.deepEqual(result.body.graph.nodes[0].tables.map((table) => table.foundIn), ['orders.sql', null]);
+  assert.equal(result.body.graph.nodes[0].tables[0].operation, 'read');
+  assert.deepEqual(result.body.graph.nodes[0].tables[0].evidence, { file: 'orders.sql', line: 1 });
+});
+
+test('SQL and ORM table access evidence distinguishes writes and reports access mismatches', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-table-access-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'order-repo.js'), 'export async function markPaid(db, orders, id) {\n  return db.update(orders).set({ state: "paid" }).where({ id });\n}\n');
+  const answer = JSON.stringify({
+    business: 'checkout',
+    nodes: [{ id: 'n1', name: 'Mark paid', kind: 'data', files: ['order-repo.js'], tables: [{ name: 'orders', access: 'read' }] }],
+    edges: [],
+  });
+  const controller = fakeController({ answerFor: () => answer });
+  const result = await call(mountPlugin(controller), '/analyze', { projectPath: dir, business: 'orders' });
+  const table = result.body.graph.nodes[0].tables[0];
+  assert.equal(table.foundIn, 'order-repo.js');
+  assert.equal(table.operation, 'write');
+  assert.equal(table.evidence.line, 2);
+  assert.equal(table.accessMismatch, true);
+});
+
+test('graph checks report missing entries, unreachable nodes, decision exits, and invalid references', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'business-flow-graph-checks-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'order.js'), 'function checkOrder() {\n  return state === "ready";\n}\n');
+  const answer = JSON.stringify({
+    business: 'checkout',
+    nodes: [
+      { id: 'a', name: 'Submit order', kind: 'entry' },
+      { id: 'b', name: 'Approve?', kind: 'decision' },
+      { id: 'c', name: 'Finish', kind: 'end' },
+      { id: 'd', name: 'Legacy cleanup', kind: 'process', evidence: { file: 'order.js', line: 2, symbol: 'missingSymbol' } },
+    ],
+    edges: [
+      { from: 'a', to: 'b', kind: 'flow' },
+      { from: 'b', to: 'c', kind: 'flow', condition: 'approved' },
+    ],
+  });
+  const controller = fakeController({ answerFor: () => answer });
+  const result = await call(mountPlugin(controller), '/analyze', { projectPath: dir, business: 'orders' });
+  const graph = result.body.graph;
+  const codes = new Set(graph.warnings.map((item) => item.code));
+  assert.ok(codes.has('unreachable_nodes'));
+  assert.ok(codes.has('decision_exits_missing'));
+  assert.ok(codes.has('invalid_references'));
+  assert.equal(graph.nodes.find((node) => node.id === 'd').reachable, false);
+  assert.equal(graph.nodes.find((node) => node.id === 'b').exitsIncomplete, true);
 });
 
 test('edges never point at nodes dropped by the 40-node limit', async () => {
@@ -489,11 +537,11 @@ test('a table is "not checked" rather than "not found" when the read limit cut t
     for (const file of files) writeFileSync(join(dir, file), 'export const x = 1;\n');
     return { id: `n${group}`, name: `N${group}`, kind: 'data', files, tables: [] };
   });
-  nodes[0].tables = [{ name: 'ghosts', access: 'read' }];
+  for (const node of nodes) node.tables = [{ name: 'ghosts', access: 'read' }];
   const controller = fakeController({ answerFor: () => JSON.stringify({ business: 'b', nodes, edges: [] }) });
   const result = await call(mountPlugin(controller), '/analyze', { projectPath: dir, business: 'b' });
   assert.equal(result.body.graph.nodes[0].tables[0].foundIn, null);
-  assert.equal(result.body.graph.nodes[0].tables[0].unchecked, true);
+  assert.equal(result.body.graph.nodes.at(-1).tables[0].unchecked, true);
 });
 
 test('a table is marked unchecked when its only associated file exceeds the byte limit', async () => {
@@ -594,4 +642,97 @@ test('a symbol inside another identifier is not evidence and an action survives 
   const { body } = await call(mountPlugin(controller), '/analyze', analyzeBody(dir));
   assert.equal(body.graph.nodes[0].confidence, 'inferred');
   assert.equal(body.graph.edges[0].label, '失败 · 重试');
+});
+
+test('redacts long quoted values, bearer literals and short authorization lines while keeping evidence lines', async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), 'bf-review-'));
+  cleanupDirs.push(projectDir);
+  const marker = 'fake-credential-placeholder';
+  writeFileSync(
+    join(projectDir, 'gateway.ts'),
+    [
+      'const loginAuth = "Bearer ' + marker + '";',
+      'const token = "' + marker + 'x'.repeat(510) + '";',
+      'const jwt = "bearer ' + marker + '";',
+      'export const doLogin = () => true;',
+    ].join('\n'),
+  );
+  const controller = fakeController({ answerFor: () => graphJson });
+  const response = await call(mountPlugin(controller), '/analyze', { projectPath: projectDir, business: '登录' });
+  assert.equal(response.status, 200);
+  const prompt = controller.prompts[0].content[0].text;
+  assert.ok(!prompt.includes(marker));
+  assert.match(prompt, /4\| export const doLogin/);
+});
+test('SQL evidence distinguishes code symbols and files unrelated to the node', async () => {
+  const projectDir = mkdtempSync(join(tmpdir(), 'bf-review-'));
+  cleanupDirs.push(projectDir);
+  writeFileSync(join(projectDir, 'view.tsx'), 'export function LoginPage(){return null}');
+  writeFileSync(join(projectDir, 'ledger.sql'), 'SELECT id FROM orders;');
+  const controller = fakeController({
+    answerFor: () =>
+      JSON.stringify({
+        nodes: [
+          {
+            name: '审批',
+            kind: 'decision',
+            id: 'a',
+            files: ['view.tsx', 'missing.ts'],
+            tables: [
+              { name: 'LoginPage', access: 'write' },
+              { name: 'orders', access: 'write' },
+            ],
+          },
+          { name: '入库', id: 'b', kind: 'data', files: ['ledger.sql'], tables: [{ name: 'orders', access: 'read' }] },
+        ],
+        edges: [{ from: 'c', to: 'b' }],
+      }),
+  });
+  const {
+    body: { graph },
+  } = await call(mountPlugin(controller), '/analyze', { projectPath: projectDir, business: '审批' });
+  assert.ok(graph.warnings.some((item) => item.code === 'entry_missing'));
+  assert.ok(graph.warnings.some((item) => item.code === 'decision_exits_missing'));
+  assert.ok(graph.warnings.some((item) => item.code === 'invalid_references'));
+  assert.equal(graph.nodes[0].tables[0].foundIn, null);
+  assert.equal(graph.nodes[0].tables[1].foundIn, null);
+  assert.equal(graph.nodes[1].tables[0].foundIn, 'ledger.sql');
+});
+
+test('flow retrieval prioritises a local import over unrelated entry points and test fixtures', async () => {
+  const projectPath = mkdtempSync(join(tmpdir(), 'bf-flow-recall-'));
+  cleanupDirs.push(projectPath);
+  mkdirSync(join(projectPath, 'source'));
+  writeFileSync(
+    join(projectPath, 'source/dispatch.ts'),
+    "import { process } from './impl';\nexport const doRefund = () => process();",
+  );
+  writeFileSync(join(projectPath, 'source/impl.ts'), 'export const process = () => runLedger();');
+  writeFileSync(join(projectPath, 'refund.test.ts'), 'const refund = "mock refund"');
+  for (let n = 0; n < 30; n++) writeFileSync(join(projectPath, 'service' + n + '.ts'), 'const placeholder = 1');
+  const controller = fakeController({ answerFor: () => graphJson });
+  await call(mountPlugin(controller), '/analyze', { projectPath, business: '退款' });
+  const prompt = controller.prompts[0].content[0].text;
+  assert.match(prompt, /runLedger/);
+  assert.doesNotMatch(prompt, /mock refund/);
+});
+
+test('read and write evidence retain distinct file locations and incomplete coverage stays uncertain', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bf-flow-reads-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'query.sql'), 'SELECT id FROM orders;');
+  writeFileSync(join(dir, 'save.sql'), '-- record payment\nUPDATE orders SET paid = 1;');
+  const node = { name: 'Payment', kind: 'data', tables: [{ name: 'orders', access: 'readwrite' }] };
+  const controller = fakeController({ answerFor: () => JSON.stringify({
+    nodes: [
+      { ...node, id: 'a', files: ['query.sql', 'save.sql'] },
+      { ...node, id: 'b', files: ['query.sql', 'absent.sql'] },
+    ],
+    edges: [],
+  }) });
+  const { body } = await call(mountPlugin(controller), '/analyze', analyzeBody(dir));
+  const [both, partial] = body.graph.nodes.map(n => n.tables[0]);
+  assert.deepEqual(both.operations, { read: { file: 'query.sql', line: 1 }, write: { file: 'save.sql', line: 2 } });
+  assert.equal(partial.accessUnchecked, true);
+  assert.equal(partial.accessMismatch, undefined);
 });

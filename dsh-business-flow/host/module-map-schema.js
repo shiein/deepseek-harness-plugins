@@ -9,7 +9,8 @@
 import { createHash } from 'node:crypto';
 
 export const MODULE_MAP_FORMAT_VERSION = 1;
-export const MODULE_MAP_RULES_VERSION = 2;
+export const MODULE_MAP_RULES_VERSION = 3;
+export const MAX_API_ENDPOINTS_PER_FILE = 16;
 
 export const NODE_KINDS = Object.freeze(['module', 'page', 'feature', 'api_summary']);
 export const NODE_KIND_SET = new Set(NODE_KINDS);
@@ -335,6 +336,147 @@ export function validateMapSnapshot(snapshot) {
   return { valid: errors.length === 0, errors };
 }
 
+function uniqueBy(items, keyOf, limit = 8) {
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const key = keyOf(item);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function uiFactsForEvidence(evidence, legacy) {
+  const facts = Array.isArray(evidence?.uiEntries)
+    ? evidence.uiEntries.filter(item => item && typeof item === 'object')
+    : [];
+  const hasPageFact = facts.some(item => item.kind === 'page');
+  if (legacy && evidence?.role === 'page_entry' && !hasPageFact && /\.(?:[jt]sx|vue|svelte|html?|astro)$/i.test(evidence.file)
+    && !/(?:^|\/)(?:components?\/|(?:electron-)?main\.)/i.test(evidence.file)) {
+    facts.push({
+      kind: 'page',
+      ...(typeof evidence.symbol === 'string' ? { name: evidence.symbol, symbol: evidence.symbol } : {}),
+      ...(typeof evidence.route === 'string' ? { route: evidence.route } : {}),
+      ...(Number.isInteger(evidence.line) ? { line: evidence.line } : {}),
+      realEntry: true,
+      evidence: 'legacy_role',
+    });
+  }
+  return facts;
+}
+
+function collectNodeEvidence(snapshot, nodeId, nodeById, evidenceById, children) {
+  const nodes = [];
+  const queue = [nodeId];
+  const seen = new Set();
+  while (queue.length) {
+    const id = queue.shift();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    nodes.push(nodeById.get(id));
+    queue.push(...(children.get(id) ?? []));
+  }
+  const byIdentity = new Map();
+  for (const node of nodes) {
+    for (const evidenceId of node?.evidenceIds ?? []) {
+      const evidence = evidenceById.get(evidenceId);
+      if (!evidence) continue;
+      const key = [evidence.file, evidence.role, evidence.line ?? 0, evidence.symbol ?? '', evidence.service ?? ''].join('\0');
+      if (!byIdentity.has(key)) byIdentity.set(key, evidence);
+    }
+  }
+  return [...byIdentity.values()];
+}
+
+function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children) {
+  const evidence = collectNodeEvidence(snapshot, node.id, nodeById, evidenceById, children);
+  const files = snapshot?.baseline?.files && typeof snapshot.baseline.files === 'object' ? snapshot.baseline.files : {};
+  const uiFacts = [];
+  const apiFacts = [];
+  const domains = new Map();
+  const services = new Set();
+  let implementationFiles = 0;
+  for (const item of evidence) {
+    const facts = uiFactsForEvidence(item, snapshot.rulesVersion < MODULE_MAP_RULES_VERSION || item.legacyRole).map(fact => ({
+      ...fact,
+      file: item.file,
+      status: item.status,
+      verified: fact.evidence === 'static' && item.status === 'located' && item.verification?.fileExists === true,
+      lineVerified: ['line', 'symbol', 'symbol_line'].includes(item.verification?.evidenceLevel),
+      ...(files[item.file]?.sha256 ? { sha256: files[item.file].sha256 } : {}),
+    }));
+    uiFacts.push(...facts);
+    if (Array.isArray(item.apiEndpoints)) {
+      apiFacts.push(...item.apiEndpoints.map(endpoint => ({ ...endpoint, file: item.file })));
+    }
+    if (item.serviceImplementation) implementationFiles += 1;
+    if (item.domain) domains.set(item.domain, true);
+    if (item.service) services.add(item.service);
+  }
+  const uniqueUi = uniqueBy(uiFacts, item => [item.file, item.kind, item.name ?? '', item.route ?? '', item.line ?? 0].join('\0'), Infinity);
+  const countKind = kind => uniqueBy(uniqueUi.filter(item => item.kind === kind), item => [item.file, item.name ?? '', item.route ?? ''].join('\0'), Infinity).length;
+  const pageFacts = uniqueBy(uniqueUi.filter(item => item.kind === 'page'), item => [item.file, item.name ?? '', item.route ?? ''].join('\0'), Infinity);
+  const entryFacts = uniqueBy(uniqueUi.filter(item => item.realEntry === true || item.kind === 'page' || item.kind === 'embedded_ui'), item => [item.file, item.kind, item.name ?? '', item.route ?? ''].join('\0'), Infinity);
+  const candidateOf = item => ({
+    file: item.file,
+    ...(item.name ? { name: item.name } : {}),
+    ...(item.route ? { route: item.route } : {}),
+    ...(Number.isInteger(item.line) ? { line: item.line } : {}),
+    ...(item.sha256 ? { sha256: item.sha256 } : {}),
+    verified: item.verified === true,
+    lineVerified: item.lineVerified === true,
+    ...(item.lazy ? { lazy: true } : {}),
+    ...(item.conditional ? { conditional: true } : {}),
+  });
+  const directCandidates = entryFacts.filter(item => item.kind === 'page' && !(Array.isArray(item.dynamicParams) && item.dynamicParams.length));
+  const dynamicCandidates = entryFacts.filter(item => item.kind === 'page' && Array.isArray(item.dynamicParams) && item.dynamicParams.length);
+  const previewCandidates = uniqueBy(directCandidates, item => `${item.file}\0${item.route ?? ''}`, 5).map(candidateOf);
+  const dynamicRouteCandidates = uniqueBy(dynamicCandidates, item => `${item.file}\0${item.route ?? ''}`, 5).map(item => ({
+    ...candidateOf(item),
+    dynamicParams: item.dynamicParams,
+  }));
+  const previewState = previewCandidates.some(item => item.verified)
+    ? 'candidates'
+    : dynamicRouteCandidates.length
+      ? 'dynamic_params'
+      : previewCandidates.length
+        ? 'unverified'
+        : 'none';
+  const hasFrontend = uniqueUi.some(item => ['page', 'embedded_ui', 'panel', 'dialog', 'component', 'app_bootstrap'].includes(item.kind));
+  const ui = hasFrontend ? {
+    hasFrontend: true,
+    pageCount: pageFacts.length,
+    ...(pageFacts.length ? { pages: pageFacts.map(({sha256, ...page}) => page) } : {}),
+    embedded: uniqueUi.filter(x => x.kind === "embedded_ui").map(({sha256, ...item}) => item),
+    embeddedCount: countKind('embedded_ui'),
+    panelCount: countKind('panel'),
+    dialogCount: countKind('dialog'),
+    componentCount: countKind('component'),
+    mainProcessCount: countKind('main_process') + countKind('app_bootstrap') + countKind('service'),
+    needsVerificationCount: uniqueUi.filter(item => item.verified !== true).length,
+    previewState,
+    ...(previewCandidates.length ? { previewCandidates } : {}),
+    ...(dynamicRouteCandidates.length ? { dynamicRouteCandidates } : {}),
+  } : null;
+  const endpoints = uniqueBy(apiFacts, item => [item.file, item.method, item.path, item.line ?? 0].join('\0'), Infinity);
+  const apiEvidenceCount = evidence.filter(item => item.role === 'api').length;
+  const api = endpoints.length || apiEvidenceCount || implementationFiles ? {
+    endpointCount: endpoints.length,
+    ...(evidence.some(item => item.apiEndpoints?.length >= MAX_API_ENDPOINTS_PER_FILE) ? { endpointCountLimited: true } : {}),
+    evidenceCount: apiEvidenceCount,
+    implementationCount: Math.max(implementationFiles, endpoints.length ? new Set(endpoints.map(item => item.file)).size : 0),
+    domains: [...domains.keys()].slice(0, 6),
+    services: [...services].slice(0, 6),
+    ...(endpoints.length ? { endpoints: endpoints.slice(0, 6).map(item => ({
+      method: item.method, path: item.path, file: item.file, line: item.line, framework: item.framework,
+    })) } : {}),
+  } : null;
+  return { ui, api };
+}
+
 /**
  * Project a full on-disk snapshot into the compact wire payload returned to the Client.
  * Omits baseline file fingerprints and full evidence lists so responses stay small;
@@ -370,25 +512,33 @@ export function toCompactTree(snapshot) {
     return files.size;
   };
   const nodes = Array.isArray(snapshot.nodes)
-    ? snapshot.nodes.map((node) => ({
-      id: node.id,
-      parentId: node.parentId ?? null,
-      kind: node.kind,
-      name: node.name,
-      summary: node.summary ?? '',
-      tags: Array.isArray(node.tags) ? [...node.tags] : [],
-      alsoUsedIn: Array.isArray(node.alsoUsedIn) ? [...node.alsoUsedIn] : [],
-      apiRefs: Array.isArray(node.apiRefs) ? [...node.apiRefs] : [],
-      evidenceCount: Array.isArray(node.evidenceIds) ? node.evidenceIds.length : 0,
-      fileCount: fileCountFor(node),
-      needsVerification: Boolean(node.needsVerification),
-      ...(node.kind === 'page' && node.previewTarget ? { previewTarget: node.previewTarget } : {}),
-    }))
+    ? snapshot.nodes.map((node) => {
+      const insights = aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children);
+      const page = insights.ui?.pages?.length === 1 ? insights.ui.pages[0] : null;
+      const hasTarget = node.previewTarget && page?.verified && !page.dynamicParams?.length
+        && page.file === node.previewTarget.file && snapshot.baseline?.files?.[page.file]?.sha256 === node.previewTarget.sha256;
+      return {
+        id: node.id,
+        parentId: node.parentId ?? null,
+        kind: node.kind,
+        name: node.name,
+        summary: node.summary ?? '',
+        tags: Array.isArray(node.tags) ? [...node.tags] : [],
+        alsoUsedIn: Array.isArray(node.alsoUsedIn) ? [...node.alsoUsedIn] : [],
+        apiRefs: Array.isArray(node.apiRefs) ? [...node.apiRefs] : [],
+        evidenceCount: Array.isArray(node.evidenceIds) ? node.evidenceIds.length : 0,
+        fileCount: fileCountFor(node),
+        needsVerification: Boolean(node.needsVerification),
+        ...(node.kind === 'page' && hasTarget ? { previewTarget: node.previewTarget } : {}),
+        ...(insights.ui ? { ui: insights.ui } : {}),
+        ...(insights.api ? { api: insights.api } : {}),
+      };
+    })
     : [];
   return {
     formatVersion: snapshot.formatVersion,
     rulesVersion: snapshot.rulesVersion,
-    needsUpgrade: Number.isInteger(snapshot.rulesVersion) && snapshot.rulesVersion < MODULE_MAP_RULES_VERSION,
+    needsUpgrade: snapshot.rulesVersion < MODULE_MAP_RULES_VERSION || snapshot.evidence?.some(e => e.legacyRole) === true,
     mapId: snapshot.mapId,
     realRoot: snapshot.realRoot,
     repoIdentity: snapshot.repoIdentity ?? null,
@@ -397,6 +547,7 @@ export function toCompactTree(snapshot) {
     generatedAt: snapshot.generatedAt,
     canUndo: Boolean(snapshot.canUndo),
     coverage: snapshot.coverage ? { ...snapshot.coverage } : { apps: [], excluded: [], uncovered: [], scanState: snapshot.baseline?.scanState ?? 'complete' },
+    totalFileCount: new Set((Array.isArray(snapshot.evidence) ? snapshot.evidence : []).map(item => item.file).filter(Boolean)).size,
     nodes,
   };
 }

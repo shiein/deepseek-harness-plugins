@@ -103,6 +103,80 @@ test('discover partitions apps, fingerprints content, redacts in-memory excerpts
   assert.equal(gateway.role, 'gateway');
   const api = discovery.entries.find((item) => item.file === 'server/src/recording.controller.ts');
   assert.equal(api.role, 'api');
+  assert.deepEqual(api.apiEndpoints?.map((item) => [item.method, item.path, item.line]), [['GET', '/recordings', 3]]);
+  assert.equal(api.serviceImplementation, true);
+  assert.equal(pageEntry.uiEntries?.[0]?.kind, 'page');
+  assert.equal(pageEntry.uiEntries?.[0]?.route, '/playback/search');
+  assert.equal(pageEntry.uiEntries?.[0]?.lazy, true);
+  assert.deepEqual(pageEntry.uiEntries?.[0]?.dynamicParams, undefined);
+  assert.equal(pageEntry.uiEntries?.some((item) => item.kind === 'page' && item.realEntry), true);
+});
+
+test('static entry index separates real pages, panels, dialogs, components, bootstrap, embeds, and backend endpoints', async () => {
+  const root = await makeProject();
+  await mkdir(join(root, 'src/pages'), { recursive: true });
+  await mkdir(join(root, 'src/components'), { recursive: true });
+  await mkdir(join(root, 'cmd/web'), { recursive: true });
+  await writeFile(join(root, 'src/pages/Console.jsx'), `import React, { lazy } from 'react'
+const AuditPage = lazy(() => import('./AuditPage'))
+export default function Console({ showAudit, showShare }) {
+  return <main>{showAudit && <AuditPage />}{showShare ? <ShareDialog /> : null}<DownloadCard /></main>
+}
+function ShareDialog() { return null }
+function DownloadCard() { return null }
+`, 'utf8');
+  await writeFile(join(root, 'src/pages/AuditPage.jsx'), `export default function AuditPage() { return <h1>Audit</h1> }
+`, 'utf8');
+  await writeFile(join(root, 'src/pages/routes.jsx'), `import { Route } from 'react-router-dom'
+import Console from './Console'
+export const routes = <Route path="/console/:tenant" element={<Console />} />
+`, 'utf8');
+  await writeFile(join(root, 'src/main.tsx'), `import { createRoot } from 'react-dom/client'
+createRoot(document.getElementById('root')).render(<App />)
+`, 'utf8');
+  await writeFile(join(root, 'public.html'), '<!doctype html><html><head><title>Standalone</title></head><body></body></html>', 'utf8');
+  await mkdir(join(root, 'cmd/web/dist'), { recursive: true });
+  await writeFile(join(root, 'cmd/web/dist/index.html'), '<!doctype html><main>Example</main>');
+  await writeFile(join(root, 'cmd/web/main.go'), `package main
+import "embed"
+//go:embed dist/*
+var assets embed.FS
+func main() { http.ListenAndServe(":8080", http.FileServer(http.FS(assets))) }
+`, 'utf8');
+  await mkdir(join(root, 'server/src'), { recursive: true });
+  await writeFile(join(root, 'server/src/mux.go'), `package api
+func register(mux *http.ServeMux) { mux.HandleFunc("/api/audits", listAudits) }
+`, 'utf8');
+  const scanner = createModuleMapScanner({ execReadonly: async () => { throw new Error('no cli'); } });
+  const discovery = await scanner.discover(root);
+  const byFile = new Map(discovery.entries.map((item) => [item.file, item]));
+
+  const consoleFacts = byFile.get('src/pages/Console.jsx')?.uiEntries ?? [];
+  const audit = byFile.get('src/pages/AuditPage.jsx')?.uiEntries ?? [];
+  assert.ok(audit.some((item) => item.kind === 'page' && item.name === 'AuditPage' && item.lazy));
+  assert.ok(audit.some((item) => item.name === 'AuditPage' && item.conditional));
+  assert.ok(consoleFacts.some((item) => item.kind === 'dialog' && item.name === 'ShareDialog'));
+  assert.ok(consoleFacts.some((item) => item.kind === 'component' && item.name === 'DownloadCard'));
+  assert.ok(!consoleFacts.some((item) => item.name === 'DownloadCard' && item.kind === 'page'));
+
+  const routeFact = consoleFacts.find(item => item.name === 'Console');
+  assert.ok(!byFile.get('src/pages/routes.jsx')?.uiEntries?.some(x => x.kind === 'page'));
+  assert.equal(routeFact.kind, 'page');
+  assert.equal(routeFact.route, '/console/:tenant');
+  assert.deepEqual(routeFact.dynamicParams, ['tenant']);
+  assert.equal(routeFact.realEntry, true);
+
+  const mainFacts = byFile.get('src/main.tsx')?.uiEntries ?? [];
+  assert.ok(mainFacts.some((item) => item.kind === 'app_bootstrap'));
+  assert.ok(!mainFacts.some((item) => item.kind === 'page' && item.name === 'main'));
+  assert.equal(byFile.get('public.html')?.uiEntries?.[0]?.kind, 'page');
+
+  const goMain = byFile.get('cmd/web/main.go')?.uiEntries ?? [];
+  assert.ok(goMain.some((item) => item.kind === 'embedded_ui' && item.realEntry));
+  assert.ok(goMain.some((item) => item.kind === 'service' && item.name === 'main'));
+  const mux = byFile.get('server/src/mux.go');
+  assert.ok(mux.apiEndpoints.some((item) => item.path === '/api/audits' && ['go_net_http', 'go_mux'].includes(item.framework)));
+  assert.equal(mux.serviceImplementation, true);
 });
 
 test('tests, tooling, scripts, declarations, and manifests are filtered locally with aggregate statistics', async () => {
@@ -232,6 +306,34 @@ test('checkChanges uses full content fingerprints, detects same-size same-mtime 
   }
   assert.equal(typeof report.discovery, 'object');
   assert.ok(report.discovery.entries.length > 0, 'host-internal discovery carries in-memory entries');
+});
+
+test('quick checks use metadata as a preliminary pass while full checks keep content fingerprint validation', async () => {
+  const root = await makeProject();
+  const scanner = createModuleMapScanner({ execReadonly: async () => { throw new Error('no cli'); } });
+  const first = await scanner.discover(root);
+  const cleanQuick = await scanner.checkChanges(root, first.baseline, { mode: 'quick' });
+  assert.equal(cleanQuick.mode, 'quick');
+  assert.equal(cleanQuick.fingerprintVerified, false);
+  assert.equal(cleanQuick.identityVerified, false);
+  assert.deepEqual(cleanQuick.added, []);
+  assert.deepEqual(cleanQuick.modified, []);
+  assert.deepEqual(cleanQuick.deleted, []);
+  assert.equal('discovery' in cleanQuick, false);
+
+  const servicePath = join(root, 'src/services/RecordingService.ts');
+  const serviceText = await readFile(servicePath, 'utf8');
+  await writeFile(servicePath, serviceText.replace('search()', 'lookup()'));
+  const quick = await scanner.checkChanges(root, first.baseline, { mode: 'quick' });
+  assert.deepEqual(quick.modified, ['src/services/RecordingService.ts']);
+  assert.equal(quick.fingerprintVerified, false);
+
+  const beforeStat = await stat(servicePath);
+  await utimes(servicePath, beforeStat.atime, beforeStat.mtime);
+  const full = await scanner.checkChanges(root, first.baseline, { mode: 'full' });
+  assert.equal(full.mode, 'full');
+  assert.deepEqual(full.modified, ['src/services/RecordingService.ts']);
+  assert.equal(typeof full.discovery, 'object');
 });
 
 test('verifyEvidenceBatch verifies more than 60 items, corrects moved symbol lines, and never reads secret or outside-root files', async () => {

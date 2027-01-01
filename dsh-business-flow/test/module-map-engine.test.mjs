@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, realpath, readFile, writeFile, rename, rm, symlink } fr
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createModuleMapEngine } from '../host/module-map-engine.js';
+import { buildGlobalSummary, createModuleMapEngine } from '../host/module-map-engine.js';
 import { createModuleMapStore } from '../host/module-map-store.js';
 import { createModuleMapScanner } from '../host/module-map-scanner.js';
 import { instructionHash, MODULE_MAP_RULES_VERSION, toCompactTree, validateMapSnapshot } from '../host/module-map-schema.js';
@@ -58,7 +58,7 @@ async function project(t, maxBatches) {
               const results = request.candidates.map((candidate) => fixture.response(candidate, request));
               yield { type: 'text-delta', index: 0, text: JSON.stringify({ results }) };
             }
-            yield { type: 'finish', reason: { kind: fixture.finish } };
+            yield { type: 'finish', reason: { kind: fixture.finish }, usage: fixture.usage };
           },
         };
       },
@@ -131,14 +131,31 @@ test('no_op advances the baseline, unresolved stays pending, omission cannot cle
   f.fixture.response = ({ id }) => ({ id, outcome: 'unresolved' });
   await f.update();
   assert.deepEqual((await f.check()).modified, ['views/Live.vue']);
-  f.fixture.response = ({ id }) => ({ id, outcome: 'changed', items: [
-    { kind: 'feature', name: 'Other', module: 'Other', role: 'other' },
-  ] });
-  await assert.rejects(f.update(), { code: 'invalid_patch' });
-  assert.equal((await f.read()).version, 2);
   f.fixture.response = ({ id }) => ({ id, outcome: 'no_op' });
   assert.equal((await f.update()).snapshot.evidence[0].line, 2);
   assert.deepEqual((await f.check()).modified, []);
+  await f.put('views/Live.vue', '\n\n<template>Live again</template>');
+  const beforeReclassification = await f.read();
+  const originalPage = beforeReclassification.nodes.find(n => n.kind === 'page');
+  const originalEvidenceId = originalPage.evidenceIds[0];
+  f.fixture.response = ({ id }) => ({ id, outcome: 'changed', items: [
+    { kind: 'feature', name: 'Other', module: 'Other', role: 'other' },
+  ] });
+  await f.update();
+  const reclassified = await f.read();
+  assert.equal(reclassified.version, beforeReclassification.version + 1);
+  assert.ok(reclassified.evidence.some(item => item.id === originalEvidenceId));
+  assert.ok(reclassified.nodes.find(n => n.id === originalPage.id).evidenceIds.includes(originalEvidenceId));
+  await f.put('views/Live.vue', '\n\n\n<template>Live retired</template>');
+  f.fixture.response = ({ id }) => ({
+    id, outcome: 'changed', retire: [originalPage.id], items: [
+      { kind: 'feature', name: 'Other', module: 'Other', role: 'other' },
+    ],
+  });
+  await f.update();
+  const retired = await f.read();
+  assert.ok(!retired.evidence.some(item => item.id === originalEvidenceId));
+  assert.ok(!retired.nodes.find(n => n.id === originalPage.id)?.evidenceIds.includes(originalEvidenceId));
 });
 
 test('scope binds model, instruction, version and content, including edits during streaming', async t => {
@@ -189,19 +206,19 @@ test('a paused generation resumes remaining candidates without publishing a part
 
 test('a finite budget pauses after skeleton plus one assignment batch and resumes the rest once', async t => {
   const f = await project(t, 2);
-  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  for (let i = 0; i < 76; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
   const first = await f.build();
   assert.equal(first.status, 'paused_budget');
   assert.equal(first.draft.remaining, 1);
   const draft = await f.store.readDraft(f.root, f.id);
   assert.equal(draft.next, 1);
-  assert.equal(draft.rows.length, 36);
+  assert.equal(draft.rows.length, 72);
   assert.equal(draft.phase, 'assign');
   assert.ok(draft.skeleton.nodes.length > 0);
   const skeletonCalls = f.calls.filter(call => Array.isArray(call.keyEntries)).length;
   const resumed = await f.build();
   assert.equal(resumed.status, 'completed');
-  assert.equal(resumed.snapshot.evidence.length, 41);
+  assert.equal(resumed.snapshot.evidence.length, 77);
   assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, skeletonCalls);
   assert.equal(f.calls.length, 3);
   assert.equal(await f.store.readDraft(f.root, f.id), null);
@@ -561,7 +578,7 @@ test('skeleton JSON correction retries once without repeating assignment work', 
 
 test('continuous generation runs multiple assignment batches once and exposes live sanitized progress', async t => {
   const f = await project(t);
-  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  for (let i = 0; i < 76; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
   const progressSeen = [];
   f.fixture.during = (request) => {
     if (request.candidates) progressSeen.push(f.engine.getProgress(f.root));
@@ -574,18 +591,18 @@ test('continuous generation runs multiple assignment batches once and exposes li
   const assignmentCalls = f.calls.filter(call => Array.isArray(call.candidates));
   assert.equal(f.calls.length, 3);
   assert.equal(assignmentCalls.length, 2);
-  assert.equal(assignmentCalls[0].candidates.length, 36);
+  assert.equal(assignmentCalls[0].candidates.length, 72);
   assert.equal(assignmentCalls[1].candidates.length, 5);
   assert.equal(result.snapshot.nodes.filter(n => n.kind === 'page').length, 1);
-  assert.equal(result.snapshot.evidence.length, 41);
+  assert.equal(result.snapshot.evidence.length, 77);
   assert.equal(progressSeen.length, 2);
   assert.equal(progressSeen[0].active, true);
   assert.equal(progressSeen[0].stage, 'assigning');
   assert.equal(progressSeen[0].totalStages, 4);
   assert.equal(progressSeen[0].totalBatches, 3);
-  assert.equal(progressSeen[0].totalFiles, 41);
+  assert.equal(progressSeen[0].totalFiles, 77);
   assert.equal(progressSeen[0].processedFiles, 0);
-  assert.equal(progressSeen[1].processedFiles, 36);
+  assert.equal(progressSeen[1].processedFiles, 72);
   assert.equal(progressSeen[1].completedBatches, 2);
   assert.equal(typeof progressSeen[1].inputChars, 'number');
   assert.equal(typeof progressSeen[1].message, 'string');
@@ -618,7 +635,14 @@ test('cancellation saves a source-free skeleton draft and resume does not repeat
 
 test('cancellation after a completed assignment batch preserves those rows for resume', async t => {
   const f = await project(t);
-  for (let i = 0; i < 40; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  for (let i = 0; i < 76; i++) await f.put('views/Page' + i + '.vue', '<template>Live</template>');
+  f.fixture.response = ({ id }, request) => ({
+    id, outcome: 'changed',
+    newNode: {
+      parentKey: request.skeleton.nodes.find(node => node.kind === 'module').key,
+      kind: 'feature', name: 'Resumed capability', summary: 'Created before cancellation',
+    },
+  });
   const control = new AbortController();
   let assignmentCalls = 0;
   f.fixture.during = (request) => {
@@ -630,14 +654,19 @@ test('cancellation after a completed assignment batch preserves those rows for r
   await assert.rejects(f.engine.generateMap(f.root, '', { confirmedScope: plan.scope }, control.signal), { name: 'AbortError' });
   const draft = await f.store.readDraft(f.root, f.id);
   assert.equal(draft.next, 1);
-  assert.equal(draft.rows.length, 36);
+  assert.equal(draft.rows.length, 72);
   assert.equal(draft.phase, 'assign');
+  assert.ok(draft.skeleton.nodes.some(node => node.name === 'Resumed capability'));
+  assert.ok(draft.rows.some(row => row.items?.[0]?.targetKey), 'completed rows keep their new-node target');
   assert.doesNotMatch(JSON.stringify(draft), /excerpt|changeExcerpt|rawResponse|<template>/);
   f.fixture.during = undefined;
   const skeletonCalls = f.calls.filter(call => Array.isArray(call.keyEntries)).length;
   const resumed = await f.build();
   assert.equal(resumed.status, 'completed');
-  assert.equal(resumed.snapshot.evidence.length, 41);
+  assert.equal(resumed.snapshot.evidence.length, 77);
+  const resumedNode = resumed.snapshot.nodes.find(node => node.name === 'Resumed capability');
+  assert.ok(resumedNode, 'new node created before cancellation survives resume');
+  assert.equal(resumedNode.evidenceIds.length, 77);
   assert.equal(f.calls.filter(call => Array.isArray(call.keyEntries)).length, skeletonCalls);
   assert.equal(await f.store.readDraft(f.root, f.id), null);
 });
@@ -695,6 +724,25 @@ test('repeated compact newNode output is deduplicated so several files share one
   assert.equal(snapshot.evidence.length, 4);
 });
 
+test('incremental updates allow evidenced new top-level modules and reject unsupported ones', async t => {
+  const f = await project(t);
+  await f.build();
+  await f.put('views/BillingCenter.vue', '<template><h1>Billing center</h1></template>');
+  f.fixture.response = ({ id }) => ({
+    id, outcome: 'changed', role: 'page_entry',
+    newNode: { kind: 'module', parentKey: null, name: 'Billing', summary: 'Billing business capability' },
+  });
+  const { snapshot } = await f.update();
+  const addedModule = snapshot.nodes.find(node => node.kind === 'module' && node.name === 'Billing');
+  assert.ok(addedModule, 'evidenced new business can become a first-level module');
+  assert.equal(addedModule.parentId, null);
+  assert.ok(addedModule.evidenceIds.length > 0);
+
+  await mkdir(join(f.root, 'src/components'), { recursive: true });
+  await f.put('src/components/DownloadCard.tsx', 'export function DownloadCard() { return null }');
+  await assert.rejects(f.update(), { code: 'invalid_patch' });
+});
+
 test('more than three explicit new nodes in one batch are rejected instead of fragmenting the tree', async t => {
   const f = await project(t);
   for (let i = 0; i < 3; i++) await f.put('views/Extra' + i + '.vue', '<template>Extra</template>');
@@ -736,4 +784,136 @@ test('supporting non-page files can attach to pages and modules without gaining 
   const mod = snapshot.nodes.find(n => n.kind === 'module');
   assert.equal(mod.evidenceIds.length, 1);
   assert.equal(toCompactTree(snapshot).nodes.find(n => n.id === mod.id).fileCount, 3);
+});
+
+test('incremental aliases restore only the selected retire target, report usage once, and leave other bindings intact', async t => {
+  const f = await project(t);
+  f.fixture.usage = { inputTokens: 120, outputTokens: 30 };
+  f.fixture.response = ({ id }) => ({ id, outcome: 'changed', items: [
+    { targetKey: 'video', role: 'other' }, { targetKey: 'live', role: 'page_entry' },
+  ] });
+  const first = await f.build();
+  assert.equal(first.audit.requests, 2);
+  assert.equal(first.audit.totalTokens, 300);
+  const original = first.snapshot.nodes.find(n => n.name === 'Video');
+  assert.equal(toCompactTree(first.snapshot).totalFileCount, 1);
+  await f.put('views/Live.vue', '<template>Panel</template>');
+  f.fixture.response = ({ id, previous }) => {
+    const leaf = previous.find(p => p.kind === 'page');
+    assert.ok(leaf.id.length < 10);
+    return { id, outcome: 'changed', retire: [leaf.id] };
+  };
+  const plan = await f.engine.planUpdate(f.root, f.id, first.snapshot.version);
+  const result = await f.update();
+  assert.equal(plan.estimatedChars, result.audit.inputChars);
+  assert.ok(result.audit.inputChars < 3000);
+  assert.equal(result.snapshot.nodes.length, 1);
+  assert.equal(result.snapshot.nodes[0].id, original.id);
+  assert.equal(result.snapshot.evidence.length, 1);
+});
+
+test('cancelled incremental classification resumes its added node and can be undone', async t => {
+  const f = await project(t);
+  const { snapshot } = await f.build();
+  for (let i = 0; i < 37; i++) await f.put('views/New' + i + '.vue', '<template>Live</template>');
+  const controller = new AbortController();
+  let step = 0;
+  f.fixture.during = () => { if (++step === 2) controller.abort(); };
+  f.fixture.response = ({ id }, req) => step === 1 && id === 1
+    ? { id, outcome: 'changed', role: 'page_entry', newNode: {
+      parentKey: req.skeleton.nodes.find(n => n.kind === 'module').key, kind: 'page', name: 'New page',
+    } } : { id, outcome: 'no_op' };
+  const plan = await f.engine.planUpdate(f.root, f.id, snapshot.version);
+  await assert.rejects(f.engine.applyIncrementalUpdate(f.root, f.id, snapshot.version, plan.scope, {}, controller.signal),
+    { name: 'AbortError' });
+  assert.equal((await f.read()).version, 1);
+  assert.equal((await f.store.readDraft(f.root, f.id)).next, 1);
+  const resumed = await f.update();
+  assert.equal(step, 3);
+  assert.ok(resumed.snapshot.nodes.some(n => n.name === 'New page'));
+  const restored = await f.store.undoSnapshot(f.root, f.id, { expectedVersion: 2 });
+  assert.ok(!restored.nodes.some(n => n.name === 'New page'));
+});
+
+test('renderer facts override model page guesses and dynamic and ambiguous entries never produce direct preview', async t => {
+  const f = await project(t);
+  await f.put('router.ts', "export default [{path:'/live/:id', component:()=>import('./views/Live.vue')}]");
+  await f.put('main.ts', "import {app} from 'electron'; app.whenReady().then(boot)");
+  await f.put('service.go', 'package main\nfunc main(){ http.ListenAndServe(":80", nil) }');
+  await f.put('DownloadCard.tsx', 'export const DownloadCard = () => <button>save</button>');
+  f.fixture.response = ({ id }) => ({ id, outcome: 'changed', role: 'page_entry', targetKey: 'live' });
+  const { snapshot } = await f.build();
+  const tree = toCompactTree(snapshot);
+  const page = tree.nodes.find(n => n.name === 'Live');
+  assert.equal(page.previewTarget, undefined);
+  assert.equal(page.ui.pageCount, 1);
+  assert.equal(page.ui.previewState, 'dynamic_params');
+  assert.deepEqual(page.ui.dynamicRouteCandidates[0].dynamicParams, ['id']);
+  assert.equal(tree.nodes.find(n => n.name === 'Video').ui.pageCount, 1);
+  await f.put('router.ts', "export default [{path:'/live', component:()=>import('./views/Live.vue')}]");
+  const changed = await f.check();
+  assert.ok(changed.modified.includes('views/Live.vue'));
+  f.fixture.response = ({ id }, req) => ({ id, outcome: 'changed', role: 'page_entry',
+    targetKey: req.skeleton.nodes.find(n => n.kind === 'page').key });
+  const updated = await f.update();
+  assert.equal(updated.snapshot.nodes.find(n => n.name === 'Live').previewTarget.file, 'views/Live.vue');
+});
+
+test('quick checks reuse unchanged fingerprints but an edited source still requires classification', async t => {
+  const f = await project(t);
+  const { snapshot } = await f.build();
+  const scanner = createModuleMapScanner({ execReadonly: async () => { throw Error('no cli'); } });
+  const same = await scanner.checkChanges(f.root, snapshot.baseline, { mode: 'quick' });
+  assert.equal(same.reusedFiles, 1);
+  assert.deepEqual(same.modified, []);
+  await f.put('views/Live.vue', '<template>View</template>');
+  const edited = await scanner.checkChanges(f.root, snapshot.baseline, { mode: 'quick' });
+  assert.deepEqual(edited.modified, ['views/Live.vue']);
+  assert.equal(edited.reusedFiles, 0);
+  assert.equal(f.calls.length, 2);
+});
+
+test('explicit Go registrations share one API summary and pure server files do not imply a page', async t => {
+  const f = await project(t);
+  await f.put('worker.go', 'package main\nfunc main(){ http.ListenAndServe(":80",nil) }');
+  await f.put('server.go', 'package admin\nfunc bind(){ mux.HandleFunc("GET /orders", list) }');
+  f.fixture.response = ({ id, file }) => file.endsWith('.go')
+    ? { id, outcome: 'changed', targetKey: 'live', role: 'page_entry' } : { id, outcome: 'no_op' };
+  const { snapshot } = await f.build();
+  const tree = toCompactTree(snapshot);
+  assert.equal(tree.nodes.filter(n => n.kind === 'api_summary').length, 1);
+  assert.equal(tree.nodes.find(n => n.kind === 'api_summary').api.endpointCount, 1);
+  assert.equal(tree.nodes.find(n => n.name === 'Video').ui, undefined);
+  assert.equal(tree.nodes.find(n => n.name === 'Live').kind, 'feature');
+  assert.equal(tree.totalFileCount, 2);
+  assert.deepEqual(tree.coverage.unassignedPages.map(page => page.file), ['views/Live.vue']);
+  await rm(join(f.root, 'server.go'));
+  assert.ok(!(await f.update()).snapshot.nodes.some(n => n.kind === 'api_summary'));
+});
+
+test('a thousand pages retain distinct entry directories and leave room for backend evidence', t => {
+  const sample = {
+    apps: [{ id: 'demo', root: '.', kind: 'frontend' }],
+    entries: Array.from({ length: 1000 }, (_, i) => ({
+      file: 'frontend/src/pages/area-' + String(Math.floor(i / 5)).padStart(4, '0') + '/Example' + i + '.tsx',
+      appRoot: '.', role: 'page_entry', title: '示例页面' + i, route: '/example/' + i, exports: ['Example' + i],
+    })),
+  };
+  // Record local timings for comparison without tying correctness to machine speed.
+  const elapsed = [];
+  let summary;
+  for (let i = 0; i < 5; i++) {
+    const start = performance.now();
+    summary = buildGlobalSummary(sample);
+    elapsed.push(performance.now() - start);
+  }
+  const median = elapsed.sort((a, b) => a - b)[2];
+  t.diagnostic('1000 pages, median ' + median.toFixed(3) + ' ms, ' + summary.keyEntries.length + ' entries');
+  assert.ok(summary.keyEntries.length > 0);
+  assert.equal(new Set(summary.keyEntries.map(item => item.file.split('/').at(-2))).size, summary.keyEntries.length);
+  sample.entries.push({ file: 'server/payments.go', appRoot: '.', role: 'service', serviceImplementation: true });
+  const mixed = buildGlobalSummary(sample);
+  assert.ok(JSON.stringify(mixed).length <= 18000);
+  assert.ok(mixed.keyEntries.some(row => row.backend && row.file === 'server/payments.go'));
+  assert.ok(mixed.keyEntries.some(row => row.role === 'page_entry'));
 });

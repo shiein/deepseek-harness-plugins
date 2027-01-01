@@ -158,8 +158,11 @@ export function createModuleMapRoutes(ctx, deps = {}) {
       if (!snapshot || snapshot.version !== requirePositiveInt(body.expectedVersion, 'expectedVersion')) {
         throw moduleMapError('version_conflict', '地图已更新，请重新打开。', 409);
       }
-      const { items } = await scanner.getNodeFiles(snapshot, requireNonEmptyString(body.nodeId, 'nodeId'),
-        { file: requireNonEmptyString(body.file, 'file'), limit: 1 });
+      const file = requireNonEmptyString(body.file, 'file');
+      // Directory rows without an owner are restricted to the stored static index.
+      const items = body.unassigned === true
+        ? (snapshot.coverage?.unassignedPages ?? []).filter(page => page.file === file && page.kind === 'page').slice(0, 1)
+        : (await scanner.getNodeFiles(snapshot, requireNonEmptyString(body.nodeId, 'nodeId'), { file, limit: 1 })).items;
       const [entry] = await scanner.verifyEvidenceBatch(realRoot, items, {}, signal);
       if (!entry?.verification?.fileExists) throw moduleMapError('invalid_request', '文件已失效，请检查更新。', 404);
       return deps.openFile({ projectPath: realRoot, file: entry.file });

@@ -17,6 +17,7 @@ import {
   baselineFingerprint,
   checkInstructionSafety,
   DEFAULT_NODE_FILES_LIMIT,
+  MAX_API_ENDPOINTS_PER_FILE,
   MAX_NODE_FILES_LIMIT,
   moduleMapError,
 } from './module-map-schema.js';
@@ -85,6 +86,8 @@ const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A
 const QUOTED_SECRET_RE = /((?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)(["'`])[^"'`\n]{4,}\2/gi;
 const CONFIG_SECRET_RE = /^(\s*-?\s*["']?[\w.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)\S.*$/gim;
 const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
+const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const LONG_STRING_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
@@ -96,7 +99,9 @@ function defaultSecretPath(path) {
 
 function defaultRedact(text) {
   return String(text)
-    .replace(PRIVATE_KEY_RE, '***')
+    .replace(PRIVATE_KEY_RE, value => value.replace(/[^\r\n]+/g, '***'))
+    .replace(BEARER_TOKEN_RE, 'Bearer ***')
+    .replace(LONG_STRING_LITERAL_RE, '$1***$1')
     .replace(URL_PASSWORD_RE, '$1***@')
     .replace(TOKEN_SHAPE_RE, '***')
     .replace(QUOTED_SECRET_RE, '$1"***"')
@@ -166,7 +171,7 @@ async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileB
     stream.on('end', resolvePromise);
   });
   const after = await stat(path);
-  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || size !== before.size) {
+  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || size !== before.size) {
     const error = new Error('file changed while it was being fingerprinted');
     error.code = 'ESTALE';
     throw error;
@@ -175,6 +180,7 @@ async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileB
     sha256: hash.digest('hex'),
     size,
     mtimeMs: after.mtimeMs,
+    ctimeMs: after.ctimeMs,
     sample: Buffer.concat(captured).toString('utf8'),
   };
 }
@@ -210,7 +216,8 @@ function classifyRole(rel, sample = '') {
     || /\b(createRouter|createWebHistory|<Route\b|path\s*:\s*['"]|route\()\b/i.test(sample)) return 'route';
   if (/(^|\/)(pages|views|screens)\//.test(path) && !/(^|\/)components?\//.test(path) && SOURCEish_RE.test(name)) return 'page_entry';
   if (/\.(?:proto|thrift)$/.test(name) || /(?:controller|resource|endpoint|handler|api)[-_.\/]/.test(path)
-    || /\b(@(?:Get|Post|Put|Delete|Patch|RequestMapping)|app\.(?:get|post|put|delete|patch)|router\.(?:get|post|put|delete|patch)|http\.Handle)\b/.test(sample)) return 'api';
+    || /\b(@(?:Get|Post|Put|Delete|Patch|RequestMapping)|app\.(?:get|post|put|delete|patch)|router\.(?:get|post|put|delete|patch)|http\.Handle)\b/.test(sample)
+    || /\.HandleFunc\s*\(/.test(sample)) return 'api';
   if (/(?:service|repository|dao|mapper|usecase|interactor|provider|client)[-_.\/]/.test(path)
     || /\b(class\s+\w+Service|interface\s+\w+Service|func\s+\w+Service|def\s+\w+service)\b/i.test(sample)) return 'service';
   if (MANIFEST_NAMES.has(basename(rel)) || /\.(?:ya?ml|toml|xml|json|conf|ini|properties)$/i.test(name)
@@ -287,12 +294,28 @@ function excerptFor(sample, role, redact, metadata, previous) {
       if (previous.groups[i] !== groups[i]) changed.push(i);
     }
     if (changed.length) {
-      const selected = [...new Set([changed[0], changed.at(-1)])];
-      return selected.map(group => {
+      const middle = changed[Math.floor((changed.length - 1) / 2)];
+      const selected = [...new Set([changed[0], middle, changed.at(-1)])].slice(0, 3);
+      const budget = Math.max(90, Math.floor(380 / selected.length));
+      const fragment = (group) => {
         const offset = group * width;
-        return lines.slice(offset, offset + width).map((line, i) => (offset + i + 1) + '| ' + line)
-          .join('\n').slice(0, Math.floor(1200 / selected.length));
-      }).join('\n');
+        const rows = [];
+        let used = 0;
+        const indices = lines.slice(offset, offset + width).map((_, i) => offset + i);
+        const rank = line => /^\s*(?:\/\/|\*|#|$)/.test(line) ? 2
+          : /\b(?:path|route|component|export|function|class|HandleFunc|Mapping|router)\b/i.test(line) ? 0 : 1;
+        indices.sort((a, b) => rank(lines[a]) - rank(lines[b]));
+        for (const index of indices) {
+          const text = lines[index].length > 140 ? `${lines[index].slice(0, 140)}…` : lines[index];
+          const row = `${index + 1}| ${text}`;
+          if (rows.length > 0 && used + row.length + 1 > budget) break;
+          rows.push(used + row.length + 1 > budget ? `${row.slice(0, Math.max(8, budget - used - 1))}…` : row);
+          used += rows.at(-1).length + 1;
+          if (used >= budget) break;
+        }
+        return rows.join('\n');
+      };
+      return selected.map(fragment).filter(Boolean).join('\n…\n');
     }
   }
   const needles = {
@@ -386,6 +409,237 @@ function extractExports(sample) {
   return found.sort((a, b) => a.index - b.index).map((item) => item.name).slice(0, 5);
 }
 
+function routeParams(route) {
+  const found = [];
+  for (const pattern of [/:([A-Za-z_$][\w$]*)/g, /\$\{([A-Za-z_$][\w$]*)\}/g, /\[([A-Za-z_$][\w$-]*)\]/g]) {
+    for (const match of String(route ?? '').matchAll(pattern)) {
+      if (!found.includes(match[1])) found.push(match[1]);
+    }
+  }
+  return found.slice(0, 6);
+}
+
+function uiKindForName(name, routed = false) {
+  const lower = String(name ?? '').toLowerCase();
+  if (/dialog|modal|drawer|popover|popup/.test(lower)) return 'dialog';
+  if (/panel/.test(lower)) return 'panel';
+  if (/mainprocess|main_window|browserwindow|electronmain/.test(lower)) return 'main_process';
+  if (/(?:Page|Screen)$/.test(name)) return 'page';
+  if (/service|server|worker|daemon|controller|handler|repository|mapper|dao/.test(lower)) return 'service';
+  if (/button|card|icon|input|table|toolbar|sidebar|header|footer|widget|item|cell|badge|download/.test(lower)) return 'component';
+  if (routed) return 'page';
+  return 'component';
+}
+
+function importName(path) {
+  const base = basename(String(path ?? '').replace(/[?#].*$/, '')).replace(/\.[^.]+$/, '');
+  const cleaned = base.replace(/[^A-Za-z0-9_$]+(.)?/g, (_, ch) => ch ? ch.toUpperCase() : '');
+  if (!cleaned) return undefined;
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
+// Resolve only local imports that actually occur in the scan. Never follow an alias
+// to disk or execute a bundler. A router is evidence of a mount, not another page.
+function linkPageMounts(records, redact) {
+  const paths = new Set(records.map(item => item.rel));
+  const byFile = new Map();
+  for (const { rel, sample } of records) {
+    if (!/\.(?:[cm]?[jt]sx?|vue)$/i.test(rel) || !/(?:<\w|component\s*:)/.test(sample)) continue;
+    const text = defaultRedact(redact(sample, extname(rel).toLowerCase()));
+    const imports = new Map();
+    const bind = (name, path, lazy, symbol) => {
+      if (!name) return;
+      const specifier = path.split(/[?#]/)[0];
+      let base;
+      if (/^\.\.?\//.test(specifier)) base = posixPath(join(dirname(rel), specifier));
+      else if (specifier.startsWith('@/') && !specifier.split('/').includes('..')) {
+        // The conventional Vue alias is local to the importing source tree.
+        const parts = rel.split('/');
+        const src = parts.lastIndexOf('src');
+        if (src < 0) return;
+        base = parts.slice(0, src + 1).join('/') + '/' + specifier.slice(2);
+      } else return;
+      const stem = base.replace(/\.jsx?$/, '');
+      const target = [base, ...['.tsx', '.jsx', '.vue', '.ts', '.js', '.svelte', '/index.tsx', '/index.jsx', '/index.vue']
+        .map(suffix => stem + suffix)].find(file => paths.has(file));
+      if (target) imports.set(name, { target, lazy, symbol });
+    };
+    for (const m of text.matchAll(/\bimport\s+([A-Z][\w$]*|\{[^}]{1,1800}\})\s+from\s*['"]([^'"]+)['"]/g)) {
+      for (const pair of m[1].replace(/[{}]/g, '').split(',')) {
+        const [original, alias] = pair.trim().split(/\s+as\s+/);
+        bind(alias || original, m[2], false, original);
+      }
+    }
+    for (const m of text.matchAll(/\b(?:const|let|var)\s+([A-Z][\w$]*)\s*=\s*(?:React\.)?lazy\(\s*\(\)\s*=>\s*import\(\s*['"]([^'"]+)['"]/g)) {
+      bind(m[1], m[2], true, m[1]);
+    }
+    const mounted = new Set();
+    const mount = (name, rawRoute, conditional) => {
+      const ref = imports.get(name);
+      if (!ref) return;
+      const route = cleanInlineText(rawRoute, 160);
+      if (!route && (mounted.has(name) || uiKindForName(name) !== 'page')) return;
+      const entry = { name: ref.symbol, ...(ref.lazy ? { lazy: true } : {}),
+        ...(conditional ? { conditional: true } : {}), ...(route ? { route } : {}) };
+      if (!byFile.has(ref.target)) byFile.set(ref.target, []);
+      const list = byFile.get(ref.target);
+      if (list.length < 64 && !list.some(x => x.name === entry.name && x.route === route)) list.push(entry);
+      mounted.add(name);
+    };
+    for (const m of text.matchAll(/\bpath\s*:\s*['"]([^'"]+)['"][^{}]{0,260}?\bcomponent\s*:\s*(?:\(\)\s*=>\s*import\(\s*['"]([^'"]+)['"]\)|([A-Za-z_$][\w$]*))/g)) {
+      const name = m[3] || importName(m[2]);
+      if (m[2]) bind(name, m[2], true, name);
+      mount(name, m[1], false);
+    }
+    for (const m of text.matchAll(/<Route\b[^>]{0,360}?\bpath\s*=\s*['"]([^'"]+)['"][^>]{0,360}?(?:element|component)\s*=\s*\{?\s*<?([A-Z][\w$]*)/g)) {
+      mount(m[2], m[1], false);
+    }
+    for (const m of text.matchAll(/<([A-Z][\w$]*)\b/g)) {
+      mount(m[1], undefined, /(?:&&|\?|\bif\b|\bcase\b)\s*[^;\n]*$/.test(text.slice(Math.max(0, m.index - 120), m.index)));
+    }
+  }
+  return byFile;
+}
+
+function extractUiEntries(file, sample, mounts, embedded) {
+  const facts = [];
+  const seen = new Set();
+  const add = (kind, info = {}) => {
+    const name = cleanInlineText(info.name, 80);
+    const route = cleanInlineText(info.route, 160);
+    const line = Number.isInteger(info.line) && info.line > 0 ? info.line : undefined;
+    const key = [kind, name ?? '', route ?? ''].join('\0');
+    if (seen.has(key) || facts.length >= 16) return;
+    seen.add(key);
+    facts.push({
+      kind,
+      ...(name ? { name, symbol: name } : {}),
+      ...(route ? { route } : {}),
+      ...(line ? { line } : {}),
+      ...(info.lazy === true ? { lazy: true } : {}),
+      ...(info.conditional === true ? { conditional: true } : {}),
+      ...(info.embedded === true ? { embedded: true } : {}),
+      ...(info.realEntry === true ? { realEntry: true } : {}),
+      ...(route && routeParams(route).length ? { dynamicParams: routeParams(route) } : {}),
+      evidence: 'static',
+    });
+  };
+
+  const text = String(sample ?? '');
+  const lowerFile = file.toLowerCase();
+  const isFrontendSource = /\.(?:[cm]?[jt]sx?|vue|svelte|html?|astro|mdx)$/i.test(file);
+
+  if (isFrontendSource) {
+    const declarations = new Map();
+    if (/\.[jt]sx$/i.test(file) || /<\w+[\s/>]/.test(text)) {
+      for (const m of text.matchAll(/\b(?:function|class|const)\s+([A-Z][A-Za-z0-9_$]*)\b/g)) {
+        if (!declarations.has(m[1])) declarations.set(m[1], lineOfMatch(text, m.index));
+      }
+    }
+    for (const mount of mounts) {
+      add('page', { ...mount, line: declarations.get(mount.name) ?? 1, realEntry: true });
+    }
+    for (const [name, line] of declarations) {
+      const kind = uiKindForName(name);
+      if (kind === 'page') {
+        if (!mounts.length && !/\blazy\s*\(/.test(text.split('\n')[line - 1] ?? '')) {
+          add(kind, { name, line, realEntry: true });
+        }
+      } else if (['panel', 'dialog'].includes(kind) || name === importName(basename(file)) || text.includes('<' + name)) {
+        add(kind, { name, line });
+      }
+    }
+
+    if (!facts.some(x => x.kind === 'page') && !/(?:^|\/)(?:routes?|router|menu|navigation)\.[jt]sx?$/i.test(file) && /(?:^|\/)(?:pages|views|screens)\//.test(lowerFile)
+      && !/(?:^|\/)components?\//.test(lowerFile) && /\.(?:vue|svelte|[jt]sx|astro|mdx)$/i.test(file)) {
+      const name = importName(basename(file)) ?? extractRegistered(text);
+      const kind = uiKindForName(name, true);
+      add(kind, { name, line: declarations.get(name) ?? 1, realEntry: kind === 'page' });
+    }
+
+    if (/\.html?$/i.test(file) && /(?:<!doctype\s+html|<html[\s>])/i.test(text)) {
+      const shell = /<div\s+id=["'](?:app|root)["']\s*>\s*<\/div>/i.test(text) && /<script\b[^>]*type=["']module["']/i.test(text);
+      add(shell ? 'app_bootstrap' : 'page', {
+        name: extractTitle(text) ?? importName(basename(file)), line: 1, realEntry: true,
+      });
+    }
+
+    if (/(?:\bapp\.whenReady\s*\(|\bBrowserWindow\b|\bprocess\.type\b|createRoot\(|\.render\s*\(\s*<)/.test(text)
+      && /(?:^|\/)(?:main|index|app|electron-main)\.[cm]?[jt]sx?$/i.test(file)) {
+      add(/createRoot\(|\.render\s*\(\s*</.test(text) ? 'app_bootstrap' : 'main_process', {
+        name: importName(basename(file)), line: 1, realEntry: true,
+      });
+    }
+  }
+
+  if (/\.go$/i.test(file)) {
+    const embedRe = /\/\/go:embed\s+([^\n]+)/g;
+    const servesEmbedded = /\bembed\.FS\b|http\.FileServer\s*\(|fs\.Sub\s*\(/.test(text);
+    for (const match of text.matchAll(embedRe)) {
+      if (!servesEmbedded || !embedded) continue;
+      add('embedded_ui', {
+        name: cleanInlineText(match[1].trim().split(/\s+/)[0], 80) ?? 'embedded assets',
+        line: lineOfMatch(text, match.index ?? 0), embedded: true, realEntry: true,
+      });
+    }
+    if (/\bfunc\s+main\s*\(/.test(text) && /(?:http\.ListenAndServe|\.Run\s*\(|grpc\.NewServer)/.test(text)) {
+      add('service', { name: 'main', line: lineOfMatch(text, text.search(/\bfunc\s+main\s*\(/)), realEntry: true });
+    }
+  }
+
+  return facts;
+}
+
+function extractApiEndpoints(file, sample) {
+  const text = String(sample ?? '').replace(/^\s*\/\/.*$/gm, line => line.replace(/[^\n]/g, ' '));
+  const endpoints = [];
+  const seen = new Set();
+  const add = (method, path, index, framework, handler) => {
+    const cleanPath = cleanInlineText(path, 160);
+    if (!cleanPath || !cleanPath.startsWith('/')) return;
+    const normalizedMethod = String(method ?? '').toUpperCase().replace(/^ALL$/, '*') || '*';
+    const key = `${normalizedMethod}\0${cleanPath}\0${index}`;
+    if (seen.has(key) || endpoints.length >= MAX_API_ENDPOINTS_PER_FILE) return;
+    seen.add(key);
+    endpoints.push({
+      method: normalizedMethod,
+      path: cleanPath,
+      line: lineOfMatch(text, index),
+      framework,
+      ...(handler ? { handler: cleanInlineText(handler, 80) } : {}),
+      evidence: 'static',
+    });
+  };
+
+  const nodeRe = /\b(?:app|router|server|fastify|koa|hono|[A-Za-z_$][\w$]*(?:Router|Route|Controller))\.(get|post|put|patch|delete|all|use)\s*\(\s*['"`]([^'"`]+)['"`]/gi;
+  if (/\.[cm]?[jt]s$/i.test(file) && !/\b(?:vue-router|react-router|axios\.create)\b/.test(text)) for (const match of text.matchAll(nodeRe)) add(match[1], match[2], match.index ?? 0, 'node');
+
+  const springRe = /@(Get|Post|Put|Patch|Delete|Request)Mapping\s*(?:\(\s*(?:value\s*=\s*)?(?:\{\s*)?['"]([^'"]+)['"])?/gi;
+  if (/\.(java|kt)$/i.test(file)) for (const match of text.matchAll(springRe)) {
+    add(match[1] === 'Request' ? '*' : match[1], match[2] ?? '/', match.index ?? 0, 'spring');
+  }
+
+  const goMuxRe = /\b(\w+)\.HandleFunc\s*\(\s*"(?:(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS|CONNECT|TRACE)\s+)?([^"]+)"\s*,\s*([A-Za-z_$][\w$.]*)(?:\s*\)\s*\.Methods\s*\(\s*"([A-Z, ]+)"\s*\))?/g;
+  if (/\.go$/i.test(file)) for (const match of text.matchAll(goMuxRe)) {
+    const methods = (match[2] || match[5] || '*').split(',').map(item => item.trim()).filter(Boolean);
+    for (const method of methods) add(method, match[3], match.index, match[5] ? 'go_mux' : 'go_net_http', match[4]);
+  }
+
+  const goFrameworkRe = /\.(GET|POST|PUT|PATCH|DELETE|Any)\s*\(\s*"([^"]+)"\s*,\s*([A-Za-z_$][\w$.]*)/g;
+  if (/\.go$/i.test(file)) for (const match of text.matchAll(goFrameworkRe)) add(match[1], match[2], match.index ?? 0, 'go_framework', match[3]);
+
+  const flaskRe = /@(?:app|router|bp|blueprint|api)\.(get|post|put|patch|delete|route)\s*\(\s*['"]([^'"]+)['"]/gi;
+  if (/\.py$/i.test(file)) for (const match of text.matchAll(flaskRe)) add(match[1] === 'route' ? '*' : match[1], match[2], match.index ?? 0, 'python');
+
+  return endpoints.sort((a, b) => (a.line ?? 0) - (b.line ?? 0));
+}
+
+function hasServiceImplementation(file, sample, endpoints) {
+  if (endpoints.length > 0) return true;
+  if (/\.(?:go|java|kt|cs|py|rb|php|rs)$/i.test(file) && /(?:\bhttp\.ListenAndServe\s*\(|@(?:SpringBootApplication|Service|RestController|Controller)\b|createServer\s*\(|grpc\.)/.test(sample)) return true;
+  return /(?:express\s*\(|fastify\s*\(|new\s+(?:Hono|Koa)\s*\(|createServer\s*\()/.test(sample) && /\.(?:[cm]?[jt]s)$/i.test(file);
+}
+
 function firstKeyDeclaration(sample) {
   const patterns = [
     /\b(?:class|interface|struct|enum|trait)\s+[A-Za-z_$][\w$]{0,80}(?:\s+(?:extends|implements)\s+[^{]+)?/,
@@ -430,7 +684,7 @@ function clueFields(file, role, sample, redact) {
   };
 }
 
-function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
+function makeEntry(file, appRoot, role, sample, redact, metadata, previous, mounts, embedded) {
   // A configuration file supplies structure, never literal settings or connection strings.
   if (/\.(?:json|ya?ml|toml|ini|conf|xml|properties)$/i.test(file)) {
     const keys = [...new Set(sample.match(/\b(?:name|dependencies|scripts|routes?|proxy|server|listen|upstream|gateway|services?|jobs?|tasks?|schedulers?|consumers?|plugins?)\b/gi) ?? [])];
@@ -444,6 +698,10 @@ function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
   const rawRoute = extractRoute(sample);
   const route = rawRoute === undefined ? undefined : cleanInlineText(rawRoute, 240);
   const registered = extractRegistered(sample);
+  const safeSample = defaultRedact(redact(String(sample)));
+  const uiEntries = extractUiEntries(file, safeSample, mounts, embedded);
+  const apiEndpoints = extractApiEndpoints(file, safeSample);
+  const serviceImplementation = hasServiceImplementation(file, safeSample, apiEndpoints);
   let line;
   if (registered) {
     const at = sample.indexOf(registered);
@@ -462,6 +720,9 @@ function makeEntry(file, appRoot, role, sample, redact, metadata, previous) {
     ...(registered === undefined ? {} : { symbol: registered }),
     ...(route === undefined ? {} : { route }),
     ...(registered === undefined ? {} : { registered }),
+    ...(uiEntries.length ? { uiEntries } : {}),
+    ...(apiEndpoints.length ? { apiEndpoints } : {}),
+    ...(serviceImplementation ? { serviceImplementation: true } : {}),
     ...clues,
   };
 }
@@ -634,6 +895,19 @@ function affectedNodesForPaths(snapshot, paths) {
   return [...affected].sort();
 }
 
+const STRUCTURAL_DIR_NAMES = new Set([
+  'src', 'source', 'app', 'apps', 'web', 'frontend', 'client', 'server', 'backend', 'main',
+  'package', 'packages', 'module', 'modules', 'pages', 'page', 'views', 'view', 'screens', 'screen',
+  'components', 'component', 'ui', 'lib', 'libs', 'internal', 'pkg', 'services', 'service',
+]);
+
+function businessAreaFor(path, appRoot) {
+  const normalized = posixPath(path);
+  const prefix = appRoot && appRoot !== '.' && normalized.startsWith(`${appRoot}/`) ? normalized.slice(appRoot.length + 1) : normalized;
+  const segments = posixPath(dirname(prefix)).split('/').filter((part) => part && part !== '.');
+  return segments.find((part) => !STRUCTURAL_DIR_NAMES.has(part.toLowerCase()))?.toLowerCase() ?? '';
+}
+
 function pairUniqueRenames(added, deleted, currentFiles, baselineFiles) {
   const addedCount = new Map();
   const destination = new Map();
@@ -658,7 +932,8 @@ function pairUniqueRenames(added, deleted, currentFiles, baselineFiles) {
     const to = destination.get(hash);
     if (!to || !remainingAdded.has(to) || !remainingDeleted.has(from)) continue;
     if (baselineFiles[from].appRoot !== currentFiles[to].appRoot ||
-        baselineFiles[from].role !== currentFiles[to].role || extname(from) !== extname(to)) continue;
+        baselineFiles[from].role !== currentFiles[to].role || extname(from) !== extname(to)
+        || businessAreaFor(from, baselineFiles[from].appRoot) !== businessAreaFor(to, currentFiles[to].appRoot)) continue;
     renamed.push({ from, to });
     remainingAdded.delete(to);
     remainingDeleted.delete(from);
@@ -753,6 +1028,20 @@ export function createModuleMapScanner(deps = {}) {
       }
       try {
         if (await realpath(item.full) !== item.full) throw new Error('File changed');
+        // Focus checks are advisory. Never reuse metadata for planning or publishing.
+        const prior = options.quick && options.previous?.[item.rel];
+        if (prior?.ctimeMs && !prior.hasEmbed && noiseCategory !== 'manifests') {
+          const info = await lstat(item.full);
+          if (info.isFile() && prior.ctimeMs === info.ctimeMs && prior.mtimeMs === info.mtimeMs
+            && prior.size === info.size && info.size <= limits.maxSingleFileBytes) {
+            totalBytes += info.size;
+            if (totalBytes <= limits.maxTotalBytes) return { ...item, ...prior, sample: '', reused: true };
+            byteCapHit = true;
+            scanState = 'truncated';
+            uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
+            return null;
+          }
+        }
         const fingerprint = await hashStable(item.full, limits.maxSingleFileBytes);
         if (fingerprint.sample.includes('\0')) {
           uncovered.push({ path: item.rel, reason: 'binary_file' });
@@ -779,7 +1068,45 @@ export function createModuleMapScanner(deps = {}) {
     });
     for (const rel of skippedForSecret) uncovered.push({ path: rel, reason: 'secret_file_excluded' });
 
+    // Go projects can serve a prebuilt index from an otherwise excluded
+    // directory. Read only that file, under the same path and size checks.
+    const embedOwners = new Map();
+    const htmlSources = new Set(records.filter(x => x && /\.html?$/i.test(x.rel)).map(x => x.sha256));
+    const presentPaths = new Set(records.filter(Boolean).map(item => item.rel));
+    for (const item of records.filter(item => item && item.rel.endsWith('.go'))) {
+      for (const m of item.sample.matchAll(/^[ \t]*\/\/go:embed[ \t]+(?:all:)?(dist|build|out)(?:\/(?:\*|index\.html))?[ \t]*$/gm)) {
+        const rel = posixPath(join(dirname(item.rel), m[1], 'index.html'));
+        if (presentPaths.has(rel) || isSecretFile(rel)) continue;
+        if (presentPaths.size >= limits.maxFiles || rel.split('/').length - 1 > limits.maxDepth || byteCapHit) {
+          scanState = 'truncated';
+          continue;
+        }
+        const full = safeRelative(root, rel);
+        if (!full) continue;
+        throwIfAborted(signal);
+        try {
+          if ((await lstat(dirname(full))).isSymbolicLink() || !(await lstat(full)).isFile() || await realpath(full) !== full) continue;
+          const fingerprint = await hashStable(full, limits.maxSingleFileBytes);
+          if (fingerprint.sample.includes('\0') || !/<(?:!doctype\s+html|html[\s>])/i.test(fingerprint.sample)) continue;
+          totalBytes += fingerprint.size;
+          if (totalBytes > limits.maxTotalBytes) {
+            byteCapHit = true;
+            scanState = 'truncated';
+            uncovered.push({ path: rel, reason: 'max_bytes_exceeded' });
+            continue;
+          }
+          if (!htmlSources.has(fingerprint.sha256)) records.push({ full, rel, ...fingerprint });
+          presentPaths.add(rel);
+          embedOwners.set(item.rel, rel);
+        } catch (error) {
+          if (error.code === 'ENOENT') continue;
+          uncovered.push({ path: rel, reason: 'embedded_index_unreadable' });
+          scanState = compareScanState(scanState, 'skipped');
+        }
+      }
+    }
     const present = records.filter(Boolean);
+    const linked = options.fingerprintsOnly || options.quick ? new Map() : linkPageMounts(present, redactSecrets);
     const apps = buildApps(present);
     const files = {};
     const entries = [];
@@ -788,23 +1115,36 @@ export function createModuleMapScanner(deps = {}) {
     ]);
     for (const item of present) {
       throwIfAborted(signal);
+      if (item.reused) {
+        files[item.rel] = { ...options.previous[item.rel], appRoot: appRootFor(item.rel, apps) };
+        continue;
+      }
       const role = classifyRole(item.rel, item.sample);
       const appRoot = appRootFor(item.rel, apps);
       files[item.rel] = {
         sha256: item.sha256,
         size: item.size,
         mtimeMs: item.mtimeMs,
+        ctimeMs: item.ctimeMs,
+        ...(item.rel.endsWith('.go') && item.sample.includes('//go:embed') ? { hasEmbed: true } : {}),
         appRoot,
         role,
       };
       const previous = options.previous?.[item.rel];
-      if (previous?.sha256 === item.sha256 && previous.appRoot === appRoot) {
+      if (options.fingerprintsOnly || options.quick) {
+        if (previous?.mountHash) files[item.rel].mountHash = previous.mountHash;
+        continue;
+      }
+      const mounts = linked.get(item.rel) ?? [];
+      const embedded = embedOwners.get(item.rel);
+      if (mounts.length || embedded) files[item.rel].mountHash = sha256Text(JSON.stringify([mounts, embedded]));
+      if (previous?.sha256 === item.sha256 && previous.appRoot === appRoot && previous.mountHash === files[item.rel].mountHash) {
         if (previous.groups) files[item.rel].groups = previous.groups;
         continue;
       }
       if (noiseCategoryFor(item.rel) === 'manifests') continue;
       const redact = text => redactSecrets(text, extname(item.rel).toLowerCase());
-      entries.push(makeEntry(item.rel, appRoot, role, item.sample, redact, files[item.rel], previous));
+      entries.push(makeEntry(item.rel, appRoot, role, item.sample, redact, files[item.rel], previous, mounts, embedded));
     }
     entries.sort((a, b) => (rolePriority.get(a.role) ?? 9) - (rolePriority.get(b.role) ?? 9)
       || a.file.split('/').length - b.file.split('/').length || a.file.localeCompare(b.file));
@@ -826,6 +1166,7 @@ export function createModuleMapScanner(deps = {}) {
       excluded: filteredSummary(filteredStats),
       fingerprint: baselineFingerprint(baseline),
       scannedAt: new Date(now()).toISOString(),
+      reusedFiles: present.filter(item => item.reused).length,
       limits: {
         maxFiles: limits.maxFiles,
         maxDepth: limits.maxDepth,
@@ -845,14 +1186,14 @@ export function createModuleMapScanner(deps = {}) {
       throw moduleMapError('invalid_request', 'a valid baseline with file fingerprints is required', 400);
     }
     const before = baseline.files;
-    const discovery = await discover(realRoot, { ...options.discovery, previous: before }, signal);
+    const discovery = await discover(realRoot, { ...options.discovery, previous: before, quick: options.mode === 'quick' }, signal);
     const current = discovery.baseline.files;
     const beforePaths = Object.keys(before);
     const currentPaths = Object.keys(current);
     const currentSet = new Set(currentPaths);
     const addedInitial = currentPaths.filter((path) => before[path] === undefined && noiseCategoryFor(path) === null).sort();
     const modified = currentPaths.filter(path => noiseCategoryFor(path) === null && before[path]
-      && (before[path].sha256 !== current[path].sha256 || before[path].appRoot !== current[path].appRoot)).sort();
+      && (before[path].sha256 !== current[path].sha256 || before[path].appRoot !== current[path].appRoot || before[path].mountHash !== current[path].mountHash)).sort();
     const complete = discovery.scanState === 'complete';
     const deletedInitial = [];
     if (complete) {
@@ -891,8 +1232,14 @@ export function createModuleMapScanner(deps = {}) {
       && (snapshotIdentity.vcs !== discovery.repoIdentity.vcs || snapshotIdentity.id !== discovery.repoIdentity.id));
 
     return {
+      reusedFiles: discovery.reusedFiles,
+      fingerprintVerified: !discovery.reusedFiles,
+      identityVerified: discovery.repoIdentity?.id !== 'unknown',
       mode: options.mode === 'quick' ? 'quick' : 'full',
       added: paired.added,
+      unresolved: (options.snapshot?.coverage?.uncovered ?? [])
+        .filter(item => item.reason === 'unresolved' && (paired.added.includes(item.path) || modified.includes(item.path)))
+        .map(item => item.path),
       modified,
       deleted: paired.deleted,
       renamed: paired.renamed,
@@ -901,7 +1248,7 @@ export function createModuleMapScanner(deps = {}) {
       identityConflict,
       scanState: discovery.scanState,
       uncovered: discovery.uncovered,
-      discovery,
+      ...(options.mode === 'quick' ? {} : { discovery }),
       deletionSafety: discovery.scanState === 'complete' ? 'complete' : 'deletions_suppressed_incomplete_scan',
       fingerprint: discovery.fingerprint,
     };
@@ -1017,13 +1364,19 @@ export function createModuleMapScanner(deps = {}) {
           status = 'located';
         }
         if (next.status === 'unchecked' && insufficientText) status = 'unchecked';
+        const evidenceLevel = matcher && symbolMatched
+          ? (lineIndex !== undefined ? 'symbol_line' : 'symbol')
+          : lineIndex !== undefined && lineExists ? 'line' : 'file';
         return {
           ...next,
           status,
           verification: {
             checkedAt,
             fileExists: true,
+            evidenceLevel,
+            lineChecked: lineIndex !== undefined,
             lineMatched,
+            symbolChecked: Boolean(matcher),
             ...(matcher ? { symbolMatched } : {}),
             ...(info.truncated ? { truncated: true } : {}),
           },

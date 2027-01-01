@@ -222,12 +222,16 @@ const QUOTED_SECRET_RE = new RegExp(`(${SECRET_KEY}[\\w.-]{0,40}["']?\\s*[:=]\\s
 const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,})\b/g;
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const LONG_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
 const EXCERPT_LINE_CHARS = 400;
 
 /** Blank out what looks like a credential before file text reaches the model. */
 function redactSecrets(text, ext) {
   let out = text
-    .replace(PRIVATE_KEY_RE, '***')
+    .replace(PRIVATE_KEY_RE, value => value.replace(/[^\r\n]+/g, '***'))
+    .replace(BEARER_RE, 'Bearer ***')
+    .replace(LONG_LITERAL_RE, '$1***$1')
     .replace(URL_PASSWORD_RE, '$1***@')
     .replace(TOKEN_SHAPE_RE, '***')
     .replace(QUOTED_SECRET_RE, '$1"***"');
@@ -260,11 +264,8 @@ function linesAroundHits(lines, keywords, maxLines) {
  */
 function excerptOf(rel, text, maxLines, keywords = []) {
   if (isSecretFile(rel)) return '';
-  // Clip first: the redaction patterns must only ever see short lines.
-  const clipped = text.split('\n')
-    .map((line) => (line.length > EXCERPT_LINE_CHARS ? `${line.slice(0, EXCERPT_LINE_CHARS)}…` : line))
-    .join('\n');
-  const lines = redactSecrets(clipped, extname(rel).toLowerCase()).split('\n');
+  const lines = redactSecrets(text, extname(rel).toLowerCase()).split('\n')
+    .map((line) => (line.length > EXCERPT_LINE_CHARS ? `${line.slice(0, EXCERPT_LINE_CHARS)}…` : line));
   const hit = keywords.length > 0 && lines.some((line) => {
     const lower = line.toLowerCase();
     return keywords.some((keyword) => lower.includes(keyword));
@@ -337,20 +338,24 @@ function keywordScore(rel, text, keywords) {
 async function buildProjectDigest(root, business) {
   const absoluteRoot = resolve(root);
   const absolute = await listProjectFiles(absoluteRoot);
+  const keywords = businessKeywords(business);
+  const searchTests = /(?:测试|用例|\b(?:tests?|spec|e2e)\b)/i.test(business);
+  const noise = /(?:^|\/)(?:__tests__|tests?|fixtures?|__mocks__|e2e)\/|(?:\.test|\.spec|_test)\.\w+$/i;
   // Forward slashes on every platform: the model and the node `files` lists speak POSIX paths.
-  const rels = absolute.map((file) => relative(absoluteRoot, file).split(sep).join('/'));
+  const rels = absolute.map((file) => relative(absoluteRoot, file).split(sep).join('/'))
+    .filter(rel => !isSecretFile(rel) && (searchTests || !noise.test(rel)));
   const ranked = rels
     .map((rel) => {
       const ext = extname(rel).toLowerCase();
       let score = TEXT_EXT.has(ext) ? 3 : -100;
       if (CANDIDATE_RE.test(rel)) score += 6;
+      if (TEXT_EXT.has(ext)) score += keywordScore(rel, '', keywords);
       score -= rel.split('/').length * 2;
       if (/(^|\/)(readme|package\.json|pom\.xml|build\.gradle|requirements\.txt)$/i.test(rel)) score += 4;
       return { rel, ext, score, match: 0 };
     })
     .filter((item) => item.score > -50)
     .sort((a, b) => b.score - a.score);
-  const keywords = businessKeywords(business);
   const texts = new Map();
   let scannedBytes = 0;
   for (const item of ranked.slice(0, MAX_SCANNED_FILES)) {
@@ -362,7 +367,24 @@ async function buildProjectDigest(root, business) {
     texts.set(item.rel, text);
     item.match = keywordScore(item.rel, text, keywords);
   }
-  const ordered = [...ranked].sort((a, b) => b.match - a.match || b.score - a.score);
+  // Resolve one explicit local import hop from each high-ranking hit. Only
+  // existing project files can be promoted; never evaluate import paths.
+  const byPath = new Map(ranked.map(item => [item.rel, item]));
+  const top = ranked.filter(item => item.match).sort((a, b) => b.match - a.match).slice(0, 12);
+  for (const source of top) {
+    const imports = /(?:\bfrom\s*|\b(?:import|require)\s*\(?\s*)['"](\.{1,2}\/[^'"]{1,220})['"]/g;
+    for (const m of texts.get(source.rel).matchAll(imports)) {
+      const stem = join(dirname(source.rel), m[1]).split(sep).join('/');
+      for (const suffix of ['', '.ts', '.tsx', '.js', '.jsx', '.vue', '/index.ts', '/index.js']) {
+        const dependency = byPath.get(stem + suffix);
+        if (!dependency) continue;
+        dependency.related = true;
+        break;
+      }
+    }
+  }
+  const ordered = [...ranked].sort((a, b) => b.match - a.match
+    || Number(!!b.related) - Number(!!a.related) || b.score - a.score);
   const matched = ordered.filter((item) => item.match > 0).length;
   const parts = [];
   let total = 0;
@@ -842,62 +864,88 @@ function normalizeTables(value) {
   return [...byName.values()].slice(0, MAX_TABLES_PER_NODE);
 }
 
-/** Matcher: does `name` (or its last `schema.` segment) occur in a text as a whole identifier? */
-function identifierMatcher(name) {
-  const candidates = [name];
-  const dot = name.lastIndexOf('.');
-  if (dot > 0 && dot < name.length - 1) candidates.push(name.slice(dot + 1));
-  const patterns = candidates.map((candidate) => {
-    const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    return new RegExp(`(^|[^A-Za-z0-9_$])${escaped}($|[^A-Za-z0-9_$])`, 'i');
-  });
-  return (text) => patterns.some((pattern) => pattern.test(text));
+/** Index statements once per file. An identifier in a component, comment or
+ * another node's file cannot establish that this node accessed a table. */
+function tableOperations(text) {
+  const hits = new Map();
+  const code = text.replace(/\/\*[\s\S]*?\*\/|(?:^|[ \t])(?:\/\/|--|#)[^\n]*/gm,
+    part => part.replace(/[^\n]/g, ' ')).replace(/[\x60"[\]]/g, '');
+  const add = (name, operation, offset) => {
+    const key = name.toLowerCase();
+    if (!hits.has(key)) hits.set(key, {});
+    const item = hits.get(key);
+    if (!item[operation]) item[operation] = offset;
+  };
+  const sql = /\b(delete\s+from|insert\s+(?:ignore\s+)?into|replace\s+into|merge\s+into|update|from|join)\s+([\p{L}_$][\p{L}\p{N}_$.]*)/giu;
+  for (const m of code.matchAll(sql)) {
+    const verb = m[1].toLowerCase();
+    // Skip ES import/export clauses and prose containing "from".
+    if (verb === 'from') {
+      const before = code.slice(Math.max(0, m.index - 2048), m.index).split(';').pop();
+      if (!/\bselect\b/i.test(before)) continue;
+    }
+    add(m[2], /^(from|join)$/.test(verb) ? 'read' : 'write', m.index + 1);
+  }
+  const models = /\b([\p{L}_$][\p{L}\p{N}_$]*)\.(find(?:Many|Unique|First|One|All|ByPk)?|count|aggregate|create(?:Many)?|save|upsert|insert|update(?:Many)?|delete(?:Many)?|destroy)\s*\(/giu;
+  for (const m of code.matchAll(models)) {
+    add(m[1], /^(find|count|aggregate)/i.test(m[2]) ? 'read' : 'write', m.index + 1);
+  }
+  const builders = /\.(from|join|insert|insertInto|update|deleteFrom|delete)\(\s*'?([\p{L}_$][\p{L}\p{N}_$.]*)'?\s*\)/giu;
+  for (const m of code.matchAll(builders)) add(m[2], /^(from|join)$/i.test(m[1]) ? 'read' : 'write', m.index + 1);
+  const breaks = [];
+  for (const m of code.matchAll(/\n/g)) breaks.push(m.index);
+  for (const item of hits.values()) {
+    for (const key of Object.keys(item)) {
+      let low = 0, high = breaks.length;
+      while (low < high) {
+        const mid = (low + high) >>> 1;
+        if (breaks[mid] < item[key] - 1) low = mid + 1;
+        else high = mid;
+      }
+      item[key] = low + 1;
+    }
+  }
+  return hits;
 }
 
-/**
- * Check every reported table against the project's own text: the node's files first, then
- * the files of the other nodes. A hit records the first file it was found in (`foundIn`);
- * `foundIn: null` means the name was not seen in any associated file, so the panel can tell
- * an evidenced table from one the model only inferred. Reads stay inside `rootPath`.
- */
 async function attachTableEvidence(graph, rootPath) {
-  const absoluteRoot = resolve(rootPath);
-  const realRoot = await realRootOf(absoluteRoot);
+  const root = resolve(rootPath);
+  const realRoot = await realRootOf(root);
   const cache = new Map();
-  let reads = 0;
-  const textOf = async (rel) => {
+  const operations = async rel => {
     if (cache.has(rel)) return cache.get(rel);
-    let text;
-    const full = resolve(absoluteRoot, rel);
-    const inside = full === absoluteRoot || full.startsWith(`${absoluteRoot}${sep}`);
-    if (inside && reads < TABLE_EVIDENCE_FILE_LIMIT) {
-      reads += 1;
-      const real = await resolveProjectFile(absoluteRoot, realRoot, rel);
-      if (real !== undefined) text = await safeRead(real, TABLE_EVIDENCE_FILE_BYTES);
-    }
-    cache.set(rel, text);
-    return text;
+    if (cache.size >= TABLE_EVIDENCE_FILE_LIMIT || isSecretFile(rel)) return undefined;
+    const file = await resolveProjectFile(root, realRoot, rel);
+    const text = file && !isSecretFile(file) ? await safeRead(file, TABLE_EVIDENCE_FILE_BYTES) : undefined;
+    const index = text === undefined ? undefined : tableOperations(text);
+    cache.set(rel, index);
+    return index;
   };
-  const allFiles = [...new Set(graph.nodes.flatMap((node) => node.files))];
   for (const node of graph.nodes) {
-    const order = [...node.files, ...allFiles.filter((file) => !node.files.includes(file))];
+    const paths = new Set(node.files);
+    if (node.evidence) paths.add(node.evidence.file);
     for (const table of node.tables) {
-      const matches = identifierMatcher(table.name);
-      table.foundIn = null;
-      let unchecked = false;
-      for (const rel of order) {
-        const text = await textOf(rel);
-        if (text === undefined) {
-          unchecked = true;
-          continue;
-        }
-        if (matches(text)) {
-          table.foundIn = rel;
-          break;
-        }
+      const hits = {};
+      let unchecked = !paths.size;
+      for (const file of paths) {
+        const index = await operations(file);
+        if (!index) { unchecked = true; continue; }
+        const match = index.get(table.name.toLowerCase());
+        if (match?.read) hits.read ??= { file, line: match.read };
+        if (match?.write) hits.write ??= { file, line: match.write };
+        if (hits.read && hits.write) break;
       }
-      if (table.foundIn === null && unchecked) table.unchecked = true;
-      // Cached files never reach the event loop on their own; let other requests run between tables.
+      const hit = hits[table.access] ?? hits.read ?? hits.write;
+      table.foundIn = hit?.file ?? null;
+      if (hit) {
+        table.evidence = hit;
+        table.operations = hits;
+        table.operation = hits.read && hits.write ? 'readwrite' : hits.read ? 'read' : 'write';
+        if (table.access && table.operation !== 'readwrite' && table.access !== table.operation) {
+          if (unchecked) table.accessUnchecked = true;
+          else table.accessMismatch = true;
+        }
+      } else if (unchecked) table.unchecked = true;
       await yieldToEventLoop();
     }
   }
@@ -942,6 +990,61 @@ async function checkReferences(graph, root) {
   return graph;
 }
 
+function attachGraphChecks(graph) {
+  const warnings = [];
+  const nodes = graph.nodes ?? [];
+  const edges = graph.edges ?? [];
+  const nodeById = new Map(nodes.map((node) => [node.id, node]));
+  const incoming = new Map(nodes.map((node) => [node.id, 0]));
+  const outgoing = new Map(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
+    incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+    outgoing.get(edge.from).push(edge);
+  }
+  const entryNodes = nodes.filter((node) => node.kind === 'entry');
+  if (entryNodes.length === 0) warnings.push({ code: 'entry_missing', count: 1 });
+  const starts = entryNodes.length > 0 ? entryNodes : nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0);
+  const reachable = new Set();
+  const queue = starts.map((node) => node.id);
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (reachable.has(id)) continue;
+    reachable.add(id);
+    queue.push(...(outgoing.get(id) ?? []).map((edge) => edge.to));
+  }
+  const unreachable = nodes.filter((node) => !reachable.has(node.id));
+  for (const node of unreachable) node.reachable = false;
+  if (unreachable.length > 0) {
+    warnings.push({ code: 'unreachable_nodes', count: unreachable.length, nodes: unreachable.slice(0, 8).map((node) => node.name) });
+  }
+  const incompleteDecisions = [];
+  const unlabeledExits = [];
+  for (const node of nodes.filter((item) => item.kind === 'decision')) {
+    const exits = (outgoing.get(node.id) ?? []).filter((edge) => edge.kind === 'flow');
+    if (exits.length < 2) incompleteDecisions.push(node);
+    const missing = exits.filter((edge) => !edge.condition);
+    if (missing.length > 0) unlabeledExits.push({ node, count: missing.length });
+    node.exitCount = exits.length;
+    node.exitsIncomplete = exits.length < 2 || missing.length > 0;
+  }
+  if (incompleteDecisions.length > 0) {
+    warnings.push({ code: 'decision_exits_missing', count: incompleteDecisions.length, nodes: incompleteDecisions.slice(0, 8).map((node) => node.name) });
+  }
+  if (unlabeledExits.length > 0) {
+    warnings.push({ code: 'decision_conditions_missing', count: unlabeledExits.reduce((sum, item) => sum + item.count, 0), nodes: unlabeledExits.slice(0, 8).map((item) => item.node.name) });
+  }
+  if (!nodes.some((node) => node.kind === 'end')) warnings.push({ code: 'end_missing', count: 1 });
+  const inferred = (graph.invalidReferences ?? 0) + [...nodes, ...edges].filter((item) => item.evidence && item.confidence === 'inferred').length;
+  const unchecked = [...nodes, ...edges].filter((item) => item.evidence && item.confidence === 'unchecked').length;
+  if (inferred > 0) warnings.push({ code: 'invalid_references', count: inferred });
+  if (unchecked > 0) warnings.push({ code: 'unchecked_references', count: unchecked });
+  const unverifiedTables = nodes.reduce((sum, node) => sum + (node.tables ?? []).filter((table) => table.foundIn === null || table.unchecked || table.accessMismatch || table.accessUnchecked).length, 0);
+  if (unverifiedTables > 0) warnings.push({ code: 'table_evidence_insufficient', count: unverifiedTables });
+  graph.warnings = warnings;
+  return graph;
+}
+
 function normalizeGraph(value, rootPath) {
   if (typeof value !== 'object' || value === null) throw bizError('model did not return a graph object', 502);
   const nodes = [];
@@ -983,6 +1086,8 @@ function normalizeGraph(value, rootPath) {
     business: typeof value.business === 'string' && value.business !== '' ? value.business : '',
     rootPath,
     truncated: nodes.length > 40 || edges.length > 80,
+    invalidReferences: rawEdges.length - edges.length
+      + [...rawNodes, ...rawEdges].filter(raw => raw?.evidence && !reference(raw.evidence)).length,
     nodes: keptNodes,
     edges: edges.filter((edge) => keptIds.has(edge.from) && keptIds.has(edge.to)).slice(0, 80),
   };
@@ -1087,6 +1192,7 @@ async function handleAnalyze(ctx, liveSessions, body, signal) {
   }
   const graph = await attachTableEvidence(normalizeGraph(parsed, projectPath), projectPath);
   await checkReferences(graph, projectPath);
+  attachGraphChecks(graph);
   return { graph, sessionId: entry.sessionId };
 }
 

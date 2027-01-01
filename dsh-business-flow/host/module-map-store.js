@@ -161,7 +161,8 @@ export function createModuleMapStore(deps = {}) {
             version: current?.version ?? 0, generatedAt: current?.generatedAt ?? '',
             updatedAt, scanState: current?.baseline.scanState, nodeCount: current?.nodes.length ?? 0,
             rulesVersion: current?.rulesVersion ?? 0,
-            needsUpgrade: Boolean(current && current.rulesVersion < MODULE_MAP_RULES_VERSION),
+            needsUpgrade: Boolean(current && (current.rulesVersion < MODULE_MAP_RULES_VERSION
+              || current.evidence.some(item => item.legacyRole))),
             hasDraft: Boolean(draft), corrupt: false,
           });
         } catch (error) {

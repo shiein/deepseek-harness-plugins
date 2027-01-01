@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -166,6 +166,12 @@ test('schema validates snapshots (>40 nodes allowed), rejects cycles/duplicate a
   assert.equal('evidence' in compact, false);
   assert.equal(compact.nodes[0].evidenceCount, 1);
   assert.equal(compact.nodes[0].fileCount, 1);
+  assert.equal(compact.totalFileCount, 1);
+  assert.equal(compact.nodes[0].ui?.hasFrontend, true);
+  assert.equal(compact.nodes[0].ui?.pageCount, 1);
+  assert.equal(compact.nodes[0].ui?.previewState, 'unverified');
+  assert.equal(compact.nodes[0].ui?.previewCandidates?.[0]?.file, 'apps/web/src/views/Playback.vue');
+  assert.equal(compact.nodes[0].ui?.previewCandidates?.[0]?.verified, false);
 
   const dupApi = makeValidSnapshot(3);
   dupApi.nodes.push({
@@ -228,7 +234,7 @@ test('store lists v1 upgrade state and accepts two-phase drafts without source e
     key: 'bad-key', next: 0, rows: [{ file: 'a.js', outcome: 'changed', excerpt: 'source' }],
     action: 'generate', instruction: '', baseVersion: 1,
   }), { code: 'corrupt_snapshot' });
-  assert.equal(MODULE_MAP_RULES_VERSION, 2);
+  assert.equal(MODULE_MAP_RULES_VERSION, 3);
 });
 
 test('modules routes are registered alongside flow routes, enforce loopback/method/validation, and require scope confirmation', async () => {
@@ -292,6 +298,26 @@ test('modules routes are registered alongside flow routes, enforce loopback/meth
   });
   assert.equal(genRes.status, 400);
   assert.equal(genRes.body.error.code, 'confirmation_required');
+});
+
+test('opening an unassigned page checks directory membership, version and the actual file', async () => {
+  const snapshot = makeValidSnapshot(3);
+  snapshot.coverage = { unassignedPages: [{ file: 'standalone.html', kind: 'page' }] };
+  for (const file of ['standalone.html', 'not-listed.html']) writeFileSync(join(projectDir, file), '<html></html>');
+  const opened = [];
+  const routes = mountRoutes({
+    store: { readSnapshot: async () => snapshot },
+    openFile: async ({ file }) => { opened.push(file); return {}; },
+  });
+  const open = (file, expectedVersion = snapshot.version) => invoke(routes, '/api/dsh-business-flow/modules/open-file', {
+    body: { file, projectPath: projectDir, mapId: instructionHash(''), expectedVersion, unassigned: true },
+  });
+  assert.equal((await open('not-listed.html')).status, 404);
+  assert.equal((await open('standalone.html', snapshot.version + 1)).status, 409);
+  assert.equal((await open('standalone.html')).status, 200);
+  rmSync(join(projectDir, 'standalone.html'));
+  assert.equal((await open('standalone.html')).status, 404);
+  assert.deepEqual(opened, ['standalone.html']);
 });
 
 test('modules router dispatches cleanly to injected store, scanner, and engine', async () => {
@@ -407,4 +433,27 @@ test('modules router dispatches cleanly to injected store, scanner, and engine',
   assert.equal(deleted.status, 200);
   assert.equal(deleted.body.deleted.removedCount, 1);
   assert.equal(calls.length, 12);
+});
+
+test('a legacy preview target alone cannot establish a verified page', () => {
+  const old = makeValidSnapshot();
+  old.nodes[2].previewTarget = { file: old.evidence[0].file, sha256: 'a'.repeat(64) };
+  const page = toCompactTree(old).nodes[2];
+  assert.equal(page.previewTarget, undefined);
+  assert.equal(page.ui.previewState, 'unverified');
+});
+
+test('a page with multiple distinct targets exposes no direct preview', () => {
+  const map = makeValidSnapshot();
+  map.rulesVersion = 3;
+  map.nodes[2].previewTarget = { file: map.evidence[0].file, sha256: 'a'.repeat(64) };
+  map.evidence[0].verification = { fileExists: true };
+  map.evidence[0].uiEntries = [
+    { kind: 'page', name: 'Live', route: '/live', evidence: 'static' },
+    { kind: 'page', name: 'Detail', route: '/live/:id', dynamicParams: ['id'], evidence: 'static' },
+  ];
+  const page = toCompactTree(map).nodes[2];
+  assert.equal(page.ui.pageCount, 2);
+  assert.equal(page.previewTarget, undefined);
+  assert.equal(page.ui.dynamicRouteCandidates[0].name, 'Detail');
 });

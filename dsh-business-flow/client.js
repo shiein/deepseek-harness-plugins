@@ -162,6 +162,7 @@ window.__ModuleLoader__.load({
       diffRemovedNodes: '{n} nodes no longer present',
       diffAddedEdges: '{n} new edges',
       diffRemovedEdges: '{n} edges no longer present',
+      diffChangedNodes: '{n} same-name nodes changed role or state',
       diffMore: '… {n} more',
       diffNewNode: 'New since the compared analysis',
       exportMermaid: 'Copy as Mermaid',
@@ -205,11 +206,19 @@ window.__ModuleLoader__.load({
       tableRead: 'read',
       tableWrite: 'write',
       tableReadWrite: 'read/write',
-      tableUnverified: 'Not found in the related files — inferred by the model, please verify',
+      tableUnverified: 'No table operation was identified in the related files. Check the inferred table name.',
       tableInferred: 'inferred',
       tableUnchecked: 'not checked',
-      tableUncheckedHint: 'Too many related files to check them all, so this table may still exist in the code',
+      tableUncheckedHint: 'Some related files could not be checked. Table access remains unconfirmed.',
       tableFoundIn: 'Found in {file}',
+      tableOperationEvidence: '{operation} evidence at {file}:{line}', tableAccessMismatch: 'access mismatch',
+      flowWarnings: '{n} items to review',
+      warning_entry_missing: 'Missing start node', warning_end_missing: 'Missing end node',
+      warning_unreachable_nodes: 'Unreachable from a start node',
+      warning_decision_exits_missing: 'Decision with fewer than two exits',
+      warning_decision_conditions_missing: 'Branch missing a condition',
+      warning_invalid_references: 'Invalid edge or source reference', warning_unchecked_references: 'Unchecked source reference',
+      warning_table_evidence_insufficient: 'Unconfirmed table access',
       tableShared: '+{n} nodes',
       tableSharedHint: 'Highlight the {n} other nodes that use this table',
       tableFocusClear: 'Clear table highlight',
@@ -279,14 +288,20 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: 'Page entry', mmRole_service: 'Service', mmRole_gateway: 'Gateway', mmRole_route: 'Route',
       mmRole_task: 'Task', mmRole_api: 'Backend API', mmRole_config: 'Configuration', mmRole_other: 'Related file',
       mmApiName: 'Backend APIs', mmBusy: 'Preparing…', mmOffline: 'No compatible Page Preview plugin. You can still open the file.',
-      mmViewGraph: 'Architecture', mmViewList: 'Outline',
+      mmRequests: '{n} calls · {chars} input chars', mmUnassigned: 'Unassigned', mmOnlyPages: 'With pages', mmUiParts: 'UI components',
+      mmFrontPages: 'Frontend · {n} pages', mmPanelCount: '{n} panels or dialogs', mmPendingFiles: 'Retry {n} unresolved files',
+      mmViewGraph: 'Architecture', mmViewList: 'Outline', mmViewCards: 'Cards', mmViewPages: 'Pages',
+      mmEnterNode: 'Enter', mmPageDirectory: 'Page directory', mmNoPages: 'No static page or embedded UI entry was verified in this map.',
+      mmFrontend: 'Frontend', mmEmbeddedUi: 'Embedded UI', mmPagesCount: '{n} pages', mmApiEndpointCount: '{n} APIs',
+      mmPreviewState_verified: 'Preview verified', mmPreviewState_candidates: 'Preview candidates', mmPreviewState_dynamic_params: 'Dynamic route', mmPreviewState_unverified: 'Preview unverified', mmPreviewState_none: 'No preview',
+      mmQuickClean: 'Quick metadata check · No changes', mmDynamicParams: 'params: {list}',
       mmDepth1: 'L1', mmDepth2: 'L2', mmDepthAll: 'All',
       mmRootSystem: 'System', mmAllSystem: 'All modules',
       mmFocusNode: 'Focus branch', mmExitFocus: 'Back to all',
       mmExpandChildren: 'Expand children', mmCollapseChildren: 'Collapse children',
       mmSubNodes: 'Sub-items', mmFileCount: '{n} files', mmChildCount: '{n} items',
       mmRootSummary: '{m} modules · {p} pages · {f} files',
-      mmUpgradeBanner: 'This map was generated with v1 fine-grained rules. Rebuild to upgrade to the compact layered architecture view.',
+      mmUpgradeBanner: 'This map uses legacy page evidence. Rebuild to recheck all entries using the model.',
       mmUpgradeNow: 'Rebuild & upgrade',
       mmStage1: 'Scan & filter', mmStage2: 'Global skeleton', mmStage3: 'Assign files', mmStage4: 'Verify & save',
       mmProgressMeta: 'Call {done}/{total} · {files}/{allFiles} files · {mods} modules / {nodes} nodes · {s}s',
@@ -382,6 +397,7 @@ window.__ModuleLoader__.load({
       diffRemovedNodes: '{n} 个节点已不存在',
       diffAddedEdges: '新增 {n} 条连线',
       diffRemovedEdges: '{n} 条连线已不存在',
+      diffChangedNodes: '{n} 个同名节点的角色或状态发生变化',
       diffMore: '… 还有 {n} 项',
       diffNewNode: '对比的那次分析里没有这个节点',
       exportMermaid: '复制为 Mermaid',
@@ -425,11 +441,19 @@ window.__ModuleLoader__.load({
       tableRead: '读',
       tableWrite: '写',
       tableReadWrite: '读写',
-      tableUnverified: '在关联文件中没有找到这个表名，属于模型推断，请核对',
+      tableUnverified: '在关联文件中未识别出该表的读写操作，请核对模型推断',
       tableInferred: '推断',
       tableUnchecked: '未核对',
-      tableUncheckedHint: '关联文件太多，没有全部检查，这张表仍可能存在于代码中',
+      tableUncheckedHint: '部分关联文件未能核查，表的读写仍需确认',
       tableFoundIn: '出现在 {file}',
+      tableOperationEvidence: '{operation}证据位于 {file}:{line}', tableAccessMismatch: '读写不一致',
+      flowWarnings: '{n} 项需要复核',
+      warning_entry_missing: '缺少起点', warning_end_missing: '缺少终点',
+      warning_unreachable_nodes: '从起点无法到达',
+      warning_decision_exits_missing: '判断节点不足两个出口',
+      warning_decision_conditions_missing: '分支缺少条件',
+      warning_invalid_references: '连线或源码引用无效', warning_unchecked_references: '尚未核实源码引用',
+      warning_table_evidence_insufficient: '缺少表读写证据',
       tableShared: '+{n} 个节点',
       tableSharedHint: '在图中高亮另外 {n} 个涉及这张表的节点',
       tableFocusClear: '取消表高亮',
@@ -499,14 +523,20 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: '页面入口', mmRole_service: '服务', mmRole_gateway: '网关', mmRole_route: '路由',
       mmRole_task: '任务', mmRole_api: '后端接口', mmRole_config: '配置', mmRole_other: '相关文件',
       mmApiName: '后端 API 接口', mmBusy: '准备中…', mmOffline: '未连接兼容的 Page Preview，仍可打开文件。',
-      mmViewGraph: '架构图', mmViewList: '列表',
+      mmRequests: '{n} 次请求 · 输入 {chars} 字符', mmUnassigned: '待归属', mmOnlyPages: '只看有页面的模块', mmUiParts: '界面组件',
+      mmFrontPages: '前端页面 · {n}', mmPanelCount: '面板或弹窗 · {n}', mmPendingFiles: '重试 {n} 个待确认文件',
+      mmViewGraph: '架构图', mmViewList: '列表', mmViewCards: '模块总览', mmViewPages: '页面目录',
+      mmEnterNode: '进入', mmPageDirectory: '页面目录', mmNoPages: '这张地图中还没有已核实的静态页面或嵌入界面入口。',
+      mmFrontend: '有前端', mmEmbeddedUi: '嵌入界面', mmPagesCount: '{n} 页面', mmApiEndpointCount: '{n} API',
+      mmPreviewState_verified: '预览已验证', mmPreviewState_candidates: '有预览候选', mmPreviewState_dynamic_params: '动态路由', mmPreviewState_unverified: '预览待核实', mmPreviewState_none: '无预览',
+      mmQuickClean: '快速元数据检查 · 暂无变化', mmDynamicParams: '参数：{list}',
       mmDepth1: '1层', mmDepth2: '2层', mmDepthAll: '全部',
       mmRootSystem: '系统总览', mmAllSystem: '全部模块',
       mmFocusNode: '聚焦此模块', mmExitFocus: '返回全景',
       mmExpandChildren: '展开子项', mmCollapseChildren: '收起子项',
       mmSubNodes: '包含子项', mmFileCount: '{n} 文件', mmChildCount: '{n} 项',
       mmRootSummary: '{m} 模块 · {p} 页面 · {f} 文件',
-      mmUpgradeBanner: '当前地图为旧版细粒度规则生成，点击「重建升级」可切换为精简分层视图并大幅节省 Token。',
+      mmUpgradeBanner: '这张地图含旧版页面线索。可继续浏览，或选择「重建升级」重新核实全部入口，确认后会调用模型。',
       mmUpgradeNow: '重建升级',
       mmStage1: '扫描过滤', mmStage2: '规划骨架', mmStage3: '归类文件', mmStage4: '核验发布',
       mmProgressMeta: '第 {done}/{total} 步 · 已处理 {files}/{allFiles} 文件 · {mods} 模块 / {nodes} 节点 · {s} 秒',
@@ -672,10 +702,11 @@ window.__ModuleLoader__.load({
         display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px;
         border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
         background: var(--dsw-alias-bg-overlay, var(--dsw-alias-bg-layer-2, #fff)); box-shadow: 0 12px 30px rgba(0,0,0,.14); }
-      .bf-diff-group { font-size: 11.5px; font-weight: 600; }
+      .bf-diff-group { font-size: 12px; font-weight: 600; }
       .bf-diff-group.is-added { color: var(--dsw-alias-state-success-primary, #2f9e6e); }
       .bf-diff-group.is-removed { color: var(--dsw-alias-state-error-primary, #cf222e); }
-      .bf-diff-list { margin: 0; padding-left: 16px; font-size: 11.5px; line-height: 1.55; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-diff-group.is-changed { color: var(--dsw-alias-state-warn-primary, #9a6700); }
+      .bf-diff-list { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.55; color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-diff-more { list-style: none; margin-left: -16px; color: var(--dsw-alias-label-tertiary, #8b949e); }
       .bf-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; min-width: 150px; padding: 4px;
         display: flex; flex-direction: column; border-radius: 10px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
@@ -788,6 +819,11 @@ window.__ModuleLoader__.load({
       .bf-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; }
       .bf-icon-danger:hover { color: var(--dsw-alias-state-error-primary, #cf222e);
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #cf222e) 10%, transparent); }
+      .bf-flow-warnings { flex: none; font-size: 12px; line-height: 1.7; max-height: 128px; overflow: auto;
+        overflow-wrap: anywhere; margin: 0 16px 6px; padding: 5px 10px; border-radius: 6px;
+        background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #bf8208) 10%, transparent); }
+      .bf-flow-warnings summary { cursor: pointer; font-weight: 600; }
+      .bf-flow-warnings ul { margin: 4px 0 0; padding-left: 20px; }
       .bf-graph { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
       .bf-graph:fullscreen, .bf-graph.is-native { background: var(--dsw-alias-bg-base, #fff); padding-top: 12px; }
       .bf-page.is-max .bf-head, .bf-page.is-max .bf-ask, .bf-page.is-max .bf-progress { display: none; }
@@ -822,7 +858,7 @@ window.__ModuleLoader__.load({
       .bf-chev.is-open { transform: rotate(90deg); }
       .bf-group-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
       .bf-group-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .bf-group-path { font-size: 10.5px; color: var(--dsw-alias-label-tertiary, #8b949e); overflow: hidden; text-overflow: ellipsis;
+      .bf-group-path { font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b949e); overflow: hidden; text-overflow: ellipsis;
         white-space: nowrap; font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); }
       .bf-group-count { flex: none; min-width: 22px; padding: 0 7px; border-radius: 999px; font-size: 11px; line-height: 18px; text-align: center;
         background: var(--dsw-alias-bg-layer-2, rgba(0,0,0,.06)); color: var(--dsw-alias-label-secondary, #57606a); }
@@ -922,10 +958,10 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-bg-base, #fff); color: var(--dsw-alias-label-primary, #1f2328); cursor: pointer;
         box-shadow: 0 1px 2px rgba(0,0,0,.03); }
       .bf-mm-pill-meta { display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 8px;
-        border-radius: 6px; font-size: 11px; font-variant-numeric: tabular-nums;
+        border-radius: 6px; font-size: 12px; font-variant-numeric: tabular-nums;
         background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-secondary, #57606a);
         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.07)); white-space: nowrap; }
-      .bf-mm-pill-meta.is-mono { font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 11px; }
+      .bf-mm-pill-meta.is-mono { font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 12px; }
       .bf-mm-pill-meta.is-clean { color: var(--dsw-alias-state-success-primary, #1e8e5e);
         background: color-mix(in srgb, var(--bf-entry) 8%, transparent);
         border-color: color-mix(in srgb, var(--bf-entry) 20%, transparent); }
@@ -956,7 +992,7 @@ window.__ModuleLoader__.load({
       .bf-mm-prog-fill { height: 100%; border-radius: 999px; background: var(--bf-accent);
         transition: width .3s var(--bf-ease); min-width: 6%; }
       .bf-mm-prog-fill.is-indet { width: 32%; animation: bf-slide 1.15s ease-in-out infinite; }
-      .bf-mm-prog-steps { display: flex; flex-wrap: wrap; gap: 16px; font-size: 11.5px;
+      .bf-mm-prog-steps { display: flex; flex-wrap: wrap; gap: 16px; font-size: 12px;
         color: var(--dsw-alias-label-tertiary, #8b949e); }
       .bf-mm-prog-step { display: inline-flex; align-items: center; gap: 6px; }
       .bf-mm-prog-step i { width: 17px; height: 17px; border-radius: 50%; font-style: normal; font-size: 10px; font-weight: 600;
@@ -967,12 +1003,12 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-state-success-primary, #1e8e5e); }
       .bf-mm-prog-step.is-active { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; }
       .bf-mm-prog-step.is-active i { background: var(--bf-accent); color: #fff; }
-      .bf-mm-prog-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11.5px;
+      .bf-mm-prog-meta { display: flex; flex-wrap: wrap; gap: 10px; font-size: 12px;
         color: var(--dsw-alias-label-secondary, #57606a); font-variant-numeric: tabular-nums; }
       .bf-mm-stage-wrap { flex: 1; min-height: 0; display: flex; min-width: 0; }
       .bf-mm-main { container: bfmm / inline-size; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; position: relative; }
       .bf-mm-toolbar { flex: none; display: flex; flex-wrap: nowrap; gap: 8px; align-items: center;
-        padding: 0 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 11.5px; min-width: 0; }
+        padding: 0 16px 8px; color: var(--dsw-alias-label-secondary, #57606a); font-size: 12px; min-width: 0; }
       .bf-mm-tsep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1, rgba(0,0,0,.09)); }
       .bf-mm-crumbs { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px;
         max-width: 340px; min-width: 0; overflow: hidden; font-size: 12px; border-radius: 8px;
@@ -983,7 +1019,7 @@ window.__ModuleLoader__.load({
       .bf-mm-crumb:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05));
         color: var(--dsw-alias-label-primary, #1f2328); }
       .bf-mm-crumb.is-here { color: var(--dsw-alias-label-primary, #1f2328); font-weight: 600; cursor: default; }
-      .bf-mm-crumb-sep { color: var(--dsw-alias-label-tertiary, #8b949e); user-select: none; font-size: 11px; }
+      .bf-mm-crumb-sep { color: var(--dsw-alias-label-tertiary, #8b949e); user-select: none; font-size: 12px; }
       .bf-mm-search { display: inline-flex; align-items: center; gap: 6px; height: 28px; width: 184px; max-width: 220px;
         padding: 0 8px; border-radius: 8px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1));
         background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-tertiary, #8b949e);
@@ -1000,7 +1036,7 @@ window.__ModuleLoader__.load({
       .bf-mm-graph-host.is-native { background: var(--dsw-alias-bg-base, #fff); padding-top: 10px; }
       .bf-mm-graph-host.is-page-max { position: fixed; inset: 0; z-index: 60; background: var(--dsw-alias-bg-base, #fff); padding-top: 10px; }
       .bf-mm-tip { position: absolute; left: 28px; bottom: 22px; z-index: 4; padding: 5px 11px; border-radius: 8px;
-        font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b949e); pointer-events: none;
+        font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b949e); pointer-events: none;
         background: color-mix(in srgb, var(--dsw-alias-bg-base, #fff) 88%, transparent);
         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); backdrop-filter: blur(8px); }
       .bf-mm-outline { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 16px 12px;
@@ -1013,8 +1049,8 @@ window.__ModuleLoader__.load({
       .bf-mm-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
       .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 10%, transparent); font-weight: 600; }
       .bf-mm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
-      .bf-mm-row-count { font-size: 11px; color: var(--dsw-alias-label-tertiary, #8b949e); font-variant-numeric: tabular-nums; flex: none; }
-      .bf-mm-tag { flex: none; padding: 1px 7px; border-radius: 5px; font-size: 10.5px; font-weight: 550;
+      .bf-mm-row-count { font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b949e); font-variant-numeric: tabular-nums; flex: none; }
+      .bf-mm-tag { flex: none; padding: 1px 7px; border-radius: 5px; font-size: 12px; font-weight: 550;
         background: var(--dsw-alias-bg-layer-1, rgba(0,0,0,.05)); color: var(--dsw-alias-label-secondary, #57606a);
         border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.06)); }
       .bf-mm-tag.is-warn { color: var(--dsw-alias-state-warn-primary, #9a6700);
@@ -1023,7 +1059,7 @@ window.__ModuleLoader__.load({
       .bf-mm-tag.is-ok { color: var(--dsw-alias-state-success-primary, #1e8e5e);
         background: color-mix(in srgb, var(--bf-entry) 10%, transparent);
         border-color: color-mix(in srgb, var(--bf-entry) 20%, transparent); }
-      .bf-mm-uncovered { flex: none; padding: 7px 16px 9px; font-size: 11.5px; font-variant-numeric: tabular-nums;
+      .bf-mm-uncovered { flex: none; padding: 7px 16px 9px; font-size: 12px; font-variant-numeric: tabular-nums;
         color: var(--dsw-alias-label-tertiary, #8b949e);
         border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.06)); }
       .bf-mm-uncovered summary:hover { color: var(--dsw-alias-label-secondary, #57606a); }
@@ -1031,9 +1067,9 @@ window.__ModuleLoader__.load({
       .bf-mm-children-list { display: flex; flex-direction: column; gap: 3px; max-height: 196px; overflow-y: auto; }
       .bf-mm-file-group { display: flex; flex-direction: column; gap: 6px; }
       .bf-mm-file-group + .bf-mm-file-group { margin-top: 4px; }
-      .bf-mm-file-group-head { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600;
+      .bf-mm-file-group-head { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600;
         color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-mm-file-group-count { font-size: 10.5px; font-weight: 500; font-variant-numeric: tabular-nums;
+      .bf-mm-file-group-count { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums;
         color: var(--dsw-alias-label-tertiary, #8b949e); }
       .bf-mm-file-row { display: flex; flex-direction: column; gap: 3px; padding: 8px 10px; border-radius: 9px;
         background: var(--dsw-alias-bg-layer-1, #f6f8fa);
@@ -1043,11 +1079,11 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-bg-base, #fff); }
       .bf-mm-file-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
       .bf-mm-file-dir { font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
-        font-size: 10.5px; color: var(--dsw-alias-label-tertiary, #8b949e);
+        font-size: 12px; color: var(--dsw-alias-label-tertiary, #8b949e);
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bf-mm-file-actions { display: flex; align-items: center; gap: 4px; flex: none; }
-      .bf-mm-meta { font-size: 11.5px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); margin-top: 1px; }
-      .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 11.5px/1.6 var(--ds-font-family-code, ui-monospace, monospace); margin-top: 6px; }
+      .bf-mm-meta { font-size: 12px; line-height: 1.5; color: var(--dsw-alias-label-secondary, #57606a); margin-top: 1px; }
+      .bf-mm-paths { overflow: auto; max-height: 24vh; white-space: pre-wrap; font: 12px/1.6 var(--ds-font-family-code, ui-monospace, monospace); margin-top: 6px; }
       .bf-mm-bar details, .bf-mm-banner details { max-width: 100%; }
       .bf-mm-wrap summary { cursor: pointer; }
       .bf-mm-wrap .bf-dialog-body { overflow: auto; max-height: 60vh; display: flex; flex-direction: column; gap: 8px; }
@@ -1055,12 +1091,62 @@ window.__ModuleLoader__.load({
       .bf-mm-wrap .bf-mm-file-row .bf-file { flex: 1; min-width: 0; margin: 0; padding: 0; font-size: 12px; font-weight: 550;
         color: var(--dsw-alias-label-primary, #1f2328); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
       .bf-mm-wrap .bf-mm-file-row .bf-file:hover { color: var(--bf-accent); background: transparent; }
+      .bf-mm-cards { flex: 1; min-height: 0; overflow-y: auto; margin: 0 16px 12px; padding: 12px;
+        display: grid; grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr)); grid-auto-rows: max-content; gap: 12px;
+        align-content: start; border-radius: 14px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
+      .bf-mm-card { display: flex; flex-direction: column; gap: 10px; min-height: 156px; padding: 14px;
+        border-radius: 13px; border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08));
+        background: var(--dsw-alias-bg-base, #fff); color: inherit; font: inherit; text-align: left; cursor: pointer;
+        box-shadow: 0 1px 3px rgba(0,0,0,.04); transition: border-color .14s var(--bf-ease), box-shadow .14s var(--bf-ease), transform .14s var(--bf-ease); }
+      .bf-mm-card:hover { border-color: color-mix(in srgb, var(--bf-accent) 35%, transparent);
+        box-shadow: 0 4px 14px rgba(0,0,0,.07); transform: translateY(-1px); }
+      .bf-mm-card.is-selected { border-color: var(--bf-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--bf-accent) 16%, transparent); }
+      .bf-mm-card-head { display: flex; align-items: flex-start; gap: 9px; min-width: 0; }
+      .bf-mm-card-icon { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px;
+        background: color-mix(in srgb, currentColor 10%, transparent); }
+      .bf-mm-card-title { flex: 1; min-width: 0; font-size: 14px; font-weight: 620; line-height: 1.35;
+        color: var(--dsw-alias-label-primary, #1f2328); overflow-wrap: anywhere; }
+      .bf-mm-card-kind { flex: none; font-size: 12px; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-card-summary { min-height: 2.8em; font-size: 12px; line-height: 1.45; color: var(--dsw-alias-label-secondary, #57606a);
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+      .bf-mm-card-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
+      .bf-mm-card-actions { display: flex; align-items: center; gap: 6px; padding-top: 2px; }
+      .bf-mm-card-actions .bf-btn { font-size: 12px; }
+      .bf-mm-page-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 16px 12px; padding: 10px;
+        display: flex; flex-direction: column; gap: 8px; border-radius: 14px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
+      .bf-mm-page-row { display: grid; grid-template-columns: minmax(180px, 1.25fr) minmax(150px, 1fr) auto; gap: 10px;
+        align-items: center; width: 100%; padding: 10px 12px; border-radius: 11px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.07)); background: var(--dsw-alias-bg-base, #fff);
+        color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .bf-mm-page-row:hover, .bf-mm-page-row.is-selected { border-color: color-mix(in srgb, var(--bf-accent) 38%, transparent); }
+      .bf-mm-page-main { min-width: 0; display: flex; align-items: center; gap: 8px; }
+      .bf-mm-page-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
+      .bf-mm-page-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
+        color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-mm-page-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+      .bf-mm-only-pages[aria-pressed=true] { color: var(--bf-accent); border-color: currentColor; }
+      .bf-mm-page-row { grid-template-columns: minmax(180px, 1fr) minmax(180px, 1.6fr) minmax(160px, .8fr); cursor: default; }
+      .bf-mm-page-main { align-items: stretch; flex-direction: column; gap: 4px; text-align: left; border: 0;
+        background: transparent; cursor: pointer; color: inherit; font: inherit; padding: 3px 5px; }
+      .bf-mm-page-main:hover :is(.bf-mm-page-name,.bf-mm-page-path) { color: var(--bf-accent); }
+      .bf-mm-page-main .bf-mm-page-path { display: block; }
+      .bf-mm-page-main:nth-child(2) .bf-mm-page-path { overflow-wrap: anywhere; white-space: normal; }
+      .bf-mm-card-stats .bf-mm-tag.is-ok { font-weight: 600; }
+      .bf-mm-empty-inline { padding: 28px 12px; text-align: center; font-size: 12.5px; color: var(--dsw-alias-label-tertiary, #8b949e); }
+      .bf-mm-page-title { padding: 2px 4px 4px; font-size: 13px; font-weight: 650; color: var(--dsw-alias-label-primary, #1f2328); }
+      @container bfmm (max-width: 700px) {
+        .bf-mm-cards { grid-template-columns: 1fr; }
+        .bf-mm-page-row { grid-template-columns: 1fr; align-items: start; }
+        .bf-mm-page-badges { justify-content: flex-start; }
+      }
       .bf-mm-edge { transition: opacity var(--dshp-dur) ease, stroke .16s ease; }
       .bf-mm-pill { cursor: pointer; }
       .bf-mm-pill rect { transition: fill .14s var(--bf-ease), stroke .14s var(--bf-ease); }
       .bf-mm-pill:hover rect { stroke: var(--bf-accent); fill: color-mix(in srgb, var(--bf-accent) 10%, var(--dsw-alias-bg-base, #fff)); }
       .bf-mm-pill:hover text { fill: var(--bf-accent); }
-      .bf-mm-kind-soft { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 550;
+      .bf-mm-kind-soft { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 550;
         border-radius: 6px; padding: 2px 8px; border: 1px solid transparent; }
       @container bfmm (max-width: 1120px) {
         .bf-mm-toolbar .bf-legend { display: none; }
@@ -1531,6 +1617,8 @@ window.__ModuleLoader__.load({
       copy: 'M5.5 5.5h7v8h-7z M3.5 10.5h-1v-8h7v1',
       check: 'M3.2 8.4l3 3L12.8 4.8',
       graph: 'M2.5 6.2h3.6v3.6H2.5z M10 2.5h3.5v3.5H10z M10 10h3.5v3.5H10z M6.1 8h2 M8.1 4.2v7.6 M8.1 4.2H10 M8.1 11.8H10',
+      cards: 'M2.5 3h4.8v4.8H2.5z M8.7 3h4.8v4.8H8.7z M2.5 9.2h4.8V14H2.5z M8.7 9.2h4.8V14H8.7z',
+      pages: 'M3 2.8h8l2 2v8.7H3z M11 2.8v2h2 M5 7h6 M5 10h6',
       list: 'M3 4.5h1.5 M6.5 4.5H13 M3 8h1.5 M6.5 8H13 M3 11.5h1.5 M6.5 11.5H13',
     };
 
@@ -1687,9 +1775,31 @@ window.__ModuleLoader__.load({
      * matched by name (case-insensitive) and edges by their endpoint names, kind and rule.
      */
     function graphDiff(base, next) {
-      const key = (node) => String(node?.name ?? '').trim().toLowerCase();
-      const baseNames = new Map(base.nodes.map((node) => [key(node), node]));
-      const nextNames = new Map(next.nodes.map((node) => [key(node), node]));
+      const normalize = node => String(node?.name ?? '').trim().toLowerCase();
+      const identifiers = new Map();
+      const remaining = new Set(base.nodes);
+      for (const [i, node] of base.nodes.entries()) identifiers.set(node, 'base' + i);
+      // Match strongest evidence first. A repeated name must never overwrite a sibling.
+      const pairs = [];
+      for (const after of next.nodes) {
+        for (const before of remaining) {
+          if (normalize(before) !== normalize(after)) continue;
+          const location = after.evidence?.file && before.evidence?.file === after.evidence.file;
+          const shared = (after.files ?? []).some(file => before.files?.includes(file));
+          const score = (location ? 8 : 0) + (shared ? 4 : 0)
+            + (before.actor === after.actor ? 2 : 0) + (before.kind === after.kind ? 1 : 0);
+          pairs.push({ before, after, score });
+        }
+      }
+      for (const { before, after } of pairs.sort((a, b) => b.score - a.score)) {
+        if (!remaining.has(before) || identifiers.has(after)) continue;
+        identifiers.set(after, identifiers.get(before));
+        remaining.delete(before);
+      }
+      for (const [i, node] of next.nodes.entries()) if (!identifiers.has(node)) identifiers.set(node, 'new' + i);
+      const key = node => identifiers.get(node);
+      const baseNames = new Map(base.nodes.map(node => [key(node), node]));
+      const nextNames = new Map(next.nodes.map(node => [key(node), node]));
       const edgeKeys = (graph) => {
         const names = new Map(graph.nodes.map((node) => [node.id, node]));
         const out = new Map();
@@ -1702,9 +1812,20 @@ window.__ModuleLoader__.load({
       };
       const baseEdges = edgeKeys(base);
       const nextEdges = edgeKeys(next);
+      const changedNodes = [];
+      for (const [nodeKey, before] of baseNames) {
+        const after = nextNames.get(nodeKey);
+        if (!after) continue;
+        const fields = ['kind', 'actor', 'before', 'after', 'reachable', 'exitsIncomplete'];
+        const changes = fields
+          .filter((field) => JSON.stringify(before[field] ?? null) !== JSON.stringify(after[field] ?? null))
+          .map((field) => ({ field, before: before[field], after: after[field] }));
+        if (changes.length > 0) changedNodes.push({ name: after.name || before.name, changes });
+      }
       return {
         addedNodes: next.nodes.filter((node) => !baseNames.has(key(node))),
         removedNodes: base.nodes.filter((node) => !nextNames.has(key(node))),
+        changedNodes,
         addedEdges: [...nextEdges].filter(([edgeKey]) => !baseEdges.has(edgeKey)).map(([, edge]) => edge),
         removedEdges: [...baseEdges].filter(([edgeKey]) => !nextEdges.has(edgeKey)).map(([, edge]) => edge),
       };
@@ -1714,7 +1835,7 @@ window.__ModuleLoader__.load({
       const list = (items, render) => (items.length === 0 ? null : h('ul', { className: 'bf-diff-list' },
         items.slice(0, 12).map((item, index) => h('li', { key: index }, render(item))),
         items.length > 12 ? h('li', { className: 'bf-diff-more' }, t('diffMore', { n: items.length - 12 })) : null));
-      const unchanged = diff.addedNodes.length + diff.removedNodes.length + diff.addedEdges.length + diff.removedEdges.length === 0;
+      const unchanged = diff.addedNodes.length + diff.removedNodes.length + diff.changedNodes.length + diff.addedEdges.length + diff.removedEdges.length === 0;
       return h('div', { className: 'bf-diff', role: 'region', 'aria-label': t('diffTitle', { when: formatWhen(base.at) }) },
         h('div', { className: 'bf-node-head' },
           h('div', { className: 'bf-section-label' }, t('diffTitle', { when: formatWhen(base.at) })),
@@ -1724,6 +1845,8 @@ window.__ModuleLoader__.load({
         list(diff.addedNodes, (node) => node.name),
         diff.removedNodes.length ? h('div', { className: 'bf-diff-group is-removed' }, t('diffRemovedNodes', { n: diff.removedNodes.length })) : null,
         list(diff.removedNodes, (node) => node.name),
+        diff.changedNodes.length ? h('div', { className: 'bf-diff-group is-changed' }, t('diffChangedNodes', { n: diff.changedNodes.length })) : null,
+        list(diff.changedNodes, (node) => `${node.name} · ${node.changes.map((change) => `${change.field}: ${change.before ?? '—'} → ${change.after ?? '—'}`).join(' · ')}`),
         diff.addedEdges.length ? h('div', { className: 'bf-diff-group is-added' }, t('diffAddedEdges', { n: diff.addedEdges.length })) : null,
         list(diff.addedEdges, (edge) => [edge.from, edge.label, edge.to, edge.state].filter(Boolean).join(' → ')),
         diff.removedEdges.length ? h('div', { className: 'bf-diff-group is-removed' }, t('diffRemovedEdges', { n: diff.removedEdges.length })) : null,
@@ -2079,6 +2202,11 @@ window.__ModuleLoader__.load({
           const active = focusTable === key;
           const access = ACCESS_KEY[table.access];
           const inferred = table.foundIn === null;
+          const unchecked = table.unchecked || table.accessUnchecked;
+          const operations = table.operations ?? (table.evidence ? { [table.operation]: table.evidence } : {});
+          const operationHint = Object.entries(operations).filter(([key, hit]) => ACCESS_KEY[key] && hit?.file)
+            .map(([key, hit]) => t('tableOperationEvidence', { operation: t(ACCESS_KEY[key]), file: hit.file, line: hit.line }))
+            .join('\n');
           return h('div', { key, className: `bf-table${active ? ' is-active' : ''}` },
             h('div', { className: 'bf-table-row' },
               h('span', { className: 'bf-table-icon' }, h(Icon, { d: TABLE_GLYPH, size: 13 })),
@@ -2086,11 +2214,15 @@ window.__ModuleLoader__.load({
                 className: 'bf-table-name',
                 title: typeof table.foundIn === 'string' ? t('tableFoundIn', { file: table.foundIn }) : table.name,
               }, table.name),
-              inferred ? h('span', {
+              inferred || unchecked ? h('span', {
                 className: 'bf-table-inferred',
-                title: t(table.unchecked ? 'tableUncheckedHint' : 'tableUnverified'),
-              }, t(table.unchecked ? 'tableUnchecked' : 'tableInferred')) : null,
-              access === undefined ? null : h('span', { className: `bf-access bf-access-${table.access}` }, t(access)),
+                title: t(unchecked ? 'tableUncheckedHint' : 'tableUnverified'),
+              }, t(unchecked ? 'tableUnchecked' : 'tableInferred')) : null,
+              access === undefined ? null : h('span', {
+                className: `bf-access bf-access-${table.access}`,
+                title: operationHint || undefined,
+              }, t(access)),
+              table.accessMismatch ? h('span', { className: 'bf-table-inferred', title: t('tableAccessMismatch') }, t('tableAccessMismatch')) : null,
               others.length === 0 ? null : h('button', {
                 className: `bf-table-share${active ? ' is-on' : ''}`,
                 title: active ? t('tableFocusClear') : t('tableSharedHint', { n: others.length }),
@@ -2542,6 +2674,7 @@ window.__ModuleLoader__.load({
         const countParts = [];
         if (!isSyntheticRoot && kids.length > 0) countParts.push(t('mmChildCount', { n: kids.length }));
         const fCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount;
+        if (node.ui?.pageCount) countParts.unshift(t('mmFrontPages', { n: node.ui.pageCount }));
         if (!isSyntheticRoot && fCount > 0) countParts.push(t('mmFileCount', { n: fCount }));
         const metaText = isSyntheticRoot ? kindTag : countParts.join(' · ');
         const pillText = isExpanded ? '−' : `+${kids.length}`;
@@ -2628,13 +2761,13 @@ window.__ModuleLoader__.load({
             fill: 'var(--dsw-alias-state-warn-primary, #d4a72c)',
           }, h('title', null, t('mmNeedsVerification'))) : null,
           h('text', {
-            x: 51, y: 44.5, fontSize: 11,
+            x: 51, y: 44.5, fontSize: 12,
             fill: 'var(--dsw-alias-label-secondary, #57606a)',
-          }, fitText(subText, 11, W - 64)),
+          }, fitText(subText, 12, W - 64)),
           metaText ? h('text', {
-            x: 51, y: 61.5, fontSize: 10, fontWeight: 500,
+            x: 51, y: 61.5, fontSize: 12, fontWeight: 500,
             fill: isSyntheticRoot ? textColor : 'var(--dsw-alias-label-tertiary, #8b949e)',
-          }, fitText(metaText, 10, W - 68)) : null,
+          }, fitText(metaText, 12, W - 68)) : null,
           hasKids ? h('g', {
             className: 'bf-mm-pill',
             transform: `translate(${W - 6},${H / 2 - 10})`,
@@ -2708,7 +2841,9 @@ window.__ModuleLoader__.load({
             mods: progress?.moduleCount ?? 0,
             nodes: progress?.nodeCount ?? 0,
             s: elapsed,
-          }))));
+          })),
+          progress?.requests ? h('span', null, t('mmRequests', { n: progress.requests, chars: progress.inputChars }),
+            progress.totalTokens != null ? ' · ' + progress.totalTokens + ' tokens' : '') : null));
     }
 
     function formatFilterStats(stats, t) {
@@ -2731,24 +2866,26 @@ window.__ModuleLoader__.load({
     function ModuleMapWorkspace({ projectPath, t }) {
       const cacheKey = 'mm:' + JSON.stringify(projectPath);
       const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
+      const mapStateKey = `${cacheKey}:${activeMapId || 'none'}`;
       const [instruction, setInstruction] = useState('');
       const [maps, setMaps] = useState([]);
       const [snapshot, setSnapshot] = useState(null);
       const [draftAction, setDraftAction] = useState('');
-      const [selectedNodeId, setSelectedNodeId] = usePersisted(cacheKey + ':node', null);
-      const [expandedIds, setExpandedIds] = usePersisted(cacheKey + ':expanded', []);
-      const [focusNodeId, setFocusNodeId] = usePersisted(cacheKey + ':focus', null);
-      const [viewMode, setViewMode] = usePersisted(cacheKey + ':view', 'graph');
-      const [search, setSearch] = usePersisted(cacheKey + ':search', '');
-      const [scrollTop, setScrollTop] = usePersisted(cacheKey + ':scroll', 0);
+      const [selectedNodeId, setSelectedNodeId] = usePersisted(mapStateKey + ':node', null);
+      const [expandedIds, setExpandedIds] = usePersisted(mapStateKey + ':expanded', []);
+      const [focusNodeId, setFocusNodeId] = usePersisted(mapStateKey + ':focus', null);
+      const [viewMode, setViewMode] = usePersisted(mapStateKey + ':view', 'cards');
+      const [search, setSearch] = usePersisted(mapStateKey + ':search', '');
+      const [scrollTop, setScrollTop] = usePersisted(mapStateKey + ':scroll', 0);
       const [checkResult, setCheckResult] = useState(null);
       const [nodeFiles, setNodeFiles] = useState(null);
       const [mmBusy, setMmBusy] = useState('');
       const [mmBusySince, setMmBusySince] = useState(0);
       const [now, setNow] = useState(Date.now());
       const [liveProgress, setLiveProgress] = useState(null);
+      const [lastAudit, setLastAudit] = useState(null);
       const [mmError, setMmError] = useState('');
-      const [previewError, setPreviewError] = usePersisted(cacheKey + ':previewError', '');
+      const [previewError, setPreviewError] = usePersisted(mapStateKey + ':previewError', '');
       const [previewSupported] = usePersisted('mmPreviewSupported', false);
       const [dialog, setDialog] = useState(null);
       const [copiedLoc, setCopiedLoc] = useState('');
@@ -2877,11 +3014,7 @@ window.__ModuleLoader__.load({
         setNodeFiles(null);
         setDraftAction('');
         setInstruction(info?.instruction ?? '');
-        if (!mapId) {
-          setSelectedNodeId(null);
-          setFocusNodeId(null);
-          return;
-        }
+        if (!mapId) return;
         const payload = await post('get', { mapId }, signal);
         signal.throwIfAborted();
         const map = payload.map;
@@ -2889,17 +3022,19 @@ window.__ModuleLoader__.load({
         setSnapshot(map);
         setZoomTouched(false);
         const nodeIds = new Set((map?.nodes ?? []).map((n) => n.id));
-        if (!nodeIds.has(focusNodeId)) setFocusNodeId(null);
-        if (resetExpansion || !nodeIds.has(selectedNodeId)) {
-          setSelectedNodeId(null);
-          setExpandedIds(defaultExpandedForMap(map));
-          setScrollTop(0);
+        // This async function may have been started on a different map.
+        const target = cacheKey + ':' + mapId;
+        if (!nodeIds.has(PAGE_STATE.get(target + ':focus'))) setPageState(target + ':focus', null);
+        if (!nodeIds.has(PAGE_STATE.get(target + ':node'))) setPageState(target + ':node', null);
+        if (resetExpansion || !PAGE_STATE.has(target + ':expanded') || !PAGE_STATE.get(target + ':expanded').every(id => nodeIds.has(id))) {
+          setPageState(target + ':expanded', defaultExpandedForMap(map));
+          setPageState(target + ':scroll', 0);
         }
       }
 
       useEffect(() => {
         alive.current = true;
-        const lastError = PAGE_STATE.get(cacheKey + ':previewError');
+        const lastError = PAGE_STATE.get(mapStateKey + ':previewError');
         run('load', signal => load(signal, activeMapId));
         if (lastError) setPreviewError(lastError);
         return () => {
@@ -2911,13 +3046,13 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
-      function handleCheckUpdates() {
+      function handleCheckUpdates(mode = 'quick') {
         if (!snapshot || action.current || dialog) return;
         checking.current?.abort();
         const controller = new AbortController();
         checking.current = controller;
         const signal = controller.signal;
-        post('check', { mapId: snapshot.mapId, mode: 'full' }, signal).then(result => {
+        post('check', { mapId: snapshot.mapId, mode }, signal).then(result => {
           signal.throwIfAborted();
           if (result.version !== snapshot.version) return run('load', s => load(s, snapshot.mapId));
           setCheckResult(result.report);
@@ -2927,9 +3062,9 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         if (!snapshot) return undefined;
         if (treeRef.current) treeRef.current.scrollTop = scrollTop;
-        const first = setTimeout(handleCheckUpdates, 0);
+        const first = setTimeout(() => handleCheckUpdates('quick'), 0);
         let timer;
-        const focus = () => { clearTimeout(timer); timer = setTimeout(handleCheckUpdates, 600); };
+        const focus = () => { clearTimeout(timer); timer = setTimeout(() => handleCheckUpdates('quick'), 600); };
         window.addEventListener('focus', focus);
         return () => {
           clearTimeout(first);
@@ -2949,7 +3084,7 @@ window.__ModuleLoader__.load({
           title: t(p.resume ? 'mmContinue' : kind === 'update' ? 'mmUpdate' : p.version ? 'mmRebuild' : 'mmGenerate'),
           body: h(React.Fragment, null,
             h('div', null, p.model ? t('mmEstimate', {
-              model: p.model.provider + '/' + p.model.model, n: p.candidates, batches: p.estimatedBatches, chars: p.estimatedChars,
+              model: p.model.provider + '/' + p.model.model, n: p.candidates, batches: p.estimatedBatches, chars: p.estimatedMaxChars > p.estimatedChars ? p.estimatedChars + '–' + p.estimatedMaxChars : p.estimatedChars,
             }) : t('mmLocalOnly')),
             p.filteredFiles > 0 && filterDetail ? h('div', { className: 'bf-summary' }, t('mmFilteredHint', { n: p.filteredFiles, detail: filterDetail })) : null,
             p.remainingBatches ? h('div', null, t('mmRemaining', { n: p.remainingBatches })) : null,
@@ -2961,6 +3096,9 @@ window.__ModuleLoader__.load({
             request.throwIfAborted();
             await load(request, p.mapId, { resetExpansion: kind === 'generate' });
             if (result.status === 'paused_budget') setDraftAction(kind);
+            if (result.status === 'completed' && result.audit && result.map) {
+              setLastAudit({ ...result.audit, mapId: p.mapId, version: result.map.version });
+            }
           }),
         });
       });
@@ -2999,8 +3137,9 @@ window.__ModuleLoader__.load({
         return () => fetching.current?.abort();
       }, [snapshot, selectedNodeId]);
 
-      const openFile = file => post('open-file', {
-        file, mapId: snapshot.mapId, nodeId: selectedNodeId, expectedVersion: snapshot.version,
+      const openFile = (file, nodeId = selectedNodeId) => post('open-file', {
+        file, mapId: snapshot.mapId, expectedVersion: snapshot.version,
+        ...(nodeId === null ? { unassigned: true } : { nodeId }),
       }).catch(showError);
 
       const copyLocation = async (file, line) => {
@@ -3013,6 +3152,7 @@ window.__ModuleLoader__.load({
       };
 
       const handlePreviewPage = node => {
+        if (mmBusy || !previewSupported || !node.previewTarget || stale(node.previewTarget)) return;
         clearError();
         previewBridge.open(snapshot.realRoot, node.previewTarget, () => alive.current, t)
           .catch(error => setPreviewError(error.message));
@@ -3021,7 +3161,7 @@ window.__ModuleLoader__.load({
       const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds]);
       const toggleExpand = useCallback((id) => {
         setExpandedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
-      }, []);
+      }, [setExpandedIds]);
 
       const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
       const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
@@ -3044,12 +3184,33 @@ window.__ModuleLoader__.load({
         return grouped;
       }, [nodes, nodeLabel]);
 
+      // Use the most specific owner for a mount shared by several levels.
+      const directory = useMemo(() => {
+        const index = new Map();
+        function insert(page, node, depth) {
+          const key = JSON.stringify([page.file, page.kind, page.name, page.route]);
+          const old = index.get(key);
+          if (!old || depth > old.depth || (old.depth === depth && !old.node?.previewTarget && node?.previewTarget)) {
+            index.set(key, { key, page, node, depth });
+          }
+        }
+        for (const node of nodes) {
+          const depth = !node.parentId ? 1 : nodeById.get(node.parentId)?.parentId ? 3 : 2;
+          for (const page of node.ui?.pages ?? []) insert(page, node, depth);
+          for (const page of node.ui?.embedded ?? []) insert(page, node, depth);
+        }
+        for (const page of snapshot?.coverage?.unassignedPages ?? []) insert(page, null, 0);
+        return [...index.values()].sort((a, b) => b.depth - a.depth || a.page.file.localeCompare(b.page.file));
+      }, [nodes, nodeById, snapshot]);
+
       const systemRootNode = useMemo(() => {
         const topMods = nodes.filter((n) => !n.parentId && n.kind === 'module').length;
-        const pageCount = nodes.filter((n) => n.kind === 'page').length;
-        const totalFiles = nodes
-          .filter((n) => !n.parentId)
-          .reduce((sum, n) => sum + (typeof n.fileCount === 'number' ? n.fileCount : n.evidenceCount ?? 0), 0);
+        const pageCount = directory.filter(x => x.page.kind === 'page').length;
+        const totalFiles = typeof snapshot?.totalFileCount === 'number'
+          ? snapshot.totalFileCount
+          : nodes
+            .filter((n) => !n.parentId)
+            .reduce((sum, n) => sum + (typeof n.fileCount === 'number' ? n.fileCount : n.evidenceCount ?? 0), 0);
         return {
           id: '__root__',
           kind: '__root__',
@@ -3057,7 +3218,7 @@ window.__ModuleLoader__.load({
           summary: t('mmRootSummary', { m: topMods, p: pageCount, f: totalFiles }),
           tags: [],
         };
-      }, [nodes, projectPath, t]);
+      }, [nodes, directory, snapshot, projectPath, t]);
 
       const activeRoot = focusNode ?? systemRootNode;
 
@@ -3091,14 +3252,15 @@ window.__ModuleLoader__.load({
         return raw.filter((n) => searchVisibleIds.has(n.id));
       }, [childrenByParent, searchVisibleIds]);
 
+      const graphRoot = query !== '' ? systemRootNode : activeRoot;
       const graphLayout = useMemo(() => {
         if (!snapshot || viewMode !== 'graph') return null;
         return layoutModuleTree(
-          activeRoot,
+          graphRoot,
           getGraphChildren,
           (node, depth) => depth === 0 || query !== '' || expandedSet.has(node.id),
         );
-      }, [snapshot, viewMode, activeRoot, getGraphChildren, query, expandedSet]);
+      }, [snapshot, viewMode, graphRoot, getGraphChildren, query, expandedSet]);
 
       const breadcrumbs = useMemo(() => {
         const trail = [];
@@ -3158,11 +3320,11 @@ window.__ModuleLoader__.load({
         } else {
           setExpandedIds(defaultExpandedForMap(snapshot));
         }
-      }, [childrenByParent, snapshot]);
+      }, [childrenByParent, snapshot, setFocusNodeId, setSelectedNodeId, setExpandedIds]);
 
       const handleSelectNode = useCallback((id) => {
         setSelectedNodeId(id);
-      }, []);
+      }, [setSelectedNodeId]);
 
       useEffect(() => {
         const el = canvasRef.current;
@@ -3184,7 +3346,7 @@ window.__ModuleLoader__.load({
         const availW = Math.max(240, canvasSize.width - 28);
         const availH = Math.max(200, canvasSize.height - 28);
         const raw = Math.min(1, availW / graphLayout.width, availH / graphLayout.height);
-        const floor = mode === 'all' ? 0.3 : 0.62;
+        const floor = mode === 'all' ? 0.3 : 1;
         const next = Math.max(floor, Math.round(raw * 100) / 100);
         setZoom((cur) => (cur === next ? cur : next));
         if (mode === 'all' && canvasRef.current) canvasRef.current.scrollTo?.({ left: 0, top: 0 });
@@ -3325,12 +3487,124 @@ window.__ModuleLoader__.load({
               : h('span', { style: { width: 14, flex: 'none' } }),
             h('i', { className: 'bf-dot', style: { background: MM_COLOR[vkind] } }),
             h('span', { className: 'bf-mm-row-name', title: node.summary || nodeLabel(node) }, nodeLabel(node)),
+            node.ui?.pageCount ? h('span', { className: 'bf-mm-tag is-ok' }, t('mmFrontPages', { n: node.ui.pageCount })) : null,
             fCount > 0 ? h('span', { className: 'bf-mm-row-count' }, t('mmFileCount', { n: fCount })) : null,
             node.needsVerification ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
             h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(node, t))));
           if (isExpanded && childRows.length > 0) rows.push(...childRows);
         }
         return rows;
+      };
+
+      const previewStateLabel = (state) => t(`mmPreviewState_${state || 'none'}`);
+      const nodePathLabel = (node) => {
+        const parts = [];
+        let cursor = node?.parentId ? nodeById.get(node.parentId) : null;
+        const seen = new Set();
+        while (cursor && !seen.has(cursor.id)) {
+          seen.add(cursor.id);
+          parts.unshift(nodeLabel(cursor));
+          cursor = cursor.parentId ? nodeById.get(cursor.parentId) : null;
+        }
+        return parts.join(' / ');
+      };
+      const [onlyPages, setOnlyPages] = usePersisted(mapStateKey + ':onlyPages', false);
+      const cardNodes = useMemo(() => {
+        const options = query ? nodes.filter(node => matchedIds.has(node.id)) : childrenByParent.get(activeRoot.id) ?? [];
+        return onlyPages ? options.filter(node => node.ui?.pageCount > 0) : options;
+      }, [nodes, query, matchedIds, childrenByParent, activeRoot.id, onlyPages]);
+
+      const renderNodeBadges = (node) => {
+        const badges = [];
+        const fileCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount ?? 0;
+        if (fileCount > 0) badges.push(h('span', { key: 'files', className: 'bf-mm-tag' }, t('mmFileCount', { n: fileCount })));
+        const parts = (node.ui?.dialogCount ?? 0) + (node.ui?.panelCount ?? 0);
+        if (node.ui?.pageCount > 0) badges.push(h('span', { key: 'pages', className: 'bf-mm-tag is-ok' }, t('mmFrontPages', { n: node.ui.pageCount })));
+        else if (parts) badges.push(h('span', { key: 'parts', className: 'bf-mm-tag' }, t('mmPanelCount', { n: parts })));
+        else if (node.ui?.componentCount > 0) badges.push(h('span', { key: 'ui', className: 'bf-mm-tag' }, t('mmUiParts')));
+        if (node.ui?.embeddedCount > 0) badges.push(h('span', { key: 'embedded', className: 'bf-mm-tag' }, t('mmEmbeddedUi')));
+        if (node.api?.endpointCount > 0) badges.push(h('span', { key: 'api', className: 'bf-mm-tag' }, t('mmApiEndpointCount', { n: node.api.endpointCount + (node.api.endpointCountLimited ? '+' : '') })));
+        const needs = node.needsVerification || (node.ui?.needsVerificationCount ?? 0) > 0;
+        if (needs) badges.push(h('span', { key: 'verify', className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')));
+        if (node.kind === 'page' && node.ui?.previewState && node.ui.previewState !== 'none') {
+          badges.push(h('span', {
+            key: 'preview',
+            className: `bf-mm-tag${node.ui.previewState === 'verified' || node.ui.previewState === 'candidates' ? ' is-ok' : ' is-warn'}`,
+          }, previewStateLabel(node.ui.previewState)));
+        }
+        return badges;
+      };
+
+      const renderCard = (node) => {
+        const children = childrenByParent.get(node.id) ?? [];
+        const vkind = moduleVisualKind(node);
+        const enter = () => {
+          if (query) setSearch('');
+          if (children.length > 0) handleFocusNode(node.id);
+          else handleSelectNode(node.id);
+        };
+        return h('div', {
+          key: node.id,
+          role: 'group',
+          tabIndex: 0,
+          className: `bf-mm-card${selectedNodeId === node.id ? ' is-selected' : ''}`,
+          onClick: () => handleSelectNode(node.id),
+          onDoubleClick: enter,
+          onKeyDown: (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); enter(); } },
+        },
+          h('div', { className: 'bf-mm-card-head' },
+            h('span', { className: 'bf-mm-card-icon', style: { color: MM_COLOR[vkind] } },
+              h(Icon, { d: MM_GLYPH[vkind], size: 16 })),
+            h('span', { className: 'bf-mm-card-title', title: nodeLabel(node) }, nodeLabel(node)),
+            h('span', { className: 'bf-mm-card-kind' }, moduleNodeKindLabel(node, t))),
+          h('div', { className: 'bf-mm-card-summary' }, query !== '' ? nodePathLabel(node) || node.summary : node.summary),
+          h('div', { className: 'bf-mm-card-stats' }, renderNodeBadges(node)),
+          h('div', { className: 'bf-mm-card-actions' },
+            children.length > 0 ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              onClick: (event) => { event.stopPropagation(); enter(); },
+            }, t('mmEnterNode')) : null,
+            node.kind === 'page' && node.previewTarget ? h('button', {
+              className: 'bf-btn bf-btn-sm',
+              disabled: !!mmBusy || !previewSupported || stale(node.previewTarget),
+              onClick: (event) => { event.stopPropagation(); handleSelectNode(node.id); handlePreviewPage(node); },
+            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null));
+      };
+
+      const pageRows = directory.filter(({ page, node }) => {
+        if (!query) return true;
+        return [page.name, page.route, page.file, node && nodeLabel(node), nodePathLabel(node)]
+          .some(value => value?.toLowerCase().includes(query));
+      });
+
+      const renderPageRow = ({ key, node, page }) => {
+        const owner = node ? [nodePathLabel(node), nodeLabel(node)].filter(Boolean).join(' / ') : t('mmUnassigned');
+        const name = page.evidence === 'legacy_role' && node ? nodeLabel(node) : page.name || node?.name || page.file.split('/').pop();
+        const openSource = () => openFile(page.file, node?.id ?? null);
+        const select = () => node ? handleSelectNode(node.id) : openSource();
+        const dynamic = page.dynamicParams?.length > 0;
+        const needs = !node || stale(page) || !page.verified;
+        const preview = node?.previewTarget?.file === page.file && !dynamic;
+        return h('div', {
+          key, className: 'bf-mm-page-row' + (node && selectedNodeId === node.id ? ' is-selected' : ''),
+        },
+          h('button', { className: 'bf-mm-page-main', title: owner, onClick: select },
+            h('span', { className: 'bf-mm-page-name' }, name),
+            h('span', { className: 'bf-mm-page-path' }, owner)),
+          h('button', { className: 'bf-mm-page-main', onClick: openSource, title: page.file },
+            h('span', { className: 'bf-mm-page-path' }, page.file + (page.line ? ':' + page.line : '')),
+            page.route ? h('span', { className: 'bf-mm-page-path' }, page.route) : null),
+          h('div', { className: 'bf-mm-page-badges' },
+            needs ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
+            dynamic ? h('span', { className: 'bf-mm-tag' }, t('mmDynamicParams', { list: page.dynamicParams.join(', ') })) : null,
+            page.kind === 'embedded_ui' ? h('span', { className: 'bf-mm-tag' }, t('mmEmbeddedUi')) : null,
+            node && !needs && !dynamic && !preview && page.kind === 'page'
+              ? h('span', { className: 'bf-mm-tag' }, t('mmPreviewState_candidates')) : null,
+            preview ? h('button', {
+              className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || needs,
+              title: previewSupported ? t('mmPreview') : t('mmPreviewUnavailable'),
+              onClick: () => { handleSelectNode(node.id); handlePreviewPage(node); },
+            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null));
       };
 
       const changeCount = checkResult
@@ -3384,6 +3658,9 @@ window.__ModuleLoader__.load({
                 onClick: () => setSelectedNodeId(null),
               }, '×'))),
           selectedNode.summary ? h('div', { className: 'bf-summary' }, selectedNode.summary) : null,
+          selectedNode.ui || selectedNode.api ? h('div', { className: 'bf-mm-card-stats' }, renderNodeBadges(selectedNode)) : null,
+          selectedNode.api?.endpoints?.length ? h('div', { className: 'bf-mm-meta' },
+            selectedNode.api.endpoints.slice(0, 4).map(item => `${item.method} ${item.path}`).join(' · ')) : null,
           selectedNode.kind === 'page'
             ? h('button', {
               className: 'bf-btn bf-btn-primary bf-btn-block',
@@ -3514,9 +3791,7 @@ window.__ModuleLoader__.load({
             disabled: projectPath === '' || mmBusy !== '',
             onChange: (event) => {
               const nextId = event.target.value;
-              setSearch('');
-              setFocusNodeId(null);
-              run('load', signal => load(signal, nextId, { resetExpansion: true }));
+              run('load', signal => load(signal, nextId));
             },
           },
             maps.length === 0
@@ -3525,13 +3800,16 @@ window.__ModuleLoader__.load({
                 item.corrupt ? t('mmCorrupt') : item.instruction?.slice(0, 48) || t('mmDefaultMap')))),
           snapshot ? h('span', { className: 'bf-mm-pill-meta' }, t('mmVersion', { v: snapshot.version })) : null,
           snapshot ? h('span', { className: 'bf-mm-pill-meta is-mono' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
+          lastAudit && snapshot && lastAudit.mapId === snapshot.mapId && lastAudit.version === snapshot.version
+            ? h('span', { className: 'bf-mm-pill-meta' }, t('mmRequests', { n: lastAudit.requests, chars: lastAudit.inputChars }),
+              lastAudit.totalTokens != null ? ' · ' + lastAudit.totalTokens + ' tokens' : '') : null,
           checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
-            ? h('span', { className: 'bf-mm-pill-meta is-clean' }, t('mmClean')) : null,
+            ? h('span', { className: 'bf-mm-pill-meta is-clean' }, t(checkResult.mode === 'quick' ? 'mmQuickClean' : 'mmClean')) : null,
           h('span', { className: 'bf-spacer' }),
           h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '' || projectPath === '' || snapshot === null,
-            onClick: handleCheckUpdates,
+            onClick: () => handleCheckUpdates('full'),
           }, h(Icon, { d: ICON.refresh, size: 12 }), mmBusy === 'check' ? t('mmChecking') : t('mmCheckUpdates')),
           snapshot?.canUndo ? h('button', {
             className: 'bf-btn bf-btn-sm',
@@ -3581,7 +3859,8 @@ window.__ModuleLoader__.load({
           h('details', null, h('summary', null, t('mmViewDiff')), h('div', { className: 'bf-mm-paths' }, diff.join('\n'))),
           h('span', { className: 'bf-spacer' }),
           h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy || !unchangedInstruction || checkResult.identityConflict, onClick: () => plan('update') },
-            mmBusy === 'update' ? t('mmUpdating') : t('mmUpdate')),
+            mmBusy === 'update' ? t('mmUpdating')
+              : checkResult.unresolved?.length === changeCount ? t('mmPendingFiles', { n: changeCount }) : t('mmUpdate')),
           h('button', { className: 'bf-btn bf-btn-sm', onClick: () => setCheckResult({ ...checkResult, dismissed: true }) }, t('mmLater'))) : null,
         snapshot === null
           ? h('div', { className: 'bf-canvas is-empty' },
@@ -3605,11 +3884,20 @@ window.__ModuleLoader__.load({
               },
                 h('div', { className: 'bf-mm-toolbar' },
                   h('div', { className: 'bf-views', role: 'tablist', 'aria-label': t('viewSwitch') },
-                    ['graph', 'list'].map((mode) => h('button', {
+                    [
+                      ['cards', ICON.cards, 'mmViewCards'],
+                      ['pages', ICON.pages, 'mmViewPages'],
+                      ['graph', ICON.graph, 'mmViewGraph'],
+                      ['list', ICON.list, 'mmViewList'],
+                    ].map(([mode, icon, labelKey]) => h('button', {
                       key: mode, role: 'tab', 'aria-selected': viewMode === mode,
                       className: `bf-view${viewMode === mode ? ' is-on' : ''}`,
                       onClick: () => setViewMode(mode),
-                    }, h(Icon, { d: mode === 'graph' ? ICON.graph : ICON.list, size: 12 }), t(mode === 'graph' ? 'mmViewGraph' : 'mmViewList')))),
+                    }, h(Icon, { d: icon, size: 12 }), t(labelKey)))),
+                  viewMode === 'cards' ? h('button', {
+                    className: 'bf-btn bf-btn-sm bf-mm-only-pages', 'aria-pressed': onlyPages,
+                    onClick: () => setOnlyPages(!onlyPages),
+                  }, h(Icon, { d: onlyPages ? ICON.check : ICON.pages, size: 13 }), t('mmOnlyPages')) : null,
                   viewMode === 'graph' ? h('span', { className: 'bf-mm-tsep', 'aria-hidden': true }) : null,
                   viewMode === 'graph' ? h('div', { className: 'bf-views' },
                     [
@@ -3640,7 +3928,10 @@ window.__ModuleLoader__.load({
                       value: search,
                       placeholder: t('mmSearchHint'),
                       'aria-label': t('mmSearchHint'),
-                      onChange: (event) => setSearch(event.target.value),
+                      onChange: (event) => {
+                        setSearch(event.target.value);
+                        if (event.target.value.trim() !== '' && focusNodeId) setFocusNodeId(null);
+                      },
                     }),
                     search ? h('button', {
                       type: 'button',
@@ -3700,7 +3991,7 @@ window.__ModuleLoader__.load({
                       ? h('div', { className: 'bf-empty' }, h('div', { className: 'bf-empty-hint' }, t('mmSearchEmpty')))
                       : graphLayout ? h('div', { className: 'bf-stage' },
                         h(ModuleGraphView, {
-                          rootNode: activeRoot,
+                          rootNode: graphRoot,
                           layout: graphLayout,
                           childrenByParent,
                           expandedSet,
@@ -3714,12 +4005,22 @@ window.__ModuleLoader__.load({
                           zoom,
                           t,
                         })) : null)
-                  : h('div', { className: 'bf-mm-outline' },
-                    h('div', {
-                      className: 'bf-mm-tree-list',
-                      ref: treeRef,
-                      onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
-                    }, renderOutlineNodes(focusNode ? focusNode.id : '__root__', 0))),
+                  : viewMode === 'list'
+                    ? h('div', { className: 'bf-mm-outline' },
+                      h('div', {
+                        className: 'bf-mm-tree-list',
+                        ref: treeRef,
+                        onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+                      }, renderOutlineNodes(focusNode ? focusNode.id : '__root__', 0)))
+                    : viewMode === 'pages'
+                      ? h('div', { className: 'bf-mm-page-list' },
+                        h('div', { className: 'bf-mm-page-title' }, t('mmPageDirectory')),
+                        pageRows.length > 0 ? pageRows.map(renderPageRow) : h('div', { className: 'bf-mm-empty-inline' }, t(query !== '' ? 'mmSearchEmpty' : 'mmNoPages')))
+                      : h('div', {
+                        className: 'bf-mm-cards',
+                        onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+                      },
+                        cardNodes.length > 0 ? cardNodes.map(renderCard) : h('div', { className: 'bf-mm-empty-inline' }, t(query !== '' ? 'mmSearchEmpty' : 'mmSelectNode'))),
                 viewMode === 'graph' && !selectedNode ? h('div', { className: 'bf-mm-tip' }, t('mmQuickTip')) : null,
                 notice !== '' ? h('div', { className: 'bf-notice', role: 'status' }, notice) : null),
               snapshot.coverage && (snapshot.coverage.uncovered?.length > 0 || filteredSummaryText)
@@ -4431,6 +4732,11 @@ window.__ModuleLoader__.load({
                   h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: () => setError('') }, '×')),
                 errorDetail ? h('div', { className: 'bf-error-detail' }, errorDetail) : null) : null,
               h('div', { className: `bf-graph${fullscreen === 'native' ? ' is-native' : ''}`, ref: graphRef },
+                Array.isArray(graph?.warnings) && graph.warnings.length ? h('details', { className: 'bf-flow-warnings' },
+                  h('summary', null, t('flowWarnings', { n: graph.warnings.reduce((sum, item) => sum + (item.count ?? 1), 0) })),
+                  h('ul', null, graph.warnings.map(item => h('li', { key: item.code },
+                    t('warning_' + item.code), ' × ', item.count ?? 1,
+                    Array.isArray(item.nodes) && item.nodes.length ? ' · ' + item.nodes.join('、') : '')))) : null,
                 graph !== null ? h('div', { className: 'bf-toolbar' },
                   h('div', { className: 'bf-views', role: 'tablist', 'aria-label': t('viewSwitch') },
                     views.map((item) => {
