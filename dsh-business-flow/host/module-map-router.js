@@ -124,10 +124,16 @@ export function createModuleMapRoutes(ctx, deps = {}) {
     ['/modules/get', ['POST'], async (body) => {
       const realRoot = await resolveRealRoot(body);
       const { mapId } = resolveMapLookup(realRoot, body);
-      const snapshot = await store.readSnapshot(realRoot, mapId);
-      const draft = typeof store.readDraft === 'function'
-        ? await store.readDraft(realRoot, mapId)
-        : null;
+      const publication = typeof store.readPublication === 'function'
+        ? await store.readPublication(realRoot, mapId)
+        : {
+          current: await store.readSnapshot(realRoot, mapId),
+          draft: typeof store.readDraft === 'function' ? await store.readDraft(realRoot, mapId) : null,
+        };
+      const snapshot = publication.current && 'previous' in publication
+        ? { ...publication.current, canUndo: Boolean(publication.previous) }
+        : publication.current;
+      const draft = publication.draft ?? null;
       return {
         realRoot,
         mapId,

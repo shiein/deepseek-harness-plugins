@@ -946,3 +946,16 @@ test('other edits do not resend unchanged unresolved inputs or advance their bas
   assert.deepEqual(f.calls.at(-1).candidates.map(c => c.file), ['views/Added.vue']);
   assert.deepEqual((await f.check()).added, []);
 });
+
+test('persist only actual last-run counters, never an incomplete token total', async t => {
+  const f = await project(t);
+  f.fixture.during = request => {
+    f.fixture.usage = request.keyEntries ? { inputTokens: 20, outputTokens: 10 } : { inputTokens: 50 };
+  };
+  const first = await f.build();
+  const { current: snapshot } = await f.store.readPublication(f.root, first.snapshot.mapId);
+  assert.equal(first.audit.requests, 2);
+  assert.equal(first.audit.totalTokens, undefined);
+  assert.deepEqual(toCompactTree(snapshot).lastRun, { requests: 2, inputChars: first.audit.inputChars });
+  assert.equal(toCompactTree({ ...snapshot, lastRun: { ...snapshot.lastRun, totalTokens: 100 } }).lastRun.totalTokens, 100);
+});

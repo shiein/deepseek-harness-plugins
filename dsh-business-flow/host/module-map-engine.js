@@ -169,20 +169,26 @@ function extractSkeletonJson(text) {
 }
 
 function mergeUsageStats(stats, usage) {
-  if (!stats || !usage || typeof usage !== 'object') return;
+  if (!stats) return;
   const read = (...names) => {
     for (const name of names) {
-      const value = usage[name];
+      const value = usage?.[name];
       if (Number.isFinite(value) && value >= 0) return value;
     }
     return undefined;
   };
   const input = read('inputTokens', 'input_tokens', 'promptTokens', 'prompt_tokens');
   const output = read('outputTokens', 'output_tokens', 'completionTokens', 'completion_tokens');
-  const total = read('totalTokens', 'total_tokens') ?? ((input ?? 0) + (output ?? 0) || undefined);
+  const total = read('totalTokens', 'total_tokens')
+    ?? (input !== undefined && output !== undefined ? input + output : undefined);
+  // A one-sided or missing provider metric is not a total for the whole run.
+  if (total === undefined) {
+    stats.incompleteUsage = true;
+    delete stats.totalTokens;
+  }
   if (input !== undefined) stats.inputTokens = (stats.inputTokens ?? 0) + input;
   if (output !== undefined) stats.outputTokens = (stats.outputTokens ?? 0) + output;
-  if (total !== undefined) stats.totalTokens = (stats.totalTokens ?? 0) + total;
+  if (!stats.incompleteUsage && total !== undefined) stats.totalTokens = (stats.totalTokens ?? 0) + total;
 }
 
 async function requestModel(ctx, model, prompt, signal, opts = {}) {
@@ -1351,7 +1357,8 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
   }
 
   async function prepare(root, id, instruction, expected, signal) {
-    const current = await store.readSnapshot(root, id);
+    const publication = await store.readPublication?.(root, id);
+    const current = publication ? publication.current : await store.readSnapshot(root, id);
     const update = expected !== undefined;
     if (update && current?.version !== expected) throw conflict();
     const version = current?.version ?? 0;
@@ -1398,7 +1405,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     const needsModel = !update || batches.length > 0;
     const model = needsModel ? selectedModel(ctx) : null;
     const key = digest([root, id, update, version, MODULE_MAP_RULES_VERSION, model, fingerprint, current?.generatedAt]);
-    const saved = await store.readDraft(root, id);
+    const saved = publication ? publication.draft : await store.readDraft(root, id);
     const draft = saved?.key === key ? saved : null;
     if (draft && (!Number.isInteger(draft.next) || draft.next < 0 || draft.next > batches.length || !Array.isArray(draft.rows))) {
       throw moduleMapError('corrupt_snapshot', '草稿不完整，请检查地图。', 500);
@@ -1631,6 +1638,8 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
         ...data, formatVersion: MODULE_MAP_FORMAT_VERSION, rulesVersion: MODULE_MAP_RULES_VERSION,
         mapId: id, realRoot: root, repoIdentity: discovery.repoIdentity, instruction: task.instruction,
         version: plan.version + 1, generatedAt: new Date().toISOString(),
+        lastRun: { requests: audit.requests, inputChars: audit.inputChars,
+          ...(audit.totalTokens == null ? {} : { totalTokens: audit.totalTokens }) },
       }, { expectedVersion: plan.version, expectedFingerprint: current && baselineFingerprint(current.baseline), signal });
       return { status: 'completed', snapshot, audit };
     } catch (error) {

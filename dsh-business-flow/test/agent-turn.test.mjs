@@ -111,7 +111,7 @@ function fakeAgents(log = [], { withSession = true } = {}) {
   };
 }
 
-function mountPlugin(controller, agents = fakeAgents()) {
+function mountPlugin(controller, agents = fakeAgents(), moduleMapDeps) {
   const routes = new Map();
   const services = { sessionController: controller, agents };
   const ctx = {
@@ -127,7 +127,7 @@ function mountPlugin(controller, agents = fakeAgents()) {
     },
     logger: { warn() {} },
   };
-  apply(ctx);
+  apply(ctx, { moduleMapDeps });
   return routes;
 }
 
@@ -735,4 +735,64 @@ test('read and write evidence retain distinct file locations and incomplete cove
   assert.deepEqual(both.operations, { read: { file: 'query.sql', line: 1 }, write: { file: 'save.sql', line: 2 } });
   assert.equal(partial.accessUnchecked, true);
   assert.equal(partial.accessMismatch, undefined);
+});
+
+test('flow retrieval narrows only for current, unambiguous map evidence, and focus avoids global duplicates', async t => {
+  const { realpathSync } = await import('node:fs');
+  const { createHash } = await import('node:crypto');
+  const { MODULE_MAP_RULES_VERSION, instructionHash } = await import('../host/module-map-schema.js');
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'bf-business-hints-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const business = '地址治理工作台';
+  const mapId = instructionHash('');
+  const entries = [
+    ['desk.tsx', 'page_entry', 'export function EntryPoint(){}'],
+    ['verify.ts', 'service', 'export function VerifyAddress(){}'],
+  ];
+  const snapshot = {
+    realRoot: root, mapId, formatVersion: 1, rulesVersion: MODULE_MAP_RULES_VERSION, version: 4, instruction: '',
+    generatedAt: '2026-12-31T00:00:00.000Z',
+    nodes: [
+      { id: 'main', kind: 'module', name: '地址治理', summary: '业务模块', parentId: null, evidenceIds: [] },
+      { id: 'desk', kind: 'page', name: business, summary: '操作入口', parentId: 'main', evidenceIds: ['e0','e1'] },
+    ],
+    evidence: entries.map(([file, role], index) => ({
+      id: 'e' + index, file, appRoot: '.', role, line: 1, status: 'located', verification: { fileExists: true },
+    })),
+    baseline: { scanState: 'complete', files: {} },
+  };
+  for (const [file, , text] of entries) {
+    writeFileSync(join(root, file), text);
+    snapshot.baseline.files[file] = { size: text.length, mtimeMs: 1, sha256: createHash('sha256').update(text).digest('hex') };
+  }
+  writeFileSync(join(root, 'other.ts'), 'export const unrelated = 123;');
+  writeFileSync(join(root, '.env'), 'ACCESS_TOKEN=NEVER_SEND_PRIVATE_VALUE');
+  const ask = async (body = {}) => {
+    const ctrl = fakeController({ answerFor: () => '{"status":"not_found","nodes":[],"edges":[]}' });
+    const result = await call(mountPlugin(ctrl, fakeAgents(), { store: {
+      readSnapshot: async () => snapshot, listMaps: async () => ({ maps: [snapshot], lastUsedMapId: mapId }),
+    } }), '/analyze', { projectPath: root, business, mapId, expectedVersion: 4, ...body });
+    assert.equal(result.status, 200);
+    assert.equal(ctrl.prompts.length, 1);
+    const text = ctrl.prompts[0].content[0].text;
+    assert.ok(!text.includes('NEVER_SEND_PRIVATE_VALUE'));
+    return text;
+  };
+  const text = await ask();
+  assert.match(text, /EntryPoint/);
+  assert.match(text, /VerifyAddress/);
+  assert.doesNotMatch(text, /other\.ts/);
+  const focus = await ask({ focus: { name: '入口', files: ['desk.tsx', 'desk.tsx', '.env'] } });
+  assert.equal(focus.match(/EntryPoint/g)?.length, 1);
+  assert.doesNotMatch(focus, /other\.ts/);
+  assert.match(await ask({ expectedVersion: 3 }), /other\.ts/);
+  snapshot.nodes.push({ ...snapshot.nodes[1], id: 'another' });
+  assert.match(await ask(), /other\.ts/);
+  snapshot.nodes.pop();
+  snapshot.realRoot = root + '-foreign';
+  assert.match(await ask(), /other\.ts/);
+  snapshot.realRoot = root;
+  writeFileSync(join(root, 'desk.tsx'), 'export function Changed(){}');
+  writeFileSync(join(root, 'verify.ts'), 'export function ChangedService(){}');
+  assert.match(await ask(), /other\.ts/);
 });

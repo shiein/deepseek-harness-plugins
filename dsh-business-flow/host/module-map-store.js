@@ -108,6 +108,7 @@ export function createModuleMapStore(deps = {}) {
       await fs.writeFile(tmp, JSON.stringify(data), { encoding: 'utf8', mode: 0o600, flag: 'wx', signal });
       signal?.throwIfAborted();
       await fs.rename(tmp, snapshotFile);
+      menus.delete(snapshotFile);
     } catch (error) {
       await fs.rm(tmp, { force: true });
       throw error;
@@ -134,6 +135,53 @@ export function createModuleMapStore(deps = {}) {
     }
   }
 
+  // The project picker and map menu share only validated metadata. Never use
+  // this cache for evidence, reads for mutation, or version/undo decisions.
+  const menus = new Map();
+  async function menuEntry(rootHash, id) {
+    const dir = join(baseDir, rootHash, id);
+    const file = join(dir, 'snapshot.json');
+    if (!await checkEntry(dir, true)) return null;
+    let info;
+    try {
+      info = await fs.lstat(file, { bigint: true });
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw corrupt('Cannot inspect module map ' + id);
+    }
+    if (!info.isFile()) throw corrupt('Unexpected file type in map storage: ' + file);
+    const stamp = [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':');
+    const cached = menus.get(file);
+    if (cached?.stamp === stamp) return cached.entry;
+    let data;
+    try {
+      data = JSON.parse(await fs.readFile(file, 'utf8'));
+    } catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw corrupt('Cannot read module map ' + id);
+    }
+    const realRoot = (data?.current ?? data?.draft)?.realRoot;
+    if (typeof realRoot !== 'string' || !isAbsolute(realRoot) || projectRootHash(realRoot) !== rootHash) {
+      throw corrupt('Map identity does not match its storage slot');
+    }
+    const { current, draft, updatedAt } = validatePublication(data, realRoot, id);
+    const entry = {
+      realRoot, draftAt: draft?.updatedAt,
+      map: {
+        mapId: id, instruction: current?.instruction ?? draft?.instruction ?? '',
+        version: current?.version ?? 0, generatedAt: current?.generatedAt ?? '',
+        updatedAt, scanState: current?.baseline.scanState, nodeCount: current?.nodes.length ?? 0,
+        rulesVersion: current?.rulesVersion ?? 0,
+        needsUpgrade: Boolean(current && (current.rulesVersion < MODULE_MAP_RULES_VERSION
+          || current.evidence.some(item => item.legacyRole))),
+        hasDraft: Boolean(draft), corrupt: false,
+      },
+    };
+    if (menus.size >= 128) menus.delete(menus.keys().next().value);
+    menus.set(file, { stamp, entry });
+    return entry;
+  }
+
   async function mapIds(projectDir) {
     if (!await checkEntry(projectDir, true)) return [];
     const entries = await fs.readdir(projectDir, { withFileTypes: true });
@@ -144,6 +192,7 @@ export function createModuleMapStore(deps = {}) {
     const { snapshotFile, mapDir } = pathsForMap(root, id);
     if (!await checkEntry(mapDir, true) || !await checkEntry(snapshotFile, false)) return false;
     await fs.unlink(snapshotFile);
+    menus.delete(snapshotFile);
     try {
       await fs.rmdir(mapDir);
     } catch (error) {
@@ -181,33 +230,18 @@ export function createModuleMapStore(deps = {}) {
         }
         for (const mapEntry of mapEntries) {
           if (!mapEntry.isDirectory() || !MAP_ID_RE.test(mapEntry.name)) continue;
-          const snapshotFile = join(projectDir, mapEntry.name, 'snapshot.json');
-          let data;
+          let entry;
           try {
-            const info = await fs.lstat(snapshotFile);
-            if (!info.isFile()) throw new Error('not a file');
-            data = JSON.parse(await fs.readFile(snapshotFile, 'utf8'));
-          } catch {
-            corruptCount++;
-            continue;
-          }
-          const realRoot = (data?.current ?? data?.draft)?.realRoot;
-          if (typeof realRoot !== 'string' || !isAbsolute(realRoot) || projectRootHash(realRoot) !== rootEntry.name) {
-            corruptCount++;
-            continue;
-          }
-          try {
-            validatePublication(data, realRoot, mapEntry.name);
+            entry = await menuEntry(rootEntry.name, mapEntry.name);
           } catch (error) {
             if (error.code !== 'corrupt_snapshot') throw error;
-            corruptCount++;
-            continue;
           }
-          const { current, draft } = data;
+          if (!entry) { corruptCount++; continue; }
+          const { realRoot, map, draftAt } = entry;
           const row = projects.get(realRoot) ?? { realRoot, mapCount: 0, draftCount: 0, updatedAt: '' };
-          if (current) row.mapCount++;
-          if (draft) row.draftCount++;
-          const stamps = [data.updatedAt, current?.generatedAt, draft?.updatedAt]
+          if (map.version) row.mapCount++;
+          if (map.hasDraft) row.draftCount++;
+          const stamps = [map.updatedAt, map.generatedAt, draftAt]
             .filter(value => typeof value === 'string' && !Number.isNaN(Date.parse(value)));
           for (const stamp of stamps) {
             if (row.updatedAt === '' || Date.parse(stamp) > Date.parse(row.updatedAt)) row.updatedAt = stamp;
@@ -224,17 +258,10 @@ export function createModuleMapStore(deps = {}) {
       const maps = [];
       for (const id of await mapIds(resolveProjectDir(root))) {
         try {
-          const { current, draft, updatedAt } = await read(root, id);
-          if (!current && !draft) continue;
-          maps.push({
-            mapId: id, instruction: current?.instruction ?? draft?.instruction ?? '',
-            version: current?.version ?? 0, generatedAt: current?.generatedAt ?? '',
-            updatedAt, scanState: current?.baseline.scanState, nodeCount: current?.nodes.length ?? 0,
-            rulesVersion: current?.rulesVersion ?? 0,
-            needsUpgrade: Boolean(current && (current.rulesVersion < MODULE_MAP_RULES_VERSION
-              || current.evidence.some(item => item.legacyRole))),
-            hasDraft: Boolean(draft), corrupt: false,
-          });
+          const entry = await menuEntry(projectRootHash(root), id);
+          if (!entry) continue;
+          if (entry.realRoot !== root) throw corrupt('Map root mismatch');
+          maps.push({ ...entry.map });
         } catch (error) {
           if (error.code !== 'corrupt_snapshot') throw error;
           maps.push({ mapId: id, instruction: '', version: 0, updatedAt: '', corrupt: true, error: error.code });
@@ -243,6 +270,7 @@ export function createModuleMapStore(deps = {}) {
       maps.sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
       return { maps, lastUsedMapId: maps.find(m => !m.corrupt && m.version)?.mapId ?? maps[0]?.mapId ?? null };
     },
+    async readPublication(root, id) { return read(root, id); },
     async readSnapshot(root, id) {
       const { current, previous } = await read(root, id);
       return current && { ...current, canUndo: Boolean(previous) };

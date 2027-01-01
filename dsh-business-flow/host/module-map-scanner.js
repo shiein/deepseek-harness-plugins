@@ -16,6 +16,7 @@ import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node
 import {
   baselineFingerprint,
   checkInstructionSafety,
+  isSecretFile as defaultSecretPath,
   DEFAULT_NODE_FILES_LIMIT,
   MAX_API_ENDPOINTS_PER_FILE,
   MAX_NODE_FILES_LIMIT,
@@ -97,7 +98,6 @@ function filteredSummary(stats) {
 }
 
 const SOURCEish_RE = /\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|java|kt|kts|go|py|rb|php|cs|rs|c|cc|cpp|cxx|h|hh|hpp|proto|thrift|sql|ya?ml|toml|xml|json|conf|ini|properties|sh|bat|ps1|html?|dart|swift|razor|jsp|aspx?)$/i;
-const SECRET_FALLBACK_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
 const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
 const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})\b/g;
 const QUOTED_SECRET_RE = /((?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)(["'`])[^"'`\n]{4,}\2/gi;
@@ -108,10 +108,6 @@ const LONG_STRING_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
 
 function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-}
-
-function defaultSecretPath(path) {
-  return SECRET_FALLBACK_RE.test(path.split(sep).join('/'));
 }
 
 function defaultRedact(text) {

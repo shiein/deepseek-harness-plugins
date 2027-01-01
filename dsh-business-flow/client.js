@@ -236,6 +236,7 @@ window.__ModuleLoader__.load({
       step3: 'Flow',
       step4: 'Refine',
       // Module map mode
+      mmFlow: 'Flows', mmMap: 'Module map', mmSettings: 'Analysis settings', mmModuleChat: 'Chat about module', mmEntries: '{n} entries',
       mmToggle: 'Map whole system by module',
       mmToggleHint: 'Switch to the independent system module tree view (reads local cache first, 0 model calls)',
       mmInstructionHint: 'Optional grouping instruction, e.g. "Group by business capability, split live view and playback, list gateway separately, ignore demo apps"',
@@ -252,7 +253,7 @@ window.__ModuleLoader__.load({
       mmUndo: 'Undo last update',
       mmDeleteMap: 'Clear current map',
       mmDeleteProject: 'Delete all module data',
-      mmSearchHint: 'Filter nodes…',
+      mmSearchHint: 'Search modules, files, routes…',
       mmClearSearch: 'Clear filter',
       mmMoreActions: 'More actions',
       mmTreeTitle: 'Business modules & features',
@@ -283,7 +284,17 @@ window.__ModuleLoader__.load({
       mmPreviewPanel: 'The Page Preview sidebar did not connect. Check that the plugin is running.',
       mmPreviewRoot: 'The preview session belongs to another project. Reopen this project from Recent projects.',
       mmPreviewChoice: 'Page Preview needs a specific app, route or route parameters. Select these in Page Preview.',
-      mmPreviewChat: 'You can still use Chat to open the code locations.',
+      mmPageLocation: 'Page / source', mmPageOwner: 'Owner / route', mmPreviewStatus: 'Preview', mmPageActions: 'Actions',
+      mmNotConnected: 'Offline', mmLayoutOnly: 'Layout', mmRouteChoices: 'Select route',
+      mmPageChanged: 'File changed', mmNoMatch: 'Not listed', mmPageMatched: 'Matched',
+      mmPreviewChecking: 'Checking Page Preview…',
+      mmMapEvidence: 'Matched a saved module. Source fingerprints checked.',
+      mmExpandedSearch: 'The saved evidence could not narrow this request. Searched the project.',
+      mmPreviewLayout: 'Layout only. Choose a child page.',
+      mmPreviewLimited: 'Not in the partial Page Preview catalog. Refresh and try again.',
+      mmPreviewCatalogFailed: 'Could not verify the Page Preview catalog. Retry preview.',
+      mmPreviewIssue: 'Troubleshoot this Page Preview failure',
+      mmPreviewHelp: 'Troubleshoot in chat',
       mmPreviewMissing: 'No independent page matched this file. For a layout, select a child page.',
       mmFilterGenerated: 'build outputs {n}',
       mmPreviewReasonNone: 'No preview target is known for this page.',
@@ -317,7 +328,7 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: 'Page entry', mmRole_service: 'Service', mmRole_gateway: 'Gateway', mmRole_route: 'Route',
       mmRole_task: 'Task', mmRole_api: 'Backend API', mmRole_config: 'Configuration', mmRole_other: 'Related file',
       mmApiName: 'Backend APIs', mmBusy: 'Preparing…', mmOffline: 'No compatible Page Preview plugin. You can still open the file.',
-      mmRequests: '{n} calls · {chars} input chars', mmUnassigned: 'Unassigned', mmOnlyPages: 'With pages', mmUiParts: 'UI components',
+      mmRequests: 'Last run · {n} calls · {chars} input chars', mmUnassigned: 'Unassigned', mmOnlyPages: 'With pages', mmUiParts: 'UI components',
       mmFrontPages: 'Frontend · {n} pages', mmPanelCount: '{n} panels or dialogs', mmPendingFiles: 'Retry {n} unresolved files',
       mmViewGraph: 'Architecture', mmViewList: 'Outline', mmViewCards: 'Cards', mmViewPages: 'Pages',
       mmEnterNode: 'Enter', mmPageDirectory: 'Page directory', mmNoPages: 'No static page or embedded UI entry was verified in this map.',
@@ -500,6 +511,7 @@ window.__ModuleLoader__.load({
       step3: '流程',
       step4: '细化',
       // 系统模块地图模式
+      mmFlow: '业务流程', mmMap: '模块地图', mmSettings: '分析设置', mmModuleChat: '模块对话', mmEntries: '{n} 个入口',
       mmToggle: '按模块梳理整个系统',
       mmToggleHint: '切换到独立的系统模块树视图（先读本地缓存，不调用模型）',
       mmInstructionHint: '可选划分指令（可留空），例如「按业务能力分组，分开实时预览和录像回放，网关单列，忽略演示工程」',
@@ -516,7 +528,7 @@ window.__ModuleLoader__.load({
       mmUndo: '撤销上次更新',
       mmDeleteMap: '清除当前地图',
       mmDeleteProject: '删除本项目模块数据',
-      mmSearchHint: '搜索节点…',
+      mmSearchHint: '搜索模块、文件、路由…',
       mmClearSearch: '清空搜索',
       mmMoreActions: '更多操作',
       mmTreeTitle: '业务模块与功能',
@@ -547,7 +559,17 @@ window.__ModuleLoader__.load({
       mmPreviewPanel: '页面预览侧栏未连接，请检查 Page Preview 是否正在运行。',
       mmPreviewRoot: '预览会话与当前项目不一致，请从「最近项目」重新打开此项目。',
       mmPreviewChoice: '需要在 Page Preview 中指定应用、路由或路由参数。',
-      mmPreviewChat: '仍可点「对话」带入代码位置。',
+      mmPageLocation: '页面 / 代码位置', mmPageOwner: '所属功能 / 路由', mmPreviewStatus: '预览状态', mmPageActions: '操作',
+      mmNotConnected: '未连接', mmLayoutOnly: '布局页', mmRouteChoices: '需选路由',
+      mmPageChanged: '文件已变更', mmNoMatch: '未匹配', mmPageMatched: '目录匹配',
+      mmPreviewChecking: '正在核对 Page Preview 目录…',
+      mmMapEvidence: '已定位到模块，已核对源码指纹。',
+      mmExpandedSearch: '地图证据不足，已扩大到项目范围检索。',
+      mmPreviewLayout: '这是布局容器，请选择子页面。',
+      mmPreviewLimited: '预览目录未完整列出该文件，请刷新后重试。',
+      mmPreviewCatalogFailed: '无法核对 Page Preview 目录，请重试预览。',
+      mmPreviewIssue: '请排查这个页面的 Page Preview 预览失败原因',
+      mmPreviewHelp: '对话排查',
       mmPreviewMissing: '预览目录中没有匹配的独立页面。若该文件是布局，请选择子页面。',
       mmFilterGenerated: '构建产物 {n}',
       mmPreviewReasonNone: '该页面没有已知预览目标。',
@@ -581,7 +603,7 @@ window.__ModuleLoader__.load({
       mmRole_page_entry: '页面入口', mmRole_service: '服务', mmRole_gateway: '网关', mmRole_route: '路由',
       mmRole_task: '任务', mmRole_api: '后端接口', mmRole_config: '配置', mmRole_other: '相关文件',
       mmApiName: '后端 API 接口', mmBusy: '准备中…', mmOffline: '未连接兼容的 Page Preview，仍可打开文件。',
-      mmRequests: '{n} 次请求 · 输入 {chars} 字符', mmUnassigned: '待归属', mmOnlyPages: '只看有页面的模块', mmUiParts: '界面组件',
+      mmRequests: '上次运行 · {n} 次请求 · 输入 {chars} 字符', mmUnassigned: '待归属', mmOnlyPages: '只看有页面的模块', mmUiParts: '界面组件',
       mmFrontPages: '前端页面 · {n}', mmPanelCount: '面板或弹窗 · {n}', mmPendingFiles: '重试 {n} 个待确认文件',
       mmViewGraph: '架构图', mmViewList: '列表', mmViewCards: '模块总览', mmViewPages: '页面目录',
       mmEnterNode: '进入', mmPageDirectory: '页面目录', mmNoPages: '这张地图中还没有已核实的静态页面或嵌入界面入口。',
@@ -1007,18 +1029,50 @@ window.__ModuleLoader__.load({
         .bf-chip { max-width: 22ch; }
       }
       /* Module map */
-      .bf-mm-toggle { display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px;
-        border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2, rgba(0,0,0,.14));
-        background: var(--dsw-alias-bg-layer-1, #f6f8fa); font-size: 12px; font-weight: 500;
-        color: var(--dsw-alias-label-secondary, #57606a); cursor: pointer; white-space: nowrap; user-select: none;
-        transition: border-color .14s var(--bf-ease), background .14s var(--bf-ease), color .14s var(--bf-ease); }
-      .bf-mm-toggle:hover { color: var(--dsw-alias-label-primary, #1f2328);
-        background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04));
-        border-color: color-mix(in srgb, var(--dsw-alias-label-primary, #1f2328) 24%, transparent); }
-      .bf-mm-toggle.is-on { border-color: color-mix(in srgb, var(--bf-accent) 42%, transparent);
-        background: color-mix(in srgb, var(--bf-accent) 9%, var(--dsw-alias-bg-base, #fff));
-        color: var(--bf-accent); font-weight: 550; }
-      .bf-mm-toggle input { margin: 0; width: 13px; height: 13px; accent-color: var(--bf-accent); cursor: pointer; }
+      .bf-mm-toggle { position: relative; display: inline-flex; gap: 2px; background: var(--dsw-alias-bg-layer-1, #f1f4f8);
+        padding: 3px; border-radius: 9px; flex-shrink: 0; }
+      .bf-mm-toggle > button { cursor: pointer; background: none; color: var(--dsw-alias-label-secondary, #566170);
+        border: none; padding: 6px 12px; border-radius: 7px; font-size: 12.5px; white-space: nowrap; }
+      .bf-mm-toggle > [aria-pressed=true] { color: var(--bf-accent); background: var(--dsw-alias-bg-base, #fff);
+        box-shadow: 0 1px 4px #1f335821; font-weight: 600; }
+      .bf-mm-toggle input { position: absolute; pointer-events: none; opacity: 0; height: 1px; width: 1px; }
+      .bf-mm-bar.is-saved { order: 5; margin: 0 16px; padding: 10px 0; border-top: 1px solid var(--dsw-alias-border-l1, #e3e8ef); }
+      .bf-mm-bar.is-saved .bf-menu { top: auto; bottom: calc(100% + 6px); }
+      .bf-mm-bar.is-saved .bf-mm-pill-meta { padding: 0 3px; background: none; border: none; }
+      .bf-mm-bar.is-saved .bf-mm-pill-meta.is-mono { max-width: 155px; overflow: hidden; text-overflow: ellipsis; display: block; line-height: 24px; }
+      .bf-mm-main .bf-mm-toolbar { padding: 9px 0; margin: 0 16px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1, #e2e7ed); flex-wrap: wrap; }
+      .bf-mm-toolbar .bf-views[role=tablist] { gap: 14px; background: none; border: none; padding: 0; overflow: visible; }
+      .bf-mm-toolbar .bf-views[role=tablist] .bf-view { position: relative; padding: 0 3px; height: 32px;
+        color: var(--dsw-alias-label-secondary, #57606a); font-size: 13px; box-shadow: none; border: none; }
+      .bf-mm-toolbar .bf-views[role=tablist] .bf-view.is-on { color: var(--bf-accent); font-weight: 600; background: transparent; }
+      .bf-mm-toolbar .bf-views[role=tablist] .bf-view.is-on::after { content: ''; position: absolute; inset: auto 1px -10px; height: 2px; background: currentColor; }
+      .bf-mm-toolbar .bf-mm-search { margin-left: auto; }
+      .bf-mm-toolbar .bf-mm-search + .bf-spacer { display: none; }
+      @container bfpage (max-width: 710px) {
+        .bf-head .bf-head-sep, .bf-head .bf-chip, .bf-head .bf-brand-icon { display: none; }
+        .bf-head .bf-mm-toggle > button { padding: 5px 7px; }
+      }
+      @container bfpage (max-width: 530px) {
+        .bf-page .bf-head { flex-wrap: wrap; row-gap: 5px; padding-block: 6px; }
+        .bf-head .bf-brand { display: none; }
+        .bf-head .bf-project { flex-wrap: nowrap; flex: none; }
+      }
+      .bf-mm-bar.is-saved .bf-mm-select { max-width: min(22vw, 210px); }
+      .bf-mm-scope { display: flex; gap: 9px; align-items: center; padding: 1px 16px 13px; flex-wrap: wrap; }
+      .bf-mm-scope .bf-mm-crumbs { background: none; border: none; padding: 0; flex: 1; max-width: none; }
+      .bf-mm-scope .bf-mm-crumb.is-here { font-size: 17px; }
+      .bf-mm-scope .bf-mm-crumb-sep { font-size: 16px; }
+      .bf-mm-stage-wrap { position: relative; }
+      @container bfpage (max-width: 980px) {
+        .bf-mm-stage-wrap .bf-side { position: absolute; right: 0; top: 0; bottom: 0; z-index: 6; max-width: 94%;
+          background: var(--dsw-alias-bg-base, #fff); box-shadow: -8px 0 24px #162e5117; }
+        .bf-mm-bar.is-saved .bf-mm-pill-meta.is-mono { display: none; }
+      }
+      @container bfmm (max-width: 650px) {
+        .bf-mm-toolbar .bf-views[role=tablist] { gap: 8px; }
+        .bf-mm-toolbar .bf-views[role=tablist] .bf-view.is-on::after { bottom: -3px; }
+        .bf-mm-scope .bf-mm-crumbs { flex: 1 0 100%; }
+      }
       .bf-mm-wrap { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
       .bf-mm-command { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 16px 8px; }
       .bf-mm-cmd-input { flex: 1; min-width: 0; height: 36px; padding: 0 12px; border-radius: 10px;
@@ -1198,33 +1252,56 @@ window.__ModuleLoader__.load({
       .bf-mm-card-stats { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; }
       .bf-mm-card-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 2px; }
       .bf-mm-card-actions .bf-btn { font-size: 12px; }
-      .bf-mm-page-list { flex: 1; min-height: 0; overflow-y: auto; margin: 0 16px 12px; padding: 10px;
-        display: flex; flex-direction: column; gap: 8px; border-radius: 14px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
-      .bf-mm-page-row { display: grid; grid-template-columns: minmax(180px, 1.25fr) minmax(150px, 1fr) auto; gap: 10px;
-        align-items: center; width: 100%; padding: 10px 12px; border-radius: 11px;
-        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.07)); background: var(--dsw-alias-bg-base, #fff);
-        color: inherit; font: inherit; text-align: left; cursor: pointer; }
-      .bf-mm-page-row:hover, .bf-mm-page-row.is-selected { border-color: color-mix(in srgb, var(--bf-accent) 38%, transparent); }
-      .bf-mm-page-main { min-width: 0; display: flex; align-items: center; gap: 8px; }
-      .bf-mm-page-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
-      .bf-mm-page-path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px;
-        color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-mm-page-badges { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
-      .bf-mm-only-pages[aria-pressed=true] { color: var(--bf-accent); border-color: currentColor; }
-      .bf-mm-page-row { grid-template-columns: minmax(180px, 1fr) minmax(180px, 1.6fr) minmax(160px, .8fr); cursor: default; }
-      .bf-mm-page-main { align-items: stretch; flex-direction: column; gap: 4px; text-align: left; border: 0;
-        background: transparent; cursor: pointer; color: inherit; font: inherit; padding: 3px 5px; }
-      .bf-mm-page-main:hover :is(.bf-mm-page-name,.bf-mm-page-path) { color: var(--bf-accent); }
-      .bf-mm-page-main .bf-mm-page-path { display: block; }
-      .bf-mm-page-main:nth-child(2) .bf-mm-page-path { overflow-wrap: anywhere; white-space: normal; }
+      .bf-mm-card-actions .bf-mm-open:enabled { color: var(--bf-accent); background: color-mix(in srgb, var(--bf-accent) 6%, transparent);
+        border-color: color-mix(in srgb, var(--bf-accent) 22%, transparent); }
+      .bf-mm-scope .bf-btn-primary { background: var(--bf-accent); border-color: var(--bf-accent); color: #fff; }
+      .bf-mm-scope .bf-btn-primary:hover { filter: brightness(.94); }
+      .bf-mm-page-row .bf-mm-page-main:first-child { position: relative; padding-left: 42px; }
+      .bf-mm-page-icon { position: absolute; left: 0; top: 50%; transform: translateY(-50%); display: grid; place-items: center;
+        width: 32px; height: 32px; border-radius: 8px; color: var(--bf-accent); background: color-mix(in srgb, currentColor 8%, transparent); }
+      .bf-mm-page-icon.is-blocked { color: var(--dsw-alias-label-secondary, #57606a); }
+      @container bfmm (max-width: 660px) {
+        .bf-mm-page-row .bf-mm-page-main:first-child { padding-left: 0; }
+        .bf-mm-page-icon { display: none; }
+      }
+      .bf-mm-page-list { flex: 1; min-height: 0; margin: 0 16px 12px; overflow: auto; }
+      .bf-mm-page-row, .bf-mm-page-head { display: grid; gap: 12px; align-items: center; padding: 10px 16px;
+        grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) 96px 146px;
+        border: 1px solid var(--dsw-alias-border-l1, #e2e7ed); border-top: 0; }
+      .bf-mm-page-head { position: sticky; top: 0; z-index: 1; border-radius: 10px 10px 0 0; border-top: 1px solid var(--dsw-alias-border-l1, #e2e7ed);
+        color: var(--dsw-alias-label-secondary, #586574); font-size: 12px; background: var(--dsw-alias-bg-layer-1, #f6f8fa); }
+      .bf-mm-page-row { min-height: 68px; box-sizing: border-box; }
+      .bf-mm-page-row:last-child { border-radius: 0 0 10px 10px; }
+      .bf-mm-page-row:hover, .bf-mm-page-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 5%, transparent); }
+      .bf-mm-page-row button:not(.bf-btn) { text-align: left; padding: 0; background: transparent; border: none; font: inherit; color: inherit; cursor: pointer; }
+      .bf-mm-page-main { min-width: 0; display: flex; flex-direction: column; gap: 5px; align-items: stretch; }
+      .bf-mm-page-main > * { min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; }
+      .bf-mm-page-row .bf-mm-page-main > .bf-mm-page-name { font-weight: 600; font-size: 13px; }
+      .bf-mm-page-row .bf-mm-page-main > .bf-mm-page-path { color: var(--dsw-alias-label-secondary, #586574); font-size: 11.5px; font-family: var(--ds-font-family-code, monospace); }
+      .bf-mm-page-row .bf-mm-page-main > .bf-mm-page-path:has(.bf-mm-dir) { display: flex; }
+      .bf-mm-dir { flex-shrink: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .bf-mm-page-owner { font-size: 12px; }
+      .bf-mm-page-row .bf-mm-page-main button:hover, .bf-mm-page-row button.bf-mm-page-main:hover { color: var(--bf-accent); }
+      .bf-mm-page-status { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary, #586574); }
+      .bf-mm-page-status::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+      .bf-mm-page-status.is-matched { color: var(--dsw-alias-state-success-primary, #138252); }
+      .bf-mm-page-badges { display: flex; gap: 7px; justify-content: flex-end; }
+      .bf-mm-page-badges > .bf-btn:first-child:not(:only-child):enabled { background: color-mix(in srgb, var(--bf-accent) 6%, transparent);
+        color: var(--bf-accent); border-color: color-mix(in srgb, var(--bf-accent) 24%, transparent); }
+      @container bfmm (max-width: 900px) {
+        .bf-mm-page-row, .bf-mm-page-head { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) 80px 136px; gap: 8px; padding: 9px 10px; }
+        .bf-mm-page-row .bf-mm-dir { display: none; }
+      }
+      @container bfmm (max-width: 565px) {
+        .bf-mm-page-head { display: none; }
+        .bf-mm-page-row { grid-template-columns: minmax(0, 1fr) auto; padding-block: 12px; }
+        .bf-mm-page-row:nth-child(2) { border-top: 1px solid var(--dsw-alias-border-l1, #e2e7ed); border-radius: 10px 10px 0 0; }
+        .bf-mm-page-status { grid-area: 1 / 2; justify-self: end; }
+      }
       .bf-mm-card-stats .bf-mm-tag.is-ok { font-weight: 600; }
       .bf-mm-empty-inline { padding: 28px 12px; text-align: center; font-size: 12.5px; color: var(--dsw-alias-label-tertiary, #8b949e); }
-      .bf-mm-page-title { padding: 2px 4px 4px; font-size: 13px; font-weight: 650; color: var(--dsw-alias-label-primary, #1f2328); }
-      @container bfmm (max-width: 700px) {
+      @container bfmm (max-width: 520px) {
         .bf-mm-cards { grid-template-columns: 1fr; }
-        .bf-mm-page-row { grid-template-columns: 1fr; align-items: start; }
-        .bf-mm-page-badges { justify-content: flex-start; }
       }
       .bf-mm-edge { transition: opacity var(--dshp-dur) ease, stroke .16s ease; }
       .bf-mm-pill { cursor: pointer; }
@@ -1388,11 +1465,18 @@ window.__ModuleLoader__.load({
       return { action: 'update', mapId: match.mapId };
     }
 
+    // A leaf can own multiple page entries but has no child cards to browse.
+    function focusForModuleView(view, focus, childrenByParent) {
+      if (!focus || view === 'pages' || childrenByParent.get(focus.id)?.length) return focus?.id ?? null;
+      return focus.parentId ?? null;
+    }
+
     function previewBlockReason(node, { supported, changed, upgrade }) {
       if (!supported) return 'mmPreviewReasonOffline';
       if (!node) return 'mmPreviewReasonNone';
       if (changed) return 'mmPreviewReasonChanged';
-      if (node.previewTarget) return '';
+      if (node.dynamicParams?.length || /[:*]/.test(node.route ?? '')) return 'mmPreviewReasonDynamic';
+      if (node.previewTarget || node.catalogTarget) return '';
       const dynamicCount = node.ui?.dynamicRouteCandidates?.length ?? 0;
       const candidateCount = node.ui?.previewCandidates?.length ?? 0;
       if (dynamicCount > 0 && candidateCount === 0) return 'mmPreviewReasonDynamic';
@@ -2482,14 +2566,14 @@ window.__ModuleLoader__.load({
     // ------------------------------------------------------------------------------------------
 
     const PAGE_STATE = new Map();
-    const PAGE_LISTENERS = new Set();
+    const PAGE_LISTENERS = new Map();
 
     function setPageState(key, value) {
       const previous = PAGE_STATE.get(key);
       const next = typeof value === 'function' ? value(previous) : value;
       if (Object.is(previous, next)) return;
       PAGE_STATE.set(key, next);
-      for (const listener of [...PAGE_LISTENERS]) listener();
+      for (const listener of PAGE_LISTENERS.get(key) ?? []) listener();
     }
 
     function flowStateKey(projectPath) {
@@ -2538,25 +2622,82 @@ window.__ModuleLoader__.load({
 
     /** useState whose value lives in PAGE_STATE; writes after unmount are kept for the next mount. */
     function usePersisted(key, initial) {
-      const [, setTick] = useState(0);
-      useEffect(() => {
-        const listener = () => setTick((value) => value + 1);
-        PAGE_LISTENERS.add(listener);
-        return () => { PAGE_LISTENERS.delete(listener); };
-      }, []);
       if (!PAGE_STATE.has(key)) PAGE_STATE.set(key, initial);
-      const set = useCallback((value) => setPageState(key, value), [key]);
-      return [PAGE_STATE.get(key), set];
+      const subscribe = useCallback(listener => {
+        const group = PAGE_LISTENERS.get(key) ?? new Set();
+        PAGE_LISTENERS.set(key, group);
+        group.add(listener);
+        return () => {
+          group.delete(listener);
+          if (group.size === 0) PAGE_LISTENERS.delete(key);
+        };
+      }, [key]);
+      const value = React.useSyncExternalStore(subscribe, () => PAGE_STATE.get(key));
+      const set = useCallback(next => setPageState(key, next), [key]);
+      return [value, set];
     }
 
     // ------------------------------------------------------------------------------------------
-    // Keep the navigation alive when the global panel yields to the target conversation.
-    // Any other navigation cancels the open, including a pending approval.
+    // Mirror Page Preview's mapped-page selection for early feedback. Only a
+    // successful openMappedPage can authorize and launch the project.
+    function previewDirectory(catalog) {
+      const files = new Map();
+      for (const app of catalog.apps) {
+        for (const page of app.pages) {
+          const file = [app.root, page.file].join('/').split('/').filter(p => p && p !== '.').join('/');
+          const entry = files.get(file) ?? { apps: new Set(), routes: [] };
+          if (!page.layout) {
+            entry.apps.add(app);
+            if (page.route) entry.routes.push(page.route);
+          }
+          files.set(file, entry);
+        }
+      }
+      const reasons = new Map();
+      for (const [file, { apps, routes }] of files) {
+        reasons.set(file, !apps.size ? 'mmPreviewLayout'
+          : apps.size > 1 || routes.length > 1 ? 'mmPreviewChoice'
+          : routes.some(route => /[:*]/.test(route)) ? 'mmPreviewReasonDynamic' : '');
+      }
+      return file => reasons.get(file) ?? (catalog.limited ? 'mmPreviewLimited' : 'mmPreviewMissing');
+    }
+
+    function previewFailure(key, t) {
+      // Never copy a remote error string, diagnostic or arbitrary status into the draft.
+      return Object.assign(new Error(t(key)), { previewReason: key });
+    }
+
     const previewBridge = {
       scope: null,
       active: null,
       sessions: new Map(),
-      async open(project, target, alive, t) {
+      // Keep just the last catalog, shared by rows and clicks. Browsing must
+      // never create a conversation. A click may supply its new session.
+      catalog(project, revision, session) {
+        const scope = this.scope;
+        if (typeof scope?.remote.pagePreview.catalog !== 'function') return null;
+        if (!session) {
+          const rows = scope.get?.('sessions')?.list?.getSnapshot()?.byId ?? {};
+          session = Object.keys(rows).find(id => rows[id]?.cwd === project);
+        }
+        if (!session) return null;
+        const last = this.lastCatalog;
+        if (last?.project === project && last.revision === revision && last.scope === scope
+          && Date.now() - last.at < 15000) return last.result;
+        const entry = { scope, project, revision, at: Date.now() };
+        this.lastCatalog = entry;
+        entry.result = Promise.resolve().then(() => scope.remote.pagePreview.catalog(session)).then(reply => {
+          if (!reply.ok || !Array.isArray(reply.value?.apps)) throw new Error('catalog');
+          return previewDirectory(reply.value);
+        }).catch(error => {
+          if (this.lastCatalog === entry) this.lastCatalog = null;
+          throw error;
+        });
+        return entry.result;
+      },
+      // Keep the navigation alive when this panel yields to the target conversation.
+      // Any other navigation cancels the open, including a pending approval.
+      async open(project, target, alive, t, revision, onDirectory) {
         const scope = this.scope;
         if (!scope || !target) throw new Error(t('mmPreviewUnavailable'));
         this.active?.abort();
@@ -2580,6 +2721,16 @@ window.__ModuleLoader__.load({
           if (!alive() || signal.aborted) return;
           if (!session) throw new Error(t('mmPanelTimeout'));
           this.sessions.set(project, session);
+          const directory = this.catalog(project, revision, session);
+          if (directory) {
+            const reasonFor = await directory.catch(() => { throw previewFailure('mmPreviewCatalogFailed', t); });
+            if (!alive() || signal.aborted) return;
+            onDirectory?.(reasonFor);
+            const reason = reasonFor(target.file);
+            if (reason) throw previewFailure(reason, t);
+          } else if (target.requiresCatalog) {
+            throw previewFailure('mmPreviewCatalogFailed', t);
+          }
           const ready = new Promise((resolve, reject) => {
             timer = setTimeout(() => reject(new Error(t('mmPanelTimeout'))), 15000);
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });
@@ -2605,15 +2756,12 @@ window.__ModuleLoader__.load({
           signal.throwIfAborted();
           if (!result.ok || result.value.status !== 'ok') {
             const status = result.value?.status ?? 'error';
-            if (status === 'busy') throw new Error(t('mmPreviewBusy'));
-            if (status === 'not_found') throw new Error(t('mmPreviewMissing'));
-            if (status === 'stale_page') throw new Error(t('mmPreviewReasonChanged'));
-            const reason = {
-              session_busy: 'mmPreviewSessionBusy', panel_unavailable: 'mmPreviewPanel',
-              root_mismatch: 'mmPreviewRoot', needs_selection: 'mmPreviewChoice',
-            }[status];
-            const detail = result.value?.diagnostics?.[0]?.message ?? result.error?.message;
-            throw new Error([t(reason || 'mmPreviewFail'), status, detail].filter(Boolean).join(' · '));
+            const reason = new Map([
+              ['busy', 'mmPreviewBusy'], ['not_found', 'mmPreviewMissing'], ['stale_page', 'mmPreviewReasonChanged'],
+              ['session_busy', 'mmPreviewSessionBusy'], ['panel_unavailable', 'mmPreviewPanel'],
+              ['root_mismatch', 'mmPreviewRoot'], ['needs_selection', 'mmPreviewChoice'],
+            ]).get(status);
+            throw previewFailure(reason ?? 'mmPreviewFail', t);
           }
         } catch (error) {
           if (signal.aborted) return;
@@ -3053,11 +3201,14 @@ window.__ModuleLoader__.load({
       return topModules.length <= 6 ? topModules.map((n) => n.id) : [];
     }
 
-    function moduleChatPrompt({ path, summary, page, files }, t) {
+    function moduleChatPrompt({ path, summary, page, files, previewReason }, t) {
       const rows = [t('mmChatContext') + ' · ' + (path.join(' / ') || t('mmUnassigned')), summary, t('mmChatCheck')];
       if (page) {
         const info = [page.name, page.route].filter(Boolean).join(' · ');
         if (info) rows.push(t('mmKindPage') + ' · ' + info);
+      }
+      if (typeof previewReason === 'string' && Object.hasOwn(EN, previewReason) && previewReason.startsWith('mmPreview')) {
+        rows.push(t('mmPreviewIssue') + ' · ' + t(previewReason));
       }
       if (!files.length || (page && !page.located)) rows.push(t('mmChatMissing'));
       const tail = '\n\n' + t('mmChatTask') + '\n';
@@ -3103,15 +3254,20 @@ window.__ModuleLoader__.load({
       const [focusNodeId, setFocusNodeId] = usePersisted(mapStateKey + ':focus', null);
       const [viewMode, setViewMode] = usePersisted(mapStateKey + ':view', 'cards');
       const [search, setSearch] = usePersisted(mapStateKey + ':search', '');
-      const [scrollTop, setScrollTop] = usePersisted(mapStateKey + ':scroll', 0);
+      const scrollKey = mapStateKey + ':scroll:' + viewMode + ':' + (focusNodeId ?? '');
+      const saveScroll = event => {
+        if (!search.trim()) PAGE_STATE.set(scrollKey, event.currentTarget.scrollTop);
+      };
       const [checkResult, setCheckResult] = useState(null);
       const [nodeFiles, setNodeFiles] = useState(null);
       const [mmBusy, setMmBusy] = useState('');
       const [mmBusySince, setMmBusySince] = useState(0);
       const [now, setNow] = useState(Date.now());
       const [liveProgress, setLiveProgress] = useState(null);
-      const [lastAudit, setLastAudit] = useState(null);
+      const lastAudit = snapshot?.lastRun;
+      const [settingsOpen, setSettingsOpen] = usePersisted(mapStateKey + ':settings', false);
       const [mmError, setMmError] = useState('');
+      const [catalog, setCatalog] = useState(null);
       const [previewError, setPreviewError] = usePersisted(mapStateKey + ':previewError', '');
       const [previewSupported] = usePersisted('mmPreviewSupported', false);
       const [dialog, setDialog] = useState(null);
@@ -3136,7 +3292,11 @@ window.__ModuleLoader__.load({
       const checking = useRef(null);
       const fetching = useRef(null);
 
-      const clearError = () => { setMmError(''); setPreviewError(''); };
+      const clearError = () => {
+        setMmError('');
+        setPreviewError('');
+        setCatalog(previous => previous?.failed ? null : previous);
+      };
       const showError = error => { if (error.name !== 'AbortError') setMmError(error.message); };
       const post = (path, body, signal) => api('/modules/' + path, {
         method: 'POST', body: { projectPath, ...body }, signal,
@@ -3247,12 +3407,13 @@ window.__ModuleLoader__.load({
           const next = info?.instruction ?? '';
           return current !== '' && normalizeClientInstruction(current) === normalizeClientInstruction(next) ? current : next;
         });
-        if (!mapId) return;
+        if (!mapId) { setPageState(cacheKey + ':reference', null); return; }
         const payload = await post('get', { mapId }, signal);
         signal.throwIfAborted();
         const map = payload.map;
         setDraftAction(payload.draftAction ?? '');
         setSnapshot(map);
+        setPageState(cacheKey + ':reference', map && { mapId, expectedVersion: map.version });
         setZoomTouched(false);
         const nodeIds = new Set((map?.nodes ?? []).map((n) => n.id));
         // This async function may have been started on a different map.
@@ -3261,7 +3422,7 @@ window.__ModuleLoader__.load({
         if (!nodeIds.has(PAGE_STATE.get(target + ':node'))) setPageState(target + ':node', null);
         if (resetExpansion || !PAGE_STATE.has(target + ':expanded') || !PAGE_STATE.get(target + ':expanded').every(id => nodeIds.has(id))) {
           setPageState(target + ':expanded', defaultExpandedForMap(map));
-          setPageState(target + ':scroll', 0);
+          for (const key of PAGE_STATE.keys()) if (key.startsWith(target + ':scroll:')) PAGE_STATE.delete(key);
         }
       }
 
@@ -3281,20 +3442,23 @@ window.__ModuleLoader__.load({
 
       function handleCheckUpdates(mode = 'quick') {
         if (!snapshot || action.current || dialog) return;
-        checking.current?.abort();
+        if (checking.current && !checking.current.signal.aborted && (mode === 'quick' || checking.current.mode === 'full')) return;
         const controller = new AbortController();
+        controller.mode = mode;
+        checking.current?.abort();
         checking.current = controller;
         const signal = controller.signal;
         post('check', { mapId: snapshot.mapId, mode }, signal).then(result => {
           signal.throwIfAborted();
           if (result.version !== snapshot.version) return run('load', s => load(s, snapshot.mapId));
           setCheckResult(result.report);
-        }).catch(error => { if (!signal.aborted) showError(error); });
+        }).catch(error => { if (!signal.aborted) showError(error); })
+          .finally(() => { if (checking.current === controller) checking.current = null; });
       }
 
       useEffect(() => {
         if (!snapshot) return undefined;
-        if (treeRef.current) treeRef.current.scrollTop = scrollTop;
+
         const first = setTimeout(() => handleCheckUpdates('quick'), 0);
         let timer;
         const focus = () => { clearTimeout(timer); timer = setTimeout(() => handleCheckUpdates('quick'), 600); };
@@ -3329,9 +3493,7 @@ window.__ModuleLoader__.load({
             request.throwIfAborted();
             await load(request, p.mapId, { resetExpansion: kind === 'generate' });
             if (result.status === 'paused_budget') setDraftAction(kind);
-            if (result.status === 'completed' && result.audit && result.map) {
-              setLastAudit({ ...result.audit, mapId: p.mapId, version: result.map.version });
-            }
+            if (result.status === 'completed') setPageState(cacheKey + ':' + p.mapId + ':settings', false);
           }),
         });
       });
@@ -3397,15 +3559,48 @@ window.__ModuleLoader__.load({
         } catch (error) { showError(error); }
       };
 
-      const handlePreviewPage = node => {
-        if (mmBusy || !previewSupported || !node.previewTarget || stale(node.previewTarget)) return;
-        clearError();
-        previewBridge.open(snapshot.realRoot, node.previewTarget, () => alive.current, t)
-          .catch(error => setPreviewError(error.message));
+      const revision = snapshot && JSON.stringify([snapshot.mapId, snapshot.version, snapshot.generatedAt]);
+      const revisionRef = useRef(revision);
+      React.useLayoutEffect(() => { revisionRef.current = revision; }, [revision]);
+      const [opening, setOpening] = useState(null);
+      const inspectPages = viewMode === 'pages' || !!selectedNodeId;
+      useEffect(() => {
+        if (!previewSupported || !snapshot || !inspectPages) return;
+        let current = true;
+        const pending = previewBridge.catalog(snapshot.realRoot, revision);
+        pending?.then(reasonFor => {
+          if (current) setCatalog({ revision, reasonFor });
+        }, () => {
+          // Loading a map must remain usable even if this optional service fails.
+          if (current) setCatalog({ revision, failed: true });
+        });
+        return () => { current = false; };
+      }, [previewSupported, snapshot, revision, inspectPages, checkResult]);
+
+      const blockPreview = page => {
+        const reason = previewBlockReason(page, {
+          supported: previewSupported, changed: page && stale(page), upgrade: snapshot?.needsUpgrade,
+        });
+        if (reason) return reason;
+        return catalog?.revision === revision ? catalog.reasonFor?.(page.file) ?? '' : '';
       };
 
-      const chatButton = (node, page, compact = true) => h('button', {
-        type: 'button', className: compact ? 'bf-btn bf-btn-sm' : 'bf-btn',
+      const handlePreviewPage = (page, owner) => {
+        if (mmBusy || opening || blockPreview(page)) return;
+        clearError();
+        const target = page.previewTarget ?? { ...page.catalogTarget, requiresCatalog: true };
+        setOpening(target);
+        previewBridge.open(snapshot.realRoot, target, () => alive.current && revisionRef.current === revision, t, revision,
+          reasonFor => setCatalog({ revision, reasonFor })).catch(error => {
+          setPreviewError({
+            revision, nodeId: owner?.id, file: target.file,
+            reason: error.previewReason ?? 'mmPreviewFail',
+          });
+        }).finally(() => setOpening(current => current === target ? null : current));
+      };
+
+      const chatButton = (node, page, compact = true, previewReason, moduleChat = false) => h('button', {
+        type: 'button', className: moduleChat ? 'bf-btn bf-btn-primary' : compact ? 'bf-btn bf-btn-sm' : 'bf-btn',
         disabled: !!mmBusy, title: t('mmChatHint'),
         onDoubleClick: event => event.stopPropagation(),
         onClick: event => {
@@ -3418,12 +3613,12 @@ window.__ModuleLoader__.load({
               mapId: snapshot.mapId, expectedVersion: snapshot.version, nodeId: node?.id,
               ...(page ? { pageIndex: pages.indexOf(page) } : {}),
             }, signal);
-            await openModuleChat(ctx, snapshot, context, signal, t);
+            await openModuleChat(ctx, snapshot, { ...context, previewReason }, signal, t);
           });
         },
-      }, h(Icon, { d: ICON.chat, size: compact ? 13 : 14 }), t('mmChat'));
+      }, h(Icon, { d: ICON.chat, size: compact ? 13 : 14 }), t(previewReason ? 'mmPreviewHelp' : moduleChat ? 'mmModuleChat' : 'mmChat'));
 
-      const singlePage = node => node.kind === 'page' && node.ui?.pages?.length === 1 ? node.ui.pages[0] : null;
+      const singlePage = node => node.ui?.pages?.length === 1 ? node.ui.pages[0] : null;
 
       const expandedSet = useMemo(() => new Set(expandedIds), [expandedIds]);
       const toggleExpand = useCallback((id) => {
@@ -3432,10 +3627,17 @@ window.__ModuleLoader__.load({
 
       const nodes = Array.isArray(snapshot?.nodes) ? snapshot.nodes : [];
       const nodeById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
+      const failure = previewError && previewError.revision === revision ? previewError : null;
+      const failedOwner = failure?.nodeId ? nodeById.get(failure.nodeId) : null;
+      const failedPage = failure && (failure.nodeId ? failedOwner?.ui?.pages : snapshot.coverage?.unassignedPages)
+        ?.find(page => page.file === failure.file);
       const selectedNode = useMemo(() => (selectedNodeId ? nodeById.get(selectedNodeId) ?? null : null), [nodeById, selectedNodeId]);
       const focusNode = useMemo(() => (focusNodeId ? nodeById.get(focusNodeId) ?? null : null), [nodeById, focusNodeId]);
       const nodeLabel = useCallback((node) => (node.kind === 'api_summary' ? t('mmApiName') : node.name), [t]);
       const query = search.trim().toLowerCase();
+      React.useLayoutEffect(() => {
+        if (treeRef.current) treeRef.current.scrollTop = query ? 0 : (PAGE_STATE.get(scrollKey) ?? 0);
+      }, [query, snapshot, scrollKey]);
 
       const childrenByParent = useMemo(() => {
         const grouped = new Map();
@@ -3451,6 +3653,12 @@ window.__ModuleLoader__.load({
         return grouped;
       }, [nodes, nodeLabel]);
 
+      const scopeIds = useMemo(() => {
+        if (!focusNode) return null;
+        const ids = new Set([focusNode.id]);
+        for (const id of ids) for (const child of childrenByParent.get(id) ?? []) ids.add(child.id);
+        return ids;
+      }, [focusNode, childrenByParent]);
       // Use the most specific owner for a mount shared by several levels.
       const directory = useMemo(() => {
         const index = new Map();
@@ -3462,13 +3670,14 @@ window.__ModuleLoader__.load({
           }
         }
         for (const node of nodes) {
+          if (scopeIds && !scopeIds.has(node.id)) continue;
           const depth = !node.parentId ? 1 : nodeById.get(node.parentId)?.parentId ? 3 : 2;
           for (const page of node.ui?.pages ?? []) insert(page, node, depth);
           for (const page of node.ui?.embedded ?? []) insert(page, node, depth);
         }
-        for (const page of snapshot?.coverage?.unassignedPages ?? []) insert(page, null, 0);
+        if (!scopeIds) for (const page of snapshot?.coverage?.unassignedPages ?? []) insert(page, null, 0);
         return [...index.values()].sort((a, b) => b.depth - a.depth || a.page.file.localeCompare(b.page.file));
-      }, [nodes, nodeById, snapshot]);
+      }, [nodes, nodeById, snapshot, scopeIds]);
 
       const systemRootNode = useMemo(() => {
         const topMods = nodes.filter((n) => !n.parentId && n.kind === 'module').length;
@@ -3489,16 +3698,19 @@ window.__ModuleLoader__.load({
 
       const activeRoot = focusNode ?? systemRootNode;
 
+      const nodeText = useMemo(() => new Map(nodes.map(node => [node.id, [
+        nodeLabel(node), node.summary, ...(node.searchTerms ?? []),
+        ...(node.api?.endpoints ?? []).map(e => e.method + ' ' + e.path),
+      ].filter(Boolean).join('\n').toLowerCase()])), [nodes, nodeLabel]);
+      const pageText = page => [page.name, page.file, page.route, page.symbol].join('\n').toLowerCase();
       const matchedIds = useMemo(() => {
-        const set = new Set();
-        if (query === '') return set;
-        for (const node of nodes) {
-          if (nodeLabel(node).toLowerCase().includes(query) || (node.summary || '').toLowerCase().includes(query)) {
-            set.add(node.id);
-          }
+        const ids = new Set();
+        if (query) {
+          for (const [id, text] of nodeText) if ((!scopeIds || scopeIds.has(id)) && text.includes(query)) ids.add(id);
+          for (const { page, node } of directory) if (node && pageText(page).includes(query)) ids.add(node.id);
         }
-        return set;
-      }, [nodes, query, nodeLabel]);
+        return ids;
+      }, [nodeText, directory, query, scopeIds]);
 
       const searchVisibleIds = useMemo(() => {
         if (query === '') return null;
@@ -3519,7 +3731,7 @@ window.__ModuleLoader__.load({
         return raw.filter((n) => searchVisibleIds.has(n.id));
       }, [childrenByParent, searchVisibleIds]);
 
-      const graphRoot = query !== '' ? systemRootNode : activeRoot;
+      const graphRoot = activeRoot;
       const graphLayout = useMemo(() => {
         if (!snapshot || viewMode !== 'graph') return null;
         return layoutModuleTree(
@@ -3579,7 +3791,8 @@ window.__ModuleLoader__.load({
 
       const handleFocusNode = useCallback((id) => {
         setFocusNodeId(id);
-        setSelectedNodeId(id);
+        setSelectedNodeId(null);
+        setSearch('');
         setZoomTouched(false);
         if (id) {
           const kids = childrenByParent.get(id) ?? [];
@@ -3802,6 +4015,24 @@ window.__ModuleLoader__.load({
         return badges;
       };
 
+      const previewButton = (node, compact) => {
+        const page = singlePage(node);
+        const multiple = node.ui?.pages?.length > 1;
+        if (!page && !multiple && node.kind !== 'page') return null;
+        const reason = multiple ? '' : blockPreview(page);
+        return h('button', {
+          type: 'button', className: 'bf-btn bf-mm-open ' + (compact ? 'bf-btn-sm' : 'bf-btn-primary'),
+          title: reason ? t(reason) : multiple ? t('mmChoosePreview') : t('mmPreview'),
+          disabled: !!mmBusy || !!opening || !!reason, onDoubleClick: event => event.stopPropagation(),
+          onClick: event => {
+            event.stopPropagation();
+            if (!multiple) return handlePreviewPage(page, node);
+            handleFocusNode(node.id);
+            setViewMode('pages');
+          },
+        }, h(Icon, { d: ICON.preview, size: 13 }), t('mmOpenPreviewShort'));
+      };
+
       const renderCard = (node) => {
         const children = childrenByParent.get(node.id) ?? [];
         const vkind = moduleVisualKind(node);
@@ -3831,47 +4062,62 @@ window.__ModuleLoader__.load({
               className: 'bf-btn bf-btn-sm',
               onClick: (event) => { event.stopPropagation(); enter(); },
             }, t('mmEnterNode')) : null,
-            node.kind === 'page' && node.previewTarget ? h('button', {
-              className: 'bf-btn bf-btn-sm',
-              disabled: !!mmBusy || !previewSupported || stale(node.previewTarget),
-              onClick: (event) => { event.stopPropagation(); handleSelectNode(node.id); handlePreviewPage(node); },
-            }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null,
+            previewButton(node, true),
             chatButton(node, singlePage(node))));
       };
 
-      const pageRows = directory.filter(({ page, node }) => {
-        if (!query) return true;
-        return [page.name, page.route, page.file, node && nodeLabel(node), nodePathLabel(node)]
-          .some(value => value?.toLowerCase().includes(query));
-      });
+      const pageRows = useMemo(() => {
+        if (viewMode !== 'pages') return [];
+        if (!query) return directory;
+        // An exact page file must not bring along its siblings just because
+        // the owner also has that file in its search terms.
+        const specific = directory.filter(({ page }) => pageText(page).includes(query));
+        if (specific.length) return specific;
+        return directory.filter(({ node }) => {
+          for (let owner = node; owner; owner = nodeById.get(owner.parentId)) {
+            if (scopeIds && !scopeIds.has(owner.id)) break;
+            if (matchedIds.has(owner.id)) return true;
+          }
+          return false;
+        });
+      }, [viewMode, directory, query, nodeById, scopeIds, matchedIds]);
 
       const renderPageRow = ({ key, node, page }) => {
         const owner = node ? [nodePathLabel(node), nodeLabel(node)].filter(Boolean).join(' / ') : t('mmUnassigned');
         const name = page.evidence === 'legacy_role' && node ? nodeLabel(node) : page.name || node?.name || page.file.split('/').pop();
         const openSource = () => openFile(page.file, node?.id ?? null);
         const select = () => node ? handleSelectNode(node.id) : openSource();
-        const dynamic = page.dynamicParams?.length > 0;
-        const needs = !node || stale(page) || !page.verified;
-        const preview = node && page.previewTarget && !dynamic;
+        const embedded = page.kind === 'embedded_ui';
+        const reason = embedded ? 'mmEmbeddedUi' : blockPreview(page);
+        const checked = !reason && catalog?.revision === revision && !!catalog.reasonFor;
+        const label = ({
+          mmPreviewReasonOffline: 'mmNotConnected', mmPreviewLayout: 'mmLayoutOnly',
+          mmPreviewChoice: 'mmRouteChoices', mmPreviewReasonDynamic: 'mmPreviewState_dynamic_params',
+          mmPreviewReasonChanged: 'mmPageChanged', mmPreviewMissing: 'mmNoMatch', mmEmbeddedUi: 'mmEmbeddedUi',
+        })[reason] ?? (checked ? 'mmPageMatched' : 'mmNeedsVerification');
+        const location = page.file + (page.line ? ':' + page.line : '');
+        const hint = reason ? t(reason) : t('mmPreview');
         return h('div', {
           key, className: 'bf-mm-page-row' + (node && selectedNodeId === node.id ? ' is-selected' : ''),
         },
-          h('button', { className: 'bf-mm-page-main', title: owner, onClick: select },
-            h('span', { className: 'bf-mm-page-name' }, name),
-            h('span', { className: 'bf-mm-page-path' }, owner)),
-          h('button', { className: 'bf-mm-page-main', onClick: openSource, title: page.file },
-            h('span', { className: 'bf-mm-page-path' }, page.file + (page.line ? ':' + page.line : '')),
-            page.route ? h('span', { className: 'bf-mm-page-path' }, page.route) : null),
+          h('div', { className: 'bf-mm-page-main' },
+            h('span', { className: 'bf-mm-page-icon' + (reason ? ' is-blocked' : ''), 'aria-hidden': true },
+              h(Icon, { d: reason === 'mmPreviewLayout' ? ICON.cards : ICON.pages, size: 16 })),
+            h('button', { type: 'button', className: 'bf-mm-page-name', title: name, onClick: select }, name),
+            h('button', { type: 'button', className: 'bf-mm-page-path', title: location, onClick: openSource },
+              h('span', { className: 'bf-mm-dir' }, location.slice(0, location.lastIndexOf('/') + 1)),
+              location.split('/').pop())),
+          h('button', { type: 'button', className: 'bf-mm-page-main', title: owner, onClick: select },
+            h('span', { className: 'bf-mm-page-owner' }, node ? nodeLabel(node) : t('mmUnassigned')),
+            page.route ? h('span', { className: 'bf-mm-page-path', title: page.route }, page.route) : null),
+          h('span', {
+            className: 'bf-mm-page-status' + (checked ? ' is-matched' : ''),
+            title: [hint, ...(page.dynamicParams ?? [])].join(' '),
+          }, t(label)),
           h('div', { className: 'bf-mm-page-badges' },
-            needs ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
-            dynamic ? h('span', { className: 'bf-mm-tag' }, t('mmDynamicParams', { list: page.dynamicParams.join(', ') })) : null,
-            page.kind === 'embedded_ui' ? h('span', { className: 'bf-mm-tag' }, t('mmEmbeddedUi')) : null,
-            node && !needs && !dynamic && !preview && page.kind === 'page'
-              ? h('span', { className: 'bf-mm-tag' }, t('mmPreviewState_candidates')) : null,
-            preview ? h('button', {
-              className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || needs,
-              title: previewSupported ? t('mmPreview') : t('mmPreviewUnavailable'),
-              onClick: () => { handleSelectNode(node.id); handlePreviewPage(page); },
+            !embedded ? h('button', {
+              type: 'button', className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !!opening || !!reason, title: hint,
+              onClick: () => handlePreviewPage(page, node),
             }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null,
             chatButton(node, page)));
       };
@@ -3886,8 +4132,9 @@ window.__ModuleLoader__.load({
       ] : [];
       const changedNodes = nodes.filter(n => checkResult?.affectedNodeIds.includes(n.id));
       const impact = changedNodes.filter(n => !n.parentId).map(n => n.name);
-      const stale = item => checkResult && (checkResult.deleted.includes(item.file) ||
-        checkResult.modified.includes(item.file) || checkResult.renamed.some(r => r.from === item.file));
+      const staleFiles = useMemo(() => new Set(checkResult
+        ? [...checkResult.deleted, ...checkResult.modified, ...checkResult.renamed.map(r => r.from)] : []), [checkResult]);
+      const stale = item => staleFiles.has(item.file);
       const normalizedInstruction = normalizeClientInstruction(instruction);
       const unchangedInstruction = Boolean(snapshot)
         && normalizeClientInstruction(snapshot?.instruction) === normalizedInstruction;
@@ -3911,12 +4158,9 @@ window.__ModuleLoader__.load({
 
       const selectedChildren = selectedNode ? (childrenByParent.get(selectedNode.id) ?? []) : [];
       const selectedVKind = selectedNode ? moduleVisualKind(selectedNode) : 'module';
-      const selectedPreviewChanged = Boolean(selectedNode?.previewTarget && stale(selectedNode.previewTarget));
-      const pageOptions = selectedNode?.kind === 'page' && !selectedNode.previewTarget ? selectedNode.ui?.pages ?? [] : [];
-      const previewChoices = pageOptions.length > 1 || pageOptions[0]?.previewTarget ? pageOptions : [];
-      const selectedPreviewReason = selectedNode ? previewBlockReason(selectedNode, {
-        supported: previewSupported, changed: selectedPreviewChanged, upgrade: snapshot?.needsUpgrade,
-      }) : '';
+      const previewChoices = selectedNode?.kind === 'page' && selectedNode.ui?.pages?.length > 1
+        ? selectedNode.ui.pages : [];
+      const selectedPreviewReason = selectedNode && singlePage(selectedNode) ? blockPreview(singlePage(selectedNode)) : '';
       const detailPanel = selectedNode === null ? null : h('aside', { className: 'bf-side' },
         h('div', { className: 'bf-card' },
           h('div', { className: 'bf-node-head' },
@@ -3945,22 +4189,16 @@ window.__ModuleLoader__.load({
               h('div', { className: 'bf-summary' }, t('mmChoosePreview')),
               previewChoices.map((page, index) => h('div', { key: index + ':' + page.file, className: 'bf-mm-pair' },
                 h('button', {
-                  className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || !page.previewTarget || stale(page),
-                  title: !previewSupported ? t('mmPreviewUnavailable') : stale(page) ? t('mmPreviewReasonChanged')
-                    : page.dynamicParams?.length ? t('mmPreviewReasonDynamic') : !page.previewTarget ? t('mmPreviewReasonUnverified') : page.file,
-                  onClick: () => handlePreviewPage(page),
+                  className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !!opening || !!blockPreview(page),
+                  title: blockPreview(page) ? t(blockPreview(page)) : page.file,
+                  onClick: () => handlePreviewPage(page, selectedNode),
                 }, h(Icon, { d: ICON.preview, size: 13 }),
                 h('span', null, page.file.split('/').pop() + (page.route ? ' · ' + page.route : ''))),
                 chatButton(selectedNode, page))))
             : h('div', { className: 'bf-mm-pair' },
-              selectedNode.kind === 'page' ? h('button', {
-                className: 'bf-btn bf-btn-primary',
-                disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || selectedPreviewChanged,
-                title: selectedPreviewReason ? t(selectedPreviewReason) : t('mmPreview'),
-                onClick: () => handlePreviewPage(selectedNode),
-              }, h(Icon, { d: ICON.preview, size: 14 }), t('mmOpenPreviewShort')) : null,
+              previewButton(selectedNode, false),
               chatButton(selectedNode, singlePage(selectedNode), false)),
-          selectedNode.kind === 'page' && selectedPreviewReason && (!previewSupported || !previewChoices.length)
+          selectedPreviewReason
             ? h('div', { className: 'bf-summary' }, t(selectedPreviewReason))
             : null,
           (selectedChildren.length > 0 || selectedNode.apiRefs?.length > 0) ? h('div', { className: 'bf-mm-side-actions' },
@@ -4048,7 +4286,7 @@ window.__ModuleLoader__.load({
           primary: !dialog.destructive, onConfirm: () => { setDialog(null); dialog.confirm(); },
           onCancel: () => setDialog(null),
         }) : null,
-        h('div', { className: 'bf-mm-command' },
+        !snapshot || settingsOpen || isLongJob ? h('div', { className: 'bf-mm-command' },
           h('input', {
             type: 'text',
             className: 'bf-mm-cmd-input',
@@ -4072,11 +4310,11 @@ window.__ModuleLoader__.load({
               onClick: handleGenerateCommand,
             }, h(Icon, { d: ICON.refresh, size: 13 }), t(checkOnly ? 'mmCheckUpdates' : cacheAction.action === 'open'
               ? 'mmOpenCached'
-              : cacheAction.action === 'resume' ? 'mmContinue' : cacheAction.action === 'update' ? 'mmUpdate' : 'mmGenerate'))),
+              : cacheAction.action === 'resume' ? 'mmContinue' : cacheAction.action === 'update' ? 'mmUpdate' : 'mmGenerate'))) : null,
         isLongJob ? h(ModuleProgressCard, {
           progress: liveProgress, elapsed, onCancel: () => action.current?.abort(), t,
         }) : null,
-        h('div', { className: 'bf-mm-bar' },
+        h('div', { className: 'bf-mm-bar' + (snapshot ? ' is-saved' : '') },
           h('select', {
             className: 'bf-mm-select',
             'aria-label': t('mmMapSelect'),
@@ -4093,13 +4331,17 @@ window.__ModuleLoader__.load({
                 item.corrupt ? t('mmCorrupt') : item.instruction?.slice(0, 48) || t('mmDefaultMap')))),
           snapshot ? h('span', { className: 'bf-mm-pill-meta' }, t('mmVersion', { v: snapshot.version })) : null,
           snapshot ? h('span', { className: 'bf-mm-pill-meta is-mono' }, snapshot.repoIdentity?.label || t('mmLocal')) : null,
-          lastAudit && snapshot && lastAudit.mapId === snapshot.mapId && lastAudit.version === snapshot.version
+          lastAudit
             ? h('span', { className: 'bf-mm-pill-meta' }, t('mmRequests', { n: lastAudit.requests, chars: lastAudit.inputChars }),
               lastAudit.totalTokens != null ? ' · ' + lastAudit.totalTokens + ' tokens' : '') : null,
           checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
             ? h('span', { className: 'bf-mm-pill-meta is-clean' }, t(checkResult.mode === 'quick' ? 'mmQuickClean' : 'mmClean')) : null,
           h('span', { className: 'bf-spacer' }),
-          !checkOnly && snapshot ? h('button', {
+          snapshot ? h('button', {
+            className: 'bf-btn bf-btn-sm bf-btn-ghost', 'aria-expanded': settingsOpen,
+            onClick: () => setSettingsOpen(!settingsOpen),
+          }, t('mmSettings')) : null,
+          snapshot && (!settingsOpen || !checkOnly) ? h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '' || projectPath === '' || snapshot === null,
             onClick: () => handleCheckUpdates('full'),
@@ -4135,9 +4377,14 @@ window.__ModuleLoader__.load({
                 className: 'bf-text-danger',
                 onClick: () => { setMoreOpen(false); handleDelete('project'); },
               }, h(Icon, { d: ICON.trash, size: 13 }), t('mmDeleteProject')) : null) : null) : null),
-        mmError || previewError ? h('div', { className: 'bf-error', role: 'alert' },
+        opening ? h('div', { className: 'bf-mm-banner', role: 'status' },
+          t('mmPreviewChecking'), h('button', {
+            className: 'bf-btn bf-btn-sm', onClick: () => { previewBridge.active?.abort(); setOpening(null); },
+          }, t('cancel'))) : null,
+        mmError || failure || (inspectPages && catalog?.revision === revision && catalog?.failed) ? h('div', { className: 'bf-error', role: 'alert' },
           h('div', { className: 'bf-error-main' },
-            h('span', { className: 'bf-error-text' }, mmError || previewError + ' ' + t('mmPreviewChat')),
+            h('span', { className: 'bf-error-text' }, mmError || t(failure?.reason ?? 'mmPreviewCatalogFailed')),
+            !mmError && failedPage ? chatButton(failedOwner, failedPage, true, failure.reason) : null,
             h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: clearError }, '×'))) : null,
         snapshot?.needsUpgrade && !isLongJob ? h('div', { className: 'bf-mm-banner is-upgrade', role: 'status' },
           h('span', null, t('mmUpgradeBanner')),
@@ -4190,7 +4437,11 @@ window.__ModuleLoader__.load({
                     ].map(([mode, icon, labelKey]) => h('button', {
                       key: mode, role: 'tab', 'aria-selected': viewMode === mode,
                       className: `bf-view${viewMode === mode ? ' is-on' : ''}`,
-                      onClick: () => setViewMode(mode),
+                      onClick: () => {
+                        const nextFocus = focusForModuleView(mode, focusNode, childrenByParent);
+                        if (nextFocus !== focusNodeId) handleFocusNode(nextFocus);
+                        setViewMode(mode);
+                      },
                     }, h(Icon, { d: icon, size: 12 }), t(labelKey)))),
                   viewMode === 'cards' ? h('button', {
                     className: 'bf-btn bf-btn-sm bf-mm-only-pages', 'aria-pressed': onlyPages,
@@ -4207,18 +4458,6 @@ window.__ModuleLoader__.load({
                       className: `bf-view${activeDepth === lvl ? ' is-on' : ''}`,
                       onClick: () => setDepthLevel(lvl),
                     }, label))) : null,
-                  breadcrumbs.length > 0 ? h('div', { className: 'bf-mm-crumbs', 'aria-label': 'breadcrumb' },
-                    h('button', {
-                      type: 'button', className: 'bf-mm-crumb',
-                      onClick: () => handleFocusNode(null),
-                    }, t('mmAllSystem')),
-                    breadcrumbs.map((crumb, idx) => h(React.Fragment, { key: crumb.id },
-                      h('span', { className: 'bf-mm-crumb-sep' }, '/'),
-                      h('button', {
-                        type: 'button',
-                        className: `bf-mm-crumb${idx === breadcrumbs.length - 1 ? ' is-here' : ''}`,
-                        onClick: () => { if (idx < breadcrumbs.length - 1) handleFocusNode(crumb.id); },
-                      }, nodeLabel(crumb))))) : null,
                   h('div', { className: 'bf-mm-search' },
                     h(Icon, { d: ICON.search, size: 12 }),
                     h('input', {
@@ -4228,7 +4467,7 @@ window.__ModuleLoader__.load({
                       'aria-label': t('mmSearchHint'),
                       onChange: (event) => {
                         setSearch(event.target.value);
-                        if (event.target.value.trim() !== '' && focusNodeId) setFocusNodeId(null);
+                        setSelectedNodeId(null);
                       },
                     }),
                     search ? h('button', {
@@ -4275,6 +4514,23 @@ window.__ModuleLoader__.load({
                       exportOpen ? h('div', { className: 'bf-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
                         h('button', { role: 'menuitem', onClick: exportMermaid }, t('exportMermaid')),
                         h('button', { role: 'menuitem', onClick: exportSvg }, t('exportSvg'))) : null)) : null),
+                focusNode ? h('div', { className: 'bf-mm-scope' },
+                  breadcrumbs.length > 0 ? h('div', { className: 'bf-mm-crumbs', 'aria-label': 'breadcrumb' },
+                    h('button', {
+                      type: 'button', className: 'bf-mm-crumb',
+                      onClick: () => handleFocusNode(null),
+                    }, t('mmAllSystem')),
+                    breadcrumbs.map((crumb, idx) => h(React.Fragment, { key: crumb.id },
+                      h('span', { className: 'bf-mm-crumb-sep' }, '›'),
+                      h('button', {
+                        type: 'button',
+                        className: `bf-mm-crumb${idx === breadcrumbs.length - 1 ? ' is-here' : ''}`,
+                        onClick: () => { if (idx < breadcrumbs.length - 1) handleFocusNode(crumb.id); },
+                      }, nodeLabel(crumb))))) : null,
+                  viewMode === 'pages' ? h('span', { className: 'bf-mm-tag' }, t('mmEntries', { n: pageRows.length })) : null,
+                  h('button', { className: 'bf-btn', onClick: () => handleSelectNode(focusNode.id) },
+                    t('mmFilesSection') + ' · ' + focusNode.fileCount),
+                  chatButton(focusNode, null, false, null, true)) : null,
                 viewMode === 'graph'
                   ? h('div', {
                     className: `bf-canvas is-pannable${panning ? ' is-panning' : ''}${query !== '' && matchedIds.size === 0 ? ' is-empty' : ''}`,
@@ -4308,15 +4564,16 @@ window.__ModuleLoader__.load({
                       h('div', {
                         className: 'bf-mm-tree-list',
                         ref: treeRef,
-                        onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+                        onScroll: saveScroll,
                       }, renderOutlineNodes(focusNode ? focusNode.id : '__root__', 0)))
                     : viewMode === 'pages'
-                      ? h('div', { className: 'bf-mm-page-list' },
-                        h('div', { className: 'bf-mm-page-title' }, t('mmPageDirectory')),
+                      ? h('div', { className: 'bf-mm-page-list', ref: treeRef, onScroll: saveScroll },
+                        h('div', { className: 'bf-mm-page-head' },
+                          ...['mmPageLocation', 'mmPageOwner', 'mmPreviewStatus', 'mmPageActions'].map(key => h('span', { key }, t(key)))),
                         pageRows.length > 0 ? pageRows.map(renderPageRow) : h('div', { className: 'bf-mm-empty-inline' }, t(query !== '' ? 'mmSearchEmpty' : 'mmNoPages')))
                       : h('div', {
-                        className: 'bf-mm-cards',
-                        onScroll: (event) => setScrollTop(event.currentTarget.scrollTop),
+                        className: 'bf-mm-cards', ref: treeRef,
+                        onScroll: saveScroll,
                       },
                         cardNodes.length > 0 ? cardNodes.map(renderCard) : h('div', { className: 'bf-mm-empty-inline' }, t(query !== '' ? 'mmSearchEmpty' : 'mmSelectNode'))),
                 viewMode === 'graph' && !selectedNode ? h('div', { className: 'bf-mm-tip' }, t('mmQuickTip')) : null,
@@ -4761,9 +5018,11 @@ window.__ModuleLoader__.load({
           try {
             // Aborting closes the request; the Host then stops the agent turn and disposes its Session.
             const value = await api('/analyze', {
-              method: 'POST', body: { projectPath: path, business: text, focus }, signal: controller.signal,
+              method: 'POST', body: { projectPath: path, business: text, focus, ...PAGE_STATE.get('mm:' + JSON.stringify(path) + ':reference') }, signal: controller.signal,
             });
             if (!flowRunCurrent(path, token)) return;
+            if (path === PAGE_STATE.get('projectPath') && value.retrieval?.source === 'module') setNotice(t('mmMapEvidence'));
+            else if (path === PAGE_STATE.get('projectPath') && value.retrieval?.reason && value.retrieval.reason !== 'no_unique_map') setNotice(t('mmExpandedSearch'));
             const nextGraph = value.graph ?? null;
             if (nextGraph === null) {
               if (!focus && !keepId) {
@@ -5089,16 +5348,13 @@ window.__ModuleLoader__.load({
             : projects.length > 0 ? h('div', { className: 'bf-project-list' }, projects.map(renderProjectCard)) : null,
           projectsError ? h('div', { className: 'bf-project-empty-note', role: 'status' }, projectsError) : null);
 
-        const modeCheckbox = h('label', {
-          className: `bf-mm-toggle${mmEnabled ? ' is-on' : ''}`,
-          title: t('mmToggleHint'),
-        },
-          h('input', {
-            type: 'checkbox',
-            checked: mmEnabled,
-            onChange: (event) => setMmEnabled(event.target.checked),
-          }),
-          h('span', null, t('mmToggle')));
+        const modeCheckbox = h('div', { className: 'bf-mm-toggle', role: 'group', 'aria-label': t('viewSwitch') },
+          h('input', { type: 'checkbox', tabIndex: -1, checked: mmEnabled, 'aria-label': t('mmToggle'),
+            onChange: event => setMmEnabled(event.target.checked) }),
+          [false, true].map(on => h('button', {
+            key: String(on), type: 'button', 'aria-pressed': mmEnabled === on, title: on ? t('mmToggleHint') : t('mmFlow'),
+            onClick: () => setMmEnabled(on),
+          }, t(on ? 'mmMap' : 'mmFlow'))));
 
         return h('div', { className: `bf-page${fullscreen === 'page' ? ' is-max' : ''}` },
           h('style', null, sharedPanelCss('.bf-page') + CSS),
@@ -5113,7 +5369,7 @@ window.__ModuleLoader__.load({
                 h('circle', { cx: 18, cy: 19, r: 1.6 }))),
               t('pageTitle')),
             h('span', { className: 'bf-project' },
-              h('span', { className: 'bf-chip', title: projectPath }, projectPath === '' ? t('noProject') : shortPath(projectPath)),
+              h('span', { className: 'bf-chip', title: projectPath }, projectPath === '' ? t('noProject') : folderName(projectPath) || shortPath(projectPath)),
               h('button', { className: 'bf-btn bf-btn-sm bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick')),
               h('span', { className: 'bf-project-switch' },
                 h('button', {
@@ -5408,6 +5664,7 @@ window.__ModuleLoader__.load({
           scope.effect(() => () => {
             previewBridge.active?.abort();
             previewBridge.sessions.clear();
+            previewBridge.lastCatalog = null;
             previewBridge.scope = null;
             setPageState('mmPreviewSupported', false);
           });

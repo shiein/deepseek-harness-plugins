@@ -17,7 +17,7 @@ function routePath(value) {
 
 // Rank before pagination. Reserve space for distinct roles so a large page directory
 // cannot crowd out its router, services and API handlers.
-function shortlist(items, page) {
+export function shortlist(items, page) {
   const first = new Map();
   const rest = [];
   const seen = new Set();

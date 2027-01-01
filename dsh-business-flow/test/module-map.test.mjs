@@ -561,3 +561,131 @@ test('unassigned page chat requires a recorded page and can still identify it af
   assert.equal(result.body.page.name, 'Report');
   assert.deepEqual(result.body.files, []);
 });
+
+test('compact search terms cover direct evidence only, dedupe safely, and stay bounded', () => {
+  const map = makeValidSnapshot(5);
+  const fingerprint = (letter) => letter.repeat(64);
+  const addEvidence = (id, file, role, extra = {}) => {
+    map.evidence.push({
+      id, appRoot: 'apps/web', file, role, status: 'located', ...extra,
+    });
+    map.baseline.files[file] = { sha256: fingerprint('abcdef'[map.evidence.length % 6]), size: 10, mtimeMs: 1 };
+  };
+  for (const node of map.nodes) node.evidenceIds = [];
+  addEvidence('ev_order', 'apps/web/src/services/OrderService.ts', 'service', {
+    symbol: 'OrderService',
+    apiEndpoints: [
+      { method: 'GET', path: '/orders?token=private#fragment' },
+      { method: 'GET', path: '/orders' },
+      { method: 'POST', path: 'https://evil.example/orders' },
+    ],
+  });
+  addEvidence('ev_order_dup', 'apps/web/src/services/OrderService.ts', 'service', {
+    symbol: 'OrderService', apiEndpoints: [{ method: 'GET', path: '/orders' }],
+  });
+  addEvidence('ev_unsafe', '.env.secret', 'config', {
+    symbol: 'password=supersecretvalue',
+    apiEndpoints: [{ method: 'GET', path: '/bad?apiKey=private' }],
+  });
+  addEvidence('ev_child', 'apps/web/src/services/ChildWorker.ts', 'service', {
+    symbol: 'ChildWorker', apiEndpoints: [{ method: 'GET', path: '/child' }],
+  });
+  map.nodes[0].evidenceIds = ['ev_order', 'ev_order_dup', 'ev_unsafe'];
+  map.nodes[2].evidenceIds = ['ev_child'];
+
+  const compact = toCompactTree(map);
+  const parent = compact.nodes.find((node) => node.id === 'mod_root');
+  const child = compact.nodes.find((node) => node.id === 'page_2');
+  const apiSummary = compact.nodes.find((node) => node.id === 'api_sum');
+  assert.deepEqual(parent.searchTerms, ['OrderService.ts', 'OrderService', '/orders']);
+  assert.deepEqual(child.searchTerms, ['ChildWorker.ts', 'ChildWorker', '/child']);
+  assert.deepEqual(apiSummary.searchTerms, []);
+  assert.ok(!parent.searchTerms.some((term) => term.includes('Child')), 'descendant evidence is not duplicated upward');
+  assert.doesNotMatch(JSON.stringify(compact.nodes.map((node) => node.searchTerms)), /private|supersecret|evil\.example/);
+  // The same node is also searchable via the API badges and endpoint list.
+  assert.doesNotMatch(JSON.stringify(parent.api), /private|supersecret|evil\.example|\.env\.secret/);
+
+  const bulkyIds = [];
+  for (let index = 0; index < 30; index += 1) {
+    const id = `ev_bulk_${index}`;
+    bulkyIds.push(id);
+    addEvidence(id, `apps/web/src/bulk/VeryLongServiceName${index}.ts`, 'service', {
+      symbol: `BulkSymbol${index}${'x'.repeat(150)}`,
+      apiEndpoints: [{ method: 'GET', path: `/bulk/${index}/${'p'.repeat(150)}` }],
+    });
+  }
+  map.nodes[3].evidenceIds = bulkyIds;
+  const bulky = toCompactTree(map).nodes.find((node) => node.id === map.nodes[3].id);
+  assert.ok(bulky.searchTerms.length <= 24);
+  assert.ok(bulky.searchTerms.every((term) => term.length <= 120));
+  assert.ok(bulky.searchTerms.join('\0').length <= 720 + (bulky.searchTerms.length - 1));
+  assert.equal(new Set(bulky.searchTerms.map((term) => term.toLowerCase())).size, bulky.searchTerms.length);
+});
+
+test('static feature and unassigned pages require catalog confirmation with a unique baseline hash', () => {
+  const map = makeValidSnapshot();
+  map.rulesVersion = MODULE_MAP_RULES_VERSION;
+  const first = map.evidence[0];
+  first.role = 'other';
+  first.verification = { fileExists: true };
+  first.uiEntries = [{ kind: 'page', name: 'Playback', evidence: 'static' }];
+  const orphan = { file: 'views/List.vue', kind: 'page', evidence: 'static', name: 'List' };
+  map.coverage = { unassignedPages: [orphan] };
+  map.baseline.files[orphan.file] = { sha256: 'b'.repeat(64), size: 2, mtimeMs: 1 };
+  const view = toCompactTree(map);
+  const page = view.nodes[2].ui.pages[0];
+  assert.equal(page.previewTarget, undefined);
+  assert.equal(page.catalogTarget.file, first.file);
+  assert.equal(view.coverage.unassignedPages[0].catalogTarget.sha256, 'b'.repeat(64));
+  assert.equal(orphan.catalogTarget, undefined);
+  map.coverage.unassignedPages.push({ ...orphan, route: '/detail/:id' });
+  map.coverage.uncovered = [{ path: first.file, reason: 'unresolved' }];
+  const blocked = toCompactTree(map);
+  assert.ok(blocked.coverage.unassignedPages.every(p => !p.catalogTarget));
+  assert.equal(blocked.nodes[2].ui.pages[0].catalogTarget, undefined);
+  map.rulesVersion -= 1;
+  map.coverage = { unassignedPages: [orphan] };
+  assert.equal(toCompactTree(map).coverage.unassignedPages[0].catalogTarget, undefined);
+});
+
+test('project and map menus reuse only metadata and detect replacement and corruption across stores', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const baseDir = join(tmpRoot, 'menu');
+  let reads = 0;
+  const store = createModuleMapStore({ baseDir, fs: { readFile: (...args) => { reads++; return readFile(...args); } } });
+  const writer = createModuleMapStore({ baseDir });
+  const snapshot = makeValidSnapshot();
+  const id = snapshot.mapId;
+  await writer.commitSnapshot(projectDir, id, snapshot);
+  assert.equal((await store.listStoredProjects()).projects[0].mapCount, 1);
+  const { maps } = await store.listMaps(projectDir);
+  maps[0].version = 123;
+  assert.equal((await store.listMaps(projectDir)).maps[0].version, 1);
+  assert.equal(reads, 1);
+  await writer.commitSnapshot(projectDir, id, { ...snapshot, version: 2 });
+  assert.equal((await store.listMaps(projectDir)).maps[0].version, 2);
+  assert.equal(reads, 2);
+  assert.equal((await store.readSnapshot(projectDir, id)).version, 2);
+  assert.equal(reads, 3);
+  writeFileSync(store.resolveStoragePaths(projectDir).snapshotFile, '{');
+  assert.equal((await store.listStoredProjects()).corruptCount, 1);
+  assert.ok((await store.listMaps(projectDir)).maps[0].corrupt);
+});
+
+test('get uses one publication for map and draft and preserves undo across store adapters', async () => {
+  const snapshot = makeValidSnapshot();
+  const body = { projectPath: projectDir, mapId: snapshot.mapId };
+  const get = store => invoke(mountRoutes({ store }), '/api/dsh-business-flow/modules/get', { body });
+  let reads = 0;
+  const { body: reply } = await get({
+    readPublication: async () => { reads++; return { current: snapshot, previous: snapshot, draft: { action: 'update' } }; },
+    readDraft: () => assert.fail('mixed drafts'),
+    readSnapshot: () => assert.fail('read twice'),
+  });
+  assert.equal(reads, 1);
+  assert.equal(reply.map.canUndo, true);
+  assert.equal(reply.draftAction, 'update');
+  assert.ok(!('previous' in reply));
+  const legacy = await get({ readSnapshot: async () => ({ ...snapshot, canUndo: true }) });
+  assert.equal(legacy.body.map.canUndo, true);
+});

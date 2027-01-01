@@ -349,6 +349,66 @@ function uniqueBy(items, keyOf, limit = 8) {
   return out;
 }
 
+const SEARCH_TERM_MAX_COUNT = 24;
+const SEARCH_TERM_MAX_CHARS = 120;
+const SEARCH_TERM_TOTAL_CHARS = 720;
+const SEARCH_CONTROL_RE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
+const SECRET_FILE_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
+
+export function isSecretFile(path) {
+  return SECRET_FILE_RE.test(path.replaceAll('\\', '/'));
+}
+
+function cleanSearchTerm(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.replace(SEARCH_CONTROL_RE, ' ').replace(/\s+/g, ' ').trim();
+  if (text === '' || text.includes('://') || !checkInstructionSafety(text).ok) return '';
+  return text.slice(0, SEARCH_TERM_MAX_CHARS);
+}
+
+function fileSearchTerm(file) {
+  if (typeof file !== 'string' || file.trim() === '' || /[\\\0]/.test(file) || file.startsWith('/') || /^[A-Za-z]:/.test(file)) return '';
+  const parts = file.split('/');
+  if (parts.includes('..') || isSecretFile(file)) return '';
+  return cleanSearchTerm(parts.filter(Boolean).pop());
+}
+
+function publicApiPath(path) {
+  if (typeof path !== 'string') return '';
+  const clean = path.split(/[?#]/, 1)[0];
+  if (!clean.startsWith('/') || clean.startsWith('//') || clean.includes('://') || !checkInstructionSafety(clean).ok) return '';
+  return clean.replace(SEARCH_CONTROL_RE, ' ');
+}
+
+// Search terms are deliberately shallow: the client already aggregates page facts and
+// descendant labels, so duplicating descendant evidence here would multiply the wire payload.
+function compactSearchTerms(node, evidenceById) {
+  const terms = [];
+  const seen = new Set();
+  let totalChars = 0;
+  const add = term => {
+    if (term === '') return;
+    const key = term.toLowerCase();
+    if (seen.has(key) || terms.length >= SEARCH_TERM_MAX_COUNT || totalChars + term.length > SEARCH_TERM_TOTAL_CHARS) return;
+    seen.add(key);
+    terms.push(term);
+    totalChars += term.length;
+  };
+  for (const evidenceId of Array.isArray(node.evidenceIds) ? node.evidenceIds : []) {
+    if (terms.length >= SEARCH_TERM_MAX_COUNT || totalChars >= SEARCH_TERM_TOTAL_CHARS) break;
+    const item = evidenceById.get(evidenceId);
+    if (!item || typeof item !== 'object') continue;
+    const fileTerm = fileSearchTerm(item.file);
+    if (fileTerm === '') continue;
+    add(fileTerm);
+    add(cleanSearchTerm(item.symbol));
+    for (const endpoint of Array.isArray(item.apiEndpoints) ? item.apiEndpoints : []) {
+      add(publicApiPath(endpoint?.path).slice(0, SEARCH_TERM_MAX_CHARS));
+    }
+  }
+  return terms;
+}
+
 function uiFactsForEvidence(evidence, legacy) {
   const facts = Array.isArray(evidence?.uiEntries)
     ? evidence.uiEntries.filter(item => item && typeof item === 'object')
@@ -397,22 +457,35 @@ function previewFiles(snapshot) {
   const choices = new Map();
   if (snapshot.rulesVersion !== MODULE_MAP_RULES_VERSION) return choices;
   const pending = new Set((snapshot.coverage?.uncovered ?? []).map(entry => entry.path));
-  for (const item of snapshot.evidence ?? []) {
-    for (const page of Array.isArray(item.uiEntries) ? item.uiEntries : []) {
-      if (page?.kind !== 'page') continue;
-      const file = item.file;
-      const key = JSON.stringify([page.name, page.route]);
-      const hash = snapshot.baseline?.files?.[file]?.sha256;
-      if ((choices.has(file) && choices.get(file)?.key !== key) || page.dynamicParams?.length) {
-        choices.set(file, null);
-      } else if (!item.legacyRole && item.role === 'page_entry' && item.status === 'located'
-        && item.verification?.fileExists && page.evidence === 'static' && !pending.has(file)
-        && /^[a-f0-9]{64}$/.test(hash)) {
-        choices.set(file, { key, target: { file, sha256: hash } });
-      } else if (!choices.has(file)) choices.set(file, { key });
+  // A static entry can also live under a feature or outside the assigned
+  // tree. It is only a candidate until Page Preview verifies the app and route.
+  function record(file, page, item) {
+    if (page?.kind !== 'page' || typeof file !== 'string' || isSecretFile(file)) return;
+    const key = JSON.stringify([page.name, page.route]);
+    const hash = snapshot.baseline?.files?.[file]?.sha256;
+    const previous = choices.get(file);
+    if ((choices.has(file) && previous?.key !== key) || page.dynamicParams?.length || /[:*]/.test(page.route ?? '')) {
+      choices.set(file, null);
+      return;
     }
+    const choice = previous ?? { key };
+    if (page.evidence === 'static' && !pending.has(file) && /^[a-f0-9]{64}$/.test(hash)
+      && (!item || (!item.legacyRole && item.verification?.fileExists))) {
+      choice.candidate = { file, sha256: hash };
+      if (item?.role === 'page_entry' && item.status === 'located') choice.target = choice.candidate;
+    }
+    choices.set(file, choice);
   }
+  for (const item of snapshot.evidence ?? []) {
+    for (const page of Array.isArray(item.uiEntries) ? item.uiEntries : []) record(item.file, page, item);
+  }
+  for (const page of snapshot.coverage?.unassignedPages ?? []) record(page.file, page);
   return choices;
+}
+
+function withCatalogTarget(page, choices) {
+  const candidate = page.evidence === 'static' && choices.get(page.file)?.candidate;
+  return candidate ? { ...page, catalogTarget: candidate } : page;
 }
 
 function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices) {
@@ -433,8 +506,11 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children,
       ...(files[item.file]?.sha256 ? { sha256: files[item.file].sha256 } : {}),
     }));
     uiFacts.push(...facts);
-    if (Array.isArray(item.apiEndpoints)) {
-      apiFacts.push(...item.apiEndpoints.map(endpoint => ({ ...endpoint, file: item.file })));
+    if (Array.isArray(item.apiEndpoints) && !isSecretFile(item.file)) {
+      for (const endpoint of item.apiEndpoints) {
+        const path = publicApiPath(endpoint?.path);
+        if (path) apiFacts.push({ ...endpoint, path, file: item.file });
+      }
     }
     if (item.serviceImplementation) implementationFiles += 1;
     if (item.domain) domains.set(item.domain, true);
@@ -475,7 +551,7 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children,
     pageCount: pageFacts.length,
     ...(pageFacts.length ? { pages: pageFacts.map(({sha256, ...page}) => {
       const target = page.verified && node.kind === 'page' && choices.get(page.file)?.target;
-      return target ? { ...page, previewTarget: target } : page;
+      return target ? { ...page, previewTarget: target } : withCatalogTarget(page, choices);
     }) } : {}),
     embedded: uniqueUi.filter(x => x.kind === "embedded_ui").map(({sha256, ...item}) => item),
     embeddedCount: countKind('embedded_ui'),
@@ -501,7 +577,7 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children,
       method: item.method, path: item.path, file: item.file, line: item.line, framework: item.framework,
     })) } : {}),
   } : null;
-  return { ui, api };
+  return { ui, api, fileCount: new Set(evidence.map(item => item.file)).size };
 }
 
 /**
@@ -522,23 +598,6 @@ export function toCompactTree(snapshot) {
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(node.id);
   }
-  const fileCountFor = (node) => {
-    const files = new Set();
-    const queue = [node.id];
-    const seen = new Set();
-    while (queue.length) {
-      const id = queue.shift();
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const current = nodeById.get(id);
-      for (const evidenceId of current?.evidenceIds ?? []) {
-        const file = evidenceById.get(evidenceId)?.file;
-        if (typeof file === 'string') files.add(file);
-      }
-      queue.push(...(children.get(id) ?? []));
-    }
-    return files.size;
-  };
   const nodes = Array.isArray(snapshot.nodes)
     ? snapshot.nodes.map((node) => {
       const insights = aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices);
@@ -555,8 +614,9 @@ export function toCompactTree(snapshot) {
         alsoUsedIn: Array.isArray(node.alsoUsedIn) ? [...node.alsoUsedIn] : [],
         apiRefs: Array.isArray(node.apiRefs) ? [...node.apiRefs] : [],
         evidenceCount: Array.isArray(node.evidenceIds) ? node.evidenceIds.length : 0,
-        fileCount: fileCountFor(node),
+        fileCount: insights.fileCount,
         needsVerification: Boolean(node.needsVerification),
+        searchTerms: compactSearchTerms(node, evidenceById),
         ...(node.kind === 'page' && hasTarget ? { previewTarget: node.previewTarget } : {}),
         ...(insights.ui ? { ui: insights.ui } : {}),
         ...(insights.api ? { api: insights.api } : {}),
@@ -574,7 +634,15 @@ export function toCompactTree(snapshot) {
     version: snapshot.version,
     generatedAt: snapshot.generatedAt,
     canUndo: Boolean(snapshot.canUndo),
-    coverage: snapshot.coverage ? { ...snapshot.coverage } : { apps: [], excluded: [], uncovered: [], scanState: snapshot.baseline?.scanState ?? 'complete' },
+    ...(snapshot.lastRun && Number.isSafeInteger(snapshot.lastRun.requests) && Number.isSafeInteger(snapshot.lastRun.inputChars)
+      ? { lastRun: { requests: snapshot.lastRun.requests, inputChars: snapshot.lastRun.inputChars,
+        ...(Number.isSafeInteger(snapshot.lastRun.totalTokens) ? { totalTokens: snapshot.lastRun.totalTokens } : {}) } } : {}),
+    coverage: snapshot.coverage ? {
+      ...snapshot.coverage,
+      ...(snapshot.coverage.unassignedPages ? {
+        unassignedPages: snapshot.coverage.unassignedPages.map(page => withCatalogTarget(page, choices)),
+      } : {}),
+    } : { apps: [], excluded: [], uncovered: [], scanState: snapshot.baseline?.scanState ?? 'complete' },
     totalFileCount: new Set((Array.isArray(snapshot.evidence) ? snapshot.evidence : []).map(item => item.file).filter(Boolean)).size,
     nodes,
   };

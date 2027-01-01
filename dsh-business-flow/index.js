@@ -8,7 +8,7 @@
  */
 
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -17,6 +17,9 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { isLoopbackRequest } from './host/loopback.js';
 import { createModuleMapRoutes } from './host/module-map-router.js';
+import { isSecretFile, MODULE_MAP_RULES_VERSION } from './host/module-map-schema.js';
+import { createModuleMapScanner } from './host/module-map-scanner.js';
+import { shortlist } from './host/module-map-chat.js';
 import { createModuleMapStore } from './host/module-map-store.js';
 
 /** Hard dependency: the browser HTTP carrier that serves the Web GUI this page renders in. */
@@ -204,13 +207,6 @@ async function realRootOf(absoluteRoot) {
   } catch {
     return absoluteRoot;
   }
-}
-
-/** Files that exist to hold secrets or production settings: never excerpted into a prompt. */
-const SECRET_FILE_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
-
-function isSecretFile(path) {
-  return SECRET_FILE_RE.test(path.split(sep).join('/'));
 }
 
 const CONFIG_EXT = new Set(['.yml', '.yaml', '.properties', '.toml', '.xml']);
@@ -410,7 +406,7 @@ async function buildNodeDigest(root, files) {
   const realRoot = await realRootOf(absoluteRoot);
   const parts = [];
   let total = 0;
-  const list = Array.isArray(files) ? files.slice(0, 10) : [];
+  const list = Array.isArray(files) ? [...new Set(files)].slice(0, 10) : [];
   for (const rel of list) {
     if (typeof rel !== 'string' || rel === '') continue;
     const requested = relative(absoluteRoot, resolve(absoluteRoot, rel));
@@ -1104,7 +1100,9 @@ const ANALYZE_PROMPT = (business, digest) => [
   digest.tree === '' ? '(空)' : digest.tree,
   '',
   '关键文件摘录：',
-  digest.matched > 0
+  digest.source === 'module' ? '（按业务名唯一匹配模块地图，所列文件已核对内容指纹。请用当前源码验证业务步骤。）'
+    : digest.source === 'focus' ? '（仅列出选中节点指定的代码位置。）'
+    : digest.matched > 0
     ? `（按业务关键词 ${digest.keywords.join('、')} 排序，${digest.matched} 个文件命中，摘录围绕命中的代码行，… 表示省略）`
     : '（项目文件未命中业务关键词，以下只是通用入口文件；请先用工具搜索定位相关代码）',
   digest.excerpts === '' ? '(无可用摘录，请自行用工具少量查看)' : digest.excerpts,
@@ -1159,22 +1157,85 @@ const DRAFT_PROMPT = ({ business, node, neighbors, requirement, filesDigest }) =
   '- 全文不超过 400 字。',
 ].filter((part) => part !== '').join('\n');
 
-async function handleAnalyze(ctx, liveSessions, body, signal) {
+// A map is a hint for choosing files, never a substitute for current evidence.
+// Do not expose a saved instruction, model summary, or paths from an unverified snapshot.
+async function flowDigest(project, business, body, store, signal) {
+  const full = async reason => {
+    signal?.throwIfAborted();
+    return { ...await buildProjectDigest(project, business), source: 'project', reason };
+  };
+  if (body.focus?.name) {
+    const excerpts = await buildNodeDigest(project, body.focus.files);
+    if (excerpts) return { source: 'focus', tree: '', excerpts };
+    return full('missing_focus');
+  }
+  const root = await realRootOf(project);
+  let map;
+  try {
+    let id = body.mapId;
+    if (!id) {
+      const { maps } = await store.listMaps(root);
+      const saved = maps.filter(m => m.version && !m.corrupt && !m.needsUpgrade);
+      if (saved.length !== 1) return full('no_unique_map');
+      id = saved[0].mapId;
+    }
+    map = await store.readSnapshot(root, id);
+    if (!map || map.mapId !== id || map.realRoot !== root || map.rulesVersion !== MODULE_MAP_RULES_VERSION
+      || map.baseline?.scanState !== 'complete' || map.evidence.some(item => item.legacyRole)
+      || (body.mapId && body.expectedVersion !== map.version)) return full('map_changed');
+  } catch (error) {
+    signal?.throwIfAborted();
+    return full(error.code === 'corrupt_snapshot' ? 'corrupt_map' : 'unavailable_map');
+  }
+  const key = s => s.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
+  const query = key(business);
+  const hits = map.nodes.filter(n => n.kind !== 'api_summary' && key(n.name) === query);
+  if (hits.length !== 1 || query.length < 2) return full('no_unique_node');
+  const scanner = createModuleMapScanner();
+  const candidates = shortlist(scanner.nodeEvidence(map, hits[0].id));
+  const keywords = businessKeywords(business);
+  const parts = [], files = [];
+  const pending = new Set((map.coverage?.uncovered ?? []).map(item => item.path));
+  let total = 0;
+  for (const { file, symbol } of candidates) {
+    signal?.throwIfAborted();
+    if (pending.has(file)) return full('stale_evidence');
+    if (isSecretFile(file) || !TEXT_EXT.has(extname(file).toLowerCase())) continue;
+    const actual = await resolveProjectFile(root, root, file);
+    if (!actual || actual !== resolve(root, file) || isSecretFile(actual)) return full('stale_evidence');
+    const text = await safeRead(actual, 200_000);
+    if (!text || createHash('sha256').update(text).digest('hex') !== map.baseline.files[file]?.sha256) {
+      return full('stale_evidence');
+    }
+    const excerpt = clip(excerptOf(file, text, 80, symbol ? [symbol.toLowerCase(), ...keywords] : keywords), MAX_EXCERPT_CHARS);
+    const block = `--- ${file} ---\n${excerpt}`;
+    if (!excerpt || total + block.length > MAX_DIGEST_CHARS) continue;
+    parts.push(block);
+    files.push(file);
+    total += block.length + 2;
+  }
+  if (!parts.length || parts.length < Math.min(2, candidates.length)) return full('insufficient_evidence');
+  return { source: 'module', excerpts: parts.join('\n\n'), tree: files.join('\n') };
+}
+
+async function handleAnalyze(ctx, liveSessions, body, signal, moduleStore) {
   const business = typeof body.business === 'string' ? body.business.trim() : '';
   if (business === '') throw bizError('analyze requires a business description');
   const projectPath = resolveProjectPath(body.projectPath);
 
   let digest;
   try {
-    digest = await buildProjectDigest(projectPath, business);
+    digest = await flowDigest(projectPath, business, body, moduleStore, signal);
   } catch (error) {
+    signal?.throwIfAborted();
     throw bizError(`cannot read project directory: ${error?.message ?? String(error)}`);
   }
   if (body.focus?.name) {
-    const details = await buildNodeDigest(projectPath, body.focus.files);
     digest.excerpts = '仅展开该节点内部步骤和分支：' + field(body.focus.name)
-      + '\n' + details + '\n' + digest.excerpts;
+      + '\n' + digest.excerpts;
   }
+  signal?.throwIfAborted();
+  const retrieval = { source: digest.source, reason: digest.reason };
   const entry = await createAnalysisSession(ctx, liveSessions, projectPath);
   let { answer } = await runAgentTurn(ctx, liveSessions, entry, ANALYZE_PROMPT(business, digest), signal);
   let parsed = pickGraphObject(answer);
@@ -1185,7 +1246,7 @@ async function handleAnalyze(ctx, liveSessions, body, signal) {
   }
   if (absent(parsed)) {
     disposeAnalysisSession(liveSessions, entry);
-    return { status: 'not_found', graph: null };
+    return { status: 'not_found', graph: null, retrieval };
   }
   if (!usableGraph(parsed)) {
     disposeAnalysisSession(liveSessions, entry);
@@ -1194,7 +1255,7 @@ async function handleAnalyze(ctx, liveSessions, body, signal) {
   const graph = await attachTableEvidence(normalizeGraph(parsed, projectPath), projectPath);
   await checkReferences(graph, projectPath);
   attachGraphChecks(graph);
-  return { graph, sessionId: entry.sessionId };
+  return { graph, sessionId: entry.sessionId, retrieval };
 }
 
 async function handleDraft(ctx, liveSessions, body, signal) {
@@ -1489,7 +1550,7 @@ export function apply(ctx, options = {}) {
   const ROUTES = [
     ['/ping', ['GET'], async () => handlePing(ctx)],
     ['/projects', ['GET'], async () => handleProjectsGet(moduleStore)],
-    ['/analyze', ['POST'], async (body, signal) => handleAnalyze(ctx, liveSessions, body, signal)],
+    ['/analyze', ['POST'], async (body, signal) => handleAnalyze(ctx, liveSessions, body, signal, moduleStore)],
     ['/draft', ['POST'], async (body, signal) => handleDraft(ctx, liveSessions, body, signal)],
     ['/history', ['GET'], async () => handleHistoryGet()],
     ['/history/save', ['POST'], async (body) => handleHistoryMerge(body), MAX_HISTORY_BODY_BYTES],

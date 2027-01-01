@@ -6,12 +6,12 @@ import { runInNewContext } from 'node:vm';
 // Probe the self-contained browser factory without exposing private helpers to DSH.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 let factory;
-runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,"), {
+runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,"), {
   window: { __ModuleLoader__: { load(plugin) { factory = plugin.factory; } } },
   setTimeout, clearTimeout, AbortController,
 });
 const {
-  graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, previewBlockReason, previewBridge,
+  graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge,
   PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,
 } = factory(() => ({}));
 
@@ -211,4 +211,77 @@ test('module chat refuses cross-project, cross-map and superseded draft initiali
   assert.equal(creates, 0);
   await assert.rejects(open({}), { name: 'AbortError' });
   assert.equal(creates, 1);
+});
+
+test('preview preflight classifies layouts and ambiguous routes before changing panels', async t => {
+  const original = previewBridge.scope;
+  t.after(() => { previewBridge.scope = original; previewBridge.sessions.clear(); previewBridge.lastCatalog = null; });
+  let reads = 0;
+  let navigated = false;
+  let calls = 0;
+  const service = {
+    async catalog() {
+      reads++;
+      return { ok: true, value: { limited: false, apps: [
+        { root: './web', pages: [
+          { file: 'layout.vue', layout: true }, { file: 'index.vue', route: '/index' },
+          { file: 'many.vue', route: '/a' }, { file: 'many.vue', route: '/b' },
+          { file: 'dyn.vue', route: '/detail/:id' }, { file: 'shared.vue' },
+        ] },
+        { root: '.', pages: [{ file: 'web/shared.vue' }] },
+      ] } };
+    },
+    async openMappedPage() { calls++; return { ok: true, value: { status: 'ok' } }; },
+  };
+  const scope = previewBridge.scope = {
+    sidebarRight: { mounted: { getSnapshot: () => 'target', subscribe: () => () => {} } },
+    workspaces: { create: async () => ({ workspaceId: 'shop' }) },
+    uiWorkspace: { connectWorkspace: async () => 'target', openSession() { navigated = true; } },
+    remote: { pagePreview: service },
+    layout: { selectPanel() {} },
+    get: () => ({ list: { getSnapshot: () => ({ byId: { other: { cwd: '/different' } } }) } }),
+  };
+  assert.equal(previewBridge.catalog('/shop', 'v1'), null);
+  assert.equal(reads, 0);
+  const [reasonFor] = await Promise.all([1, 2].map(() => previewBridge.catalog('/shop', 'v1', 'target')));
+  assert.equal(reads, 1);
+  for (const [file, key] of Object.entries({
+    layout: 'mmPreviewLayout', many: 'mmPreviewChoice', dyn: 'mmPreviewReasonDynamic',
+    shared: 'mmPreviewChoice', missing: 'mmPreviewMissing', index: '',
+  })) assert.equal(reasonFor('web/' + file + '.vue'), key);
+  const open = file => previewBridge.open('/shop', { file, requiresCatalog: true }, () => true, k => k, 'v1');
+  await assert.rejects(open('web/layout.vue'), error => error.previewReason === 'mmPreviewLayout');
+  assert.equal(navigated, false);
+  assert.equal(calls, 0);
+  await open('web/index.vue');
+  assert.equal(reads, 1);
+  assert.equal(calls, 1);
+  await previewBridge.catalog('/shop', 'v2', 'target');
+  assert.equal(reads, 2);
+  scope.remote.pagePreview.catalog = undefined;
+  await assert.rejects(open('web/index.vue'), /mmPreviewCatalogFailed/);
+  assert.equal(calls, 1);
+});
+
+test('preview troubleshooting draft accepts only translated local causes', () => {
+  const remote = 'raw diagnostic private path';
+  const base = moduleChatPrompt(chatContext, k => ZH[k]);
+  assert.equal(moduleChatPrompt({ ...chatContext, previewReason: remote }, k => ZH[k]), base);
+  const draft = moduleChatPrompt({ ...chatContext, previewReason: 'mmPreviewReasonChanged' }, k => ZH[k]);
+  assert.ok(draft.includes(ZH.mmPreviewReasonChanged));
+  assert.ok(draft.length <= 2000);
+});
+
+
+test('leaving page selection restores the containing module instead of an empty leaf', () => {
+  const module = { id: 'orders', parentId: null };
+  const leaf = { id: 'details', parentId: module.id };
+  const children = new Map([[module.id, [leaf]]]);
+  assert.equal(focusForModuleView('pages', leaf, children), leaf.id);
+  for (const mode of ['cards', 'list', 'graph']) {
+    assert.equal(focusForModuleView(mode, leaf, children), module.id);
+    assert.equal(focusForModuleView(mode, module, children), module.id);
+    assert.equal(focusForModuleView(mode, { id: 'standalone' }, children), null);
+    assert.equal(focusForModuleView(mode, null, children), null);
+  }
 });
