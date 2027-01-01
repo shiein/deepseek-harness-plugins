@@ -457,3 +457,23 @@ test('a page with multiple distinct targets exposes no direct preview', () => {
   assert.equal(page.previewTarget, undefined);
   assert.equal(page.ui.dynamicRouteCandidates[0].name, 'Detail');
 });
+
+test('distinct verified files allow explicit page selection, never a guessed default', () => {
+  const map = makeValidSnapshot();
+  map.rulesVersion = MODULE_MAP_RULES_VERSION;
+  const first = map.evidence[0];
+  first.verification = { fileExists: true };
+  first.uiEntries = [{ kind: 'page', name: 'Playback', evidence: 'static' }];
+  const second = { ...first, id: 'ev_2', file: 'apps/web/src/views/Search.vue',
+    uiEntries: [{ kind: 'page', name: 'Search', evidence: 'static' }] };
+  map.nodes[2].evidenceIds.push(second.id);
+  map.evidence.push(second);
+  map.baseline.files[second.file] = { sha256: 'b'.repeat(64), size: 2, mtimeMs: 1 };
+  const page = toCompactTree(map).nodes[2];
+  assert.equal(page.previewTarget, undefined);
+  assert.deepEqual(page.ui.pages.map(p => p.previewTarget.file).sort(), [first.file, second.file].sort());
+  assert.equal(page.ui.pages.find(p => p.file === second.file).previewTarget.sha256, 'b'.repeat(64));
+  map.coverage = { uncovered: [{ path: first.file, reason: 'unresolved' }] };
+  second.uiEntries.push({ kind: 'page', name: 'Details', evidence: 'static', dynamicParams: ['id'] });
+  assert.ok(toCompactTree(map).nodes[2].ui.pages.every(p => !p.previewTarget));
+});

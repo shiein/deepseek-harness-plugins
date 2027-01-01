@@ -6,7 +6,7 @@
 import * as disk from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import {
   MAP_ID_RE, MODULE_MAP_RULES_VERSION, assertValidMapId, baselineFingerprint, moduleMapError, projectRootHash,
   storageKeyFor, validateMapSnapshot,
@@ -76,7 +76,11 @@ export function createModuleMapStore(deps = {}) {
       if (error.code === 'ENOENT') return empty;
       throw corrupt('Cannot read module map ' + id + (error.code ? ' (' + error.code + ')' : ' (invalid JSON)'));
     }
-    if (data?.formatVersion !== 1 || (!data.current && !data.draft)) throw corrupt('Unrecognized module map: ' + id);
+    return validatePublication(data, root, id);
+  }
+
+  function validatePublication(data, root, id) {
+    if (data?.formatVersion !== 1 || (!data.current && !data.draft) || data.draft === undefined) throw corrupt('Unrecognized module map: ' + id);
     if (data.current !== null) verify(data.current, root, id);
     if (data.previous !== null) verify(data.previous, root, id);
     if (data.draft !== null) {
@@ -150,6 +154,72 @@ export function createModuleMapStore(deps = {}) {
 
   return {
     baseDir, resolveStoragePaths, resolveProjectDir,
+    /**
+     * Inventory every stored project without trusting the directory names as paths. Corrupt or
+     * symlinked entries are skipped and counted; no instruction, graph, evidence, or source rows
+     * leave the store in this metadata-only projection.
+     */
+    async listStoredProjects() {
+      const projects = new Map();
+      let corruptCount = 0;
+      let rootEntries;
+      try {
+        rootEntries = await fs.readdir(baseDir, { withFileTypes: true });
+      } catch (error) {
+        if (error.code === 'ENOENT') return { projects: [], corruptCount };
+        throw error;
+      }
+      for (const rootEntry of rootEntries) {
+        if (!rootEntry.isDirectory() || !MAP_ID_RE.test(rootEntry.name)) continue;
+        const projectDir = join(baseDir, rootEntry.name);
+        let mapEntries;
+        try {
+          mapEntries = await fs.readdir(projectDir, { withFileTypes: true });
+        } catch (error) {
+          if (error.code !== 'ENOENT') corruptCount++;
+          continue;
+        }
+        for (const mapEntry of mapEntries) {
+          if (!mapEntry.isDirectory() || !MAP_ID_RE.test(mapEntry.name)) continue;
+          const snapshotFile = join(projectDir, mapEntry.name, 'snapshot.json');
+          let data;
+          try {
+            const info = await fs.lstat(snapshotFile);
+            if (!info.isFile()) throw new Error('not a file');
+            data = JSON.parse(await fs.readFile(snapshotFile, 'utf8'));
+          } catch {
+            corruptCount++;
+            continue;
+          }
+          const realRoot = (data?.current ?? data?.draft)?.realRoot;
+          if (typeof realRoot !== 'string' || !isAbsolute(realRoot) || projectRootHash(realRoot) !== rootEntry.name) {
+            corruptCount++;
+            continue;
+          }
+          try {
+            validatePublication(data, realRoot, mapEntry.name);
+          } catch (error) {
+            if (error.code !== 'corrupt_snapshot') throw error;
+            corruptCount++;
+            continue;
+          }
+          const { current, draft } = data;
+          const row = projects.get(realRoot) ?? { realRoot, mapCount: 0, draftCount: 0, updatedAt: '' };
+          if (current) row.mapCount++;
+          if (draft) row.draftCount++;
+          const stamps = [data.updatedAt, current?.generatedAt, draft?.updatedAt]
+            .filter(value => typeof value === 'string' && !Number.isNaN(Date.parse(value)));
+          for (const stamp of stamps) {
+            if (row.updatedAt === '' || Date.parse(stamp) > Date.parse(row.updatedAt)) row.updatedAt = stamp;
+          }
+          projects.set(realRoot, row);
+        }
+      }
+      return {
+        projects: [...projects.values()].sort((a, b) => (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0)),
+        corruptCount,
+      };
+    },
     async listMaps(root) {
       const maps = [];
       for (const id of await mapIds(resolveProjectDir(root))) {

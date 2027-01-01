@@ -88,6 +88,12 @@ window.__ModuleLoader__.load({
       pickProject: 'Choose project…',
       rePick: 'Change…',
       noProject: 'No project selected',
+      projects: 'Recent projects', projectsEmpty: 'No recent projects', projectsLoading: 'Loading projects…',
+      projectMissing: 'Folder unavailable', projectNoRestorable: 'No restorable saved result',
+      projectType_flow: 'flow', projectType_module: 'module map', projectType_draft: 'draft',
+      openCached: 'Open cached result',
+      openCachedHint: 'Reuses the matching saved analysis without calling the model',
+      reanalyze: 'Re-analyze', reanalyzeHint: 'Calls the model again for the same project and business',
       businessLabel: 'Business to analyze',
       businessHint: 'Describe the business in natural language, e.g. "会员下单支付的完整链路" or "invoice approval flow"',
       analyze: 'Analyze flow',
@@ -237,7 +243,7 @@ window.__ModuleLoader__.load({
       mmDefaultMap: 'Default map',
       mmCheckUpdates: 'Check updates',
       mmChecking: 'Checking…',
-      mmGenerate: 'Generate module map',
+      mmGenerate: 'Generate module map', mmOpenCached: 'Open saved map',
       mmGenerating: 'Generating…',
       mmUpdate: 'Incremental update',
       mmUpdating: 'Updating…',
@@ -263,6 +269,17 @@ window.__ModuleLoader__.load({
       mmTagMiddleware: 'Middleware',
       mmPreview: 'Preview with Page Preview',
       mmPreviewUnavailable: 'Page Preview unavailable',
+      mmPreviewReasonOffline: 'Check that Page Preview is running under Plugins. Reload both plugins after an upgrade.',
+      mmChoosePreview: 'Choose a page to preview',
+      mmPreviewBusy: 'The workspace already has an active preview. Stop it in the owning session, then try again.',
+      mmPreviewMissing: 'No independent page matched this file. For a layout, select a child page.',
+      mmFilterGenerated: 'build outputs {n}',
+      mmPreviewReasonNone: 'No preview target is known for this page.',
+      mmPreviewReasonChanged: 'The file changed after the preview evidence was saved. Check updates before previewing.',
+      mmPreviewReasonDynamic: 'This route needs dynamic parameters, so no concrete page can be chosen automatically.',
+      mmPreviewReasonMultiple: 'Several page targets exist; the evidence does not identify one safe target.',
+      mmPreviewReasonLegacy: 'The preview evidence came from an older map format. Rebuild or update the map first.',
+      mmPreviewReasonUnverified: 'No verified preview target is available.',
       mmCopyLoc: 'Copy file:line',
       mmCopiedLoc: 'Copied',
       mmAlsoUsedIn: 'Also used in',
@@ -323,6 +340,12 @@ window.__ModuleLoader__.load({
       pickProject: '选择项目目录…',
       rePick: '更换…',
       noProject: '未选择项目',
+      projects: '最近项目', projectsEmpty: '暂无最近项目', projectsLoading: '正在读取项目…',
+      projectMissing: '目录不可用', projectNoRestorable: '没有可恢复的已保存结果',
+      projectType_flow: '流程', projectType_module: '模块地图', projectType_draft: '草稿',
+      openCached: '打开缓存结果',
+      openCachedHint: '复用相同项目和业务的已保存分析，不调用模型',
+      reanalyze: '重新分析', reanalyzeHint: '对相同项目和业务再次调用模型',
       businessLabel: '要分析的业务',
       businessHint: '用自然语言描述业务，例如「会员下单支付的完整链路」或「发票审批流程」',
       analyze: '分析业务流程',
@@ -472,7 +495,7 @@ window.__ModuleLoader__.load({
       mmDefaultMap: '默认地图',
       mmCheckUpdates: '检查更新',
       mmChecking: '检查中…',
-      mmGenerate: '生成模块地图',
+      mmGenerate: '生成模块地图', mmOpenCached: '打开已保存地图',
       mmGenerating: '生成中…',
       mmUpdate: '增量更新',
       mmUpdating: '更新中…',
@@ -498,6 +521,17 @@ window.__ModuleLoader__.load({
       mmTagMiddleware: '中间件',
       mmPreview: '用 Page Preview 预览',
       mmPreviewUnavailable: 'Page Preview 不可用',
+      mmPreviewReasonOffline: '请在「插件」中检查 Page Preview 是否运行。升级后需重新加载两个插件。',
+      mmChoosePreview: '选择要预览的页面',
+      mmPreviewBusy: '此项目已有预览。请先在原会话的「页面预览」中停止它，再重试。',
+      mmPreviewMissing: '预览目录中没有匹配的独立页面。若该文件是布局，请选择子页面。',
+      mmFilterGenerated: '构建产物 {n}',
+      mmPreviewReasonNone: '该页面没有已知预览目标。',
+      mmPreviewReasonChanged: '文件在保存预览证据后已变化，请先检查更新再预览。',
+      mmPreviewReasonDynamic: '该路由需要动态参数，不能自动猜测具体页面。',
+      mmPreviewReasonMultiple: '存在多个页面目标，证据无法安全确定唯一目标。',
+      mmPreviewReasonLegacy: '预览证据来自旧版地图格式，请先更新或重建地图。',
+      mmPreviewReasonUnverified: '没有已核实的预览目标。',
       mmCopyLoc: '复制 file:line',
       mmCopiedLoc: '已复制',
       mmAlsoUsedIn: '也用于',
@@ -597,6 +631,27 @@ window.__ModuleLoader__.load({
         border: 1px solid color-mix(in srgb, var(--bf-accent) 18%, transparent); }
       .bf-head-sep { width: 1px; height: 16px; flex: none; background: var(--dsw-alias-border-l1, rgba(0,0,0,.08)); }
       .bf-project { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
+      .bf-project-switch { display: inline-flex; flex: none; }
+      .bf-project-menu { position: absolute; top: 100%; left: min(22%, 280px); z-index: 28; width: min(430px, 74%);
+        max-height: 360px; overflow: auto; padding: 5px; border-radius: 10px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.1)); background: var(--dsw-alias-bg-base, #fff);
+        box-shadow: 0 10px 28px rgba(0,0,0,.13); }
+      .bf-project-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; width: min(430px, 100%); margin-top: 8px;
+        min-height: 0; max-height: min(340px, 38vh); overflow-y: auto; }
+      .bf-project-menu .bf-project-list { width: auto; margin-top: 0; }
+      .bf-project-caption { margin-top: 10px; font-size: 12px; font-weight: 600; color: var(--bf-ink); }
+      .bf-project-card { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; width: 100%; padding: 8px 10px;
+        border: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.09)); border-radius: 9px; text-align: left; cursor: pointer;
+        background: var(--dsw-alias-bg-layer-1, #f6f8fa); color: var(--dsw-alias-label-primary, #1f2328); font: inherit; }
+      .bf-project-card:hover:not(:disabled) { border-color: color-mix(in srgb, var(--bf-accent) 40%, transparent); background: var(--dsw-alias-bg-base, #fff); }
+      .bf-project-card:disabled { opacity: .62; cursor: default; }
+      .bf-project-card.is-current { border-color: color-mix(in srgb, var(--bf-accent) 55%, transparent); }
+      .bf-project-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-weight: 600; }
+      .bf-project-meta { font-size: 10.5px; color: var(--dsw-alias-label-tertiary, #8b949e); white-space: nowrap; }
+      .bf-project-path { grid-column: 1 / -1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        text-align: left; font-size: 10.5px; color: var(--dsw-alias-label-secondary, #57606a); font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace); }
+      .bf-project-empty-note { padding: 12px; font-size: 12px; color: var(--dsw-alias-label-secondary, #57606a); }
+      .bf-analyze-actions { display: inline-flex; align-items: stretch; gap: 6px; }
       .bf-chip { display: inline-flex; align-items: center; height: 28px; max-width: 38ch; min-width: 0; padding: 0 10px;
         border-radius: 8px; font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
         font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
@@ -720,7 +775,7 @@ window.__ModuleLoader__.load({
         background-color: var(--dsw-alias-bg-layer-1, #f6f8fa);
         background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-label-tertiary, #8b949e) 18%, transparent) 1px, transparent 1px);
         background-size: 20px 20px; }
-      .bf-canvas.is-empty { display: flex; overflow: hidden; }
+      .bf-canvas.is-empty { display: flex; overflow: auto; }
       .bf-canvas::-webkit-scrollbar { width: 8px; height: 8px; }
       .bf-canvas::-webkit-scrollbar-thumb { background: var(--dsw-alias-scrollbar-bg-l1, rgba(0,0,0,.18)); border-radius: 99px; }
       .bf-stage { position: relative; width: max-content; min-width: 100%; display: flex; justify-content: center; }
@@ -1064,6 +1119,9 @@ window.__ModuleLoader__.load({
         border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.06)); }
       .bf-mm-uncovered summary:hover { color: var(--dsw-alias-label-secondary, #57606a); }
       .bf-mm-side-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+      .bf-mm-choices { display: grid; gap: 6px; grid-template-columns: minmax(0, 1fr); }
+      .bf-mm-choices .bf-btn { justify-content: flex-start; }
+      .bf-mm-choices span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .bf-mm-children-list { display: flex; flex-direction: column; gap: 3px; max-height: 196px; overflow-y: auto; }
       .bf-mm-file-group { display: flex; flex-direction: column; gap: 6px; }
       .bf-mm-file-group + .bf-mm-file-group { margin-top: 4px; }
@@ -1271,6 +1329,49 @@ window.__ModuleLoader__.load({
 
     function sortHistory(entries) {
       return entries.map(normalizeEntry).sort((a, b) => (b.at ?? 0) - (a.at ?? 0));
+    }
+
+    function normalizeClientInstruction(value) {
+      return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+    }
+
+    function sameBusinessText(a, b) {
+      return normalizeClientInstruction(a) === normalizeClientInstruction(b);
+    }
+
+    function findCachedAnalysis(entries, projectPath, business) {
+      const text = String(business ?? '').trim();
+      if (!projectPath || text === '') return null;
+      let latest = null;
+      for (const entry of entries) {
+        if (!validEntry(entry) || entry.projectPath !== projectPath) continue;
+        if (sameBusinessText(entry.business || entry.graph.business, text) &&
+            (!latest || Number(entry.at ?? 0) > Number(latest.at ?? 0))) latest = entry;
+      }
+      return latest;
+    }
+
+    function moduleMapCacheAction(maps, activeMapId, instruction, hasSnapshot) {
+      const normalized = normalizeClientInstruction(instruction);
+      const match = (Array.isArray(maps) ? maps : []).find(item => !item.corrupt
+        && normalizeClientInstruction(item.instruction) === normalized);
+      if (!match) return { action: 'generate', mapId: '' };
+      if (match.mapId === activeMapId && match.hasDraft && !hasSnapshot) return { action: 'resume', mapId: match.mapId };
+      if (match.mapId !== activeMapId || !hasSnapshot) return { action: 'open', mapId: match.mapId };
+      return { action: 'update', mapId: match.mapId };
+    }
+
+    function previewBlockReason(node, { supported, changed, upgrade }) {
+      if (!supported) return 'mmPreviewReasonOffline';
+      if (!node) return 'mmPreviewReasonNone';
+      if (changed) return 'mmPreviewReasonChanged';
+      if (node.previewTarget) return '';
+      const dynamicCount = node.ui?.dynamicRouteCandidates?.length ?? 0;
+      const candidateCount = node.ui?.previewCandidates?.length ?? 0;
+      if (dynamicCount > 0 && candidateCount === 0) return 'mmPreviewReasonDynamic';
+      if ((node.ui?.pageCount ?? 0) > 1 || candidateCount > 1) return 'mmPreviewReasonMultiple';
+      if (upgrade) return 'mmPreviewReasonLegacy';
+      return 'mmPreviewReasonUnverified';
     }
 
     function newEntryId() {
@@ -2354,7 +2455,6 @@ window.__ModuleLoader__.load({
 
     const PAGE_STATE = new Map();
     const PAGE_LISTENERS = new Set();
-    const PAGE_REFS = { analysisSession: { current: '' }, runControl: { current: null } };
 
     function setPageState(key, value) {
       const previous = PAGE_STATE.get(key);
@@ -2362,6 +2462,50 @@ window.__ModuleLoader__.load({
       if (Object.is(previous, next)) return;
       PAGE_STATE.set(key, next);
       for (const listener of [...PAGE_LISTENERS]) listener();
+    }
+
+    function flowStateKey(projectPath) {
+      return 'flow:' + JSON.stringify(projectPath || '');
+    }
+
+    function setFlowState(projectPath, values) {
+      const prefix = flowStateKey(projectPath) + ':';
+      for (const [key, value] of Object.entries(values)) setPageState(prefix + key, value);
+    }
+
+    function flowRef(projectPath, name, initial) {
+      const key = flowStateKey(projectPath) + ':ref:' + name;
+      if (!PAGE_STATE.has(key)) PAGE_STATE.set(key, { current: initial });
+      return PAGE_STATE.get(key);
+    }
+
+    function markProjectsChanged() {
+      setPageState('projectsVersion', (PAGE_STATE.get('projectsVersion') ?? 0) + 1);
+    }
+
+    function beginFlowRun(projectPath, kind) {
+      const operation = flowRef(projectPath, 'operation', 0);
+      operation.current++;
+      const token = operation.current;
+      const control = flowRef(projectPath, 'runControl', null);
+      control.current?.abort();
+      const controller = new AbortController();
+      control.current = controller;
+      setFlowState(projectPath, {
+        busy: kind, busySince: Date.now(), error: '', errorDetail: '', errorRetry: null,
+      });
+      return { controller, token };
+    }
+
+    function flowRunCurrent(projectPath, token) {
+      return flowRef(projectPath, 'operation', 0).current === token;
+    }
+
+    function finishFlowRun(projectPath, token, controller) {
+      if (!flowRunCurrent(projectPath, token)) return;
+      const control = flowRef(projectPath, 'runControl', null);
+      if (control.current === controller) control.current = null;
+      setFlowState(projectPath, { busy: '' });
     }
 
     /** useState whose value lives in PAGE_STATE; writes after unmount are kept for the next mount. */
@@ -2383,6 +2527,7 @@ window.__ModuleLoader__.load({
     const previewBridge = {
       scope: null,
       active: null,
+      sessions: new Map(),
       async open(project, target, alive, t) {
         const scope = this.scope;
         if (!scope || !target) throw new Error(t('mmPreviewUnavailable'));
@@ -2399,16 +2544,25 @@ window.__ModuleLoader__.load({
           if (!alive() || signal.aborted) return;
           const id = view?.id ?? view?.workspaceId;
           if (!id) throw new Error(t('mmPreviewUnavailable'));
-          session = await scope.uiWorkspace.connectWorkspace(id);
-          if (!alive() || signal.aborted || !session) return;
+          // connectWorkspace can create a new session. Only reuse one this
+          // bridge opened, while it still belongs to this exact project.
+          const saved = this.sessions.get(project);
+          const row = saved && scope.get?.('sessions')?.list?.getSnapshot()?.byId?.[saved];
+          session = row?.cwd === project ? saved : await scope.uiWorkspace.connectWorkspace(id);
+          if (!alive() || signal.aborted) return;
+          if (!session) throw new Error(t('mmPanelTimeout'));
+          this.sessions.set(project, session);
           const ready = new Promise((resolve, reject) => {
             timer = setTimeout(() => reject(new Error(t('mmPanelTimeout'))), 15000);
             signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            const initiallyMounted = mounted.getSnapshot();
             let attached = false;
             const changed = () => {
               const current = mounted.getSnapshot();
               if (current === session) { attached = true; resolve(); }
-              else if (attached || current) controller.abort();
+              // Before the target first mounts, the previously visible Session is expected; only a
+              // different navigation supersedes this open. After attach, leaving it cancels the RPC.
+              else if (attached || (current && current !== initiallyMounted)) controller.abort();
             };
             off = mounted.subscribe(changed);
             scope.uiWorkspace.openSession(session);
@@ -2423,6 +2577,9 @@ window.__ModuleLoader__.load({
           signal.throwIfAborted();
           if (!result.ok || result.value.status !== 'ok') {
             const status = result.value?.status ?? 'error';
+            if (status === 'busy') throw new Error(t('mmPreviewBusy'));
+            if (status === 'not_found') throw new Error(t('mmPreviewMissing'));
+            if (status === 'stale_page') throw new Error(t('mmPreviewReasonChanged'));
             const detail = result.value?.diagnostics?.[0]?.message ?? result.error?.message;
             throw new Error([t('mmPreviewFail'), status, detail].filter(Boolean).join(' · '));
           }
@@ -2854,6 +3011,7 @@ window.__ModuleLoader__.load({
         stats.scripts ? t('mmFilterScripts', { n: stats.scripts }) : '',
         stats.declarations ? t('mmFilterDeclarations', { n: stats.declarations }) : '',
         stats.manifests ? t('mmFilterManifests', { n: stats.manifests }) : '',
+        stats.generated ? t('mmFilterGenerated', { n: stats.generated }) : '',
       ].filter(Boolean);
       return parts.join('、');
     }
@@ -2863,7 +3021,7 @@ window.__ModuleLoader__.load({
       return topModules.length <= 6 ? topModules.map((n) => n.id) : [];
     }
 
-    function ModuleMapWorkspace({ projectPath, t }) {
+    function ModuleMapWorkspace({ projectPath, t, projectList = null }) {
       const cacheKey = 'mm:' + JSON.stringify(projectPath);
       const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
       const mapStateKey = `${cacheKey}:${activeMapId || 'none'}`;
@@ -2986,7 +3144,9 @@ window.__ModuleLoader__.load({
         clearError();
         try { await task(controller.signal); }
         catch (error) {
-          if (!controller.signal.aborted) showError(error);
+          if (!controller.signal.aborted && error.code === 'no_changes') {
+            window.setTimeout(() => { if (alive.current) handleCheckUpdates('full'); }, 0);
+          } else if (!controller.signal.aborted) showError(error);
           else if (key === 'generate' || key === 'update') {
             window.setTimeout(() => {
               if (alive.current && !action.current) run('load', (sig) => load(sig, activeMapId));
@@ -2994,6 +3154,7 @@ window.__ModuleLoader__.load({
           }
         }
         finally {
+          if (key === 'generate' || key === 'update') markProjectsChanged();
           if (action.current === controller) {
             setMmBusy('');
             setLiveProgress(null);
@@ -3013,7 +3174,10 @@ window.__ModuleLoader__.load({
         setCheckResult(null);
         setNodeFiles(null);
         setDraftAction('');
-        setInstruction(info?.instruction ?? '');
+        setInstruction((current) => {
+          const next = info?.instruction ?? '';
+          return current !== '' && normalizeClientInstruction(current) === normalizeClientInstruction(next) ? current : next;
+        });
         if (!mapId) return;
         const payload = await post('get', { mapId }, signal);
         signal.throwIfAborted();
@@ -3103,6 +3267,18 @@ window.__ModuleLoader__.load({
         });
       });
 
+      function handleGenerateCommand() {
+        if (cacheAction.action === 'open') {
+          run('load', signal => load(signal, cacheAction.mapId));
+        } else if (checkOnly) {
+          handleCheckUpdates('full');
+        } else if (cacheAction.action === 'update') {
+          plan('update');
+        } else {
+          plan('generate');
+        }
+      }
+
       function handleDelete(scope) {
         const undo = scope === 'undo';
         setDialog({
@@ -3115,6 +3291,7 @@ window.__ModuleLoader__.load({
             }, signal);
             signal.throwIfAborted();
             await load(signal, activeMapId, { resetExpansion: true });
+            markProjectsChanged();
           }),
         });
       }
@@ -3584,7 +3761,7 @@ window.__ModuleLoader__.load({
         const select = () => node ? handleSelectNode(node.id) : openSource();
         const dynamic = page.dynamicParams?.length > 0;
         const needs = !node || stale(page) || !page.verified;
-        const preview = node?.previewTarget?.file === page.file && !dynamic;
+        const preview = node && page.previewTarget && !dynamic;
         return h('div', {
           key, className: 'bf-mm-page-row' + (node && selectedNodeId === node.id ? ' is-selected' : ''),
         },
@@ -3603,7 +3780,7 @@ window.__ModuleLoader__.load({
             preview ? h('button', {
               className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || !previewSupported || needs,
               title: previewSupported ? t('mmPreview') : t('mmPreviewUnavailable'),
-              onClick: () => { handleSelectNode(node.id); handlePreviewPage(node); },
+              onClick: () => { handleSelectNode(node.id); handlePreviewPage(page); },
             }, h(Icon, { d: ICON.preview, size: 12 }), t('mmOpenPreviewShort')) : null));
       };
 
@@ -3619,7 +3796,11 @@ window.__ModuleLoader__.load({
       const impact = changedNodes.filter(n => !n.parentId).map(n => n.name);
       const stale = item => checkResult && (checkResult.deleted.includes(item.file) ||
         checkResult.modified.includes(item.file) || checkResult.renamed.some(r => r.from === item.file));
-      const unchangedInstruction = snapshot?.instruction === instruction.trim();
+      const normalizedInstruction = normalizeClientInstruction(instruction);
+      const unchangedInstruction = Boolean(snapshot)
+        && normalizeClientInstruction(snapshot?.instruction) === normalizedInstruction;
+      const cacheAction = moduleMapCacheAction(maps, activeMapId, instruction, Boolean(snapshot));
+      const checkOnly = cacheAction.action === 'update' && !draftAction && !changeCount;
       const currentFiles = nodeFiles && selectedNode && nodeFiles.nodeId === selectedNode.id ? nodeFiles : null;
 
       const groupedFiles = useMemo(() => {
@@ -3638,6 +3819,12 @@ window.__ModuleLoader__.load({
 
       const selectedChildren = selectedNode ? (childrenByParent.get(selectedNode.id) ?? []) : [];
       const selectedVKind = selectedNode ? moduleVisualKind(selectedNode) : 'module';
+      const selectedPreviewChanged = Boolean(selectedNode?.previewTarget && stale(selectedNode.previewTarget));
+      const previewChoices = selectedNode?.kind === 'page' && !selectedNode.previewTarget
+        ? (selectedNode.ui?.pages ?? []).filter(page => page.previewTarget) : [];
+      const selectedPreviewReason = selectedNode ? previewBlockReason(selectedNode, {
+        supported: previewSupported, changed: selectedPreviewChanged, upgrade: snapshot?.needsUpgrade,
+      }) : '';
       const detailPanel = selectedNode === null ? null : h('aside', { className: 'bf-side' },
         h('div', { className: 'bf-card' },
           h('div', { className: 'bf-node-head' },
@@ -3661,16 +3848,28 @@ window.__ModuleLoader__.load({
           selectedNode.ui || selectedNode.api ? h('div', { className: 'bf-mm-card-stats' }, renderNodeBadges(selectedNode)) : null,
           selectedNode.api?.endpoints?.length ? h('div', { className: 'bf-mm-meta' },
             selectedNode.api.endpoints.slice(0, 4).map(item => `${item.method} ${item.path}`).join(' · ')) : null,
-          selectedNode.kind === 'page'
+          previewSupported && previewChoices.length > 0
+            ? h('div', { className: 'bf-mm-choices' },
+              h('div', { className: 'bf-summary' }, t('mmChoosePreview')),
+              previewChoices.map(page => h('button', {
+                key: page.file, className: 'bf-btn bf-btn-sm', disabled: !!mmBusy || stale(page),
+                title: stale(page) ? t('mmPreviewReasonChanged') : page.file,
+                onClick: () => handlePreviewPage(page),
+              }, h(Icon, { d: ICON.preview, size: 13 }),
+              h('span', null, page.file.split('/').pop() + (page.route ? ' · ' + page.route : '')))))
+            : selectedNode.kind === 'page'
             ? h('button', {
               className: 'bf-btn bf-btn-primary bf-btn-block',
               disabled: !!mmBusy || !previewSupported || !selectedNode.previewTarget || stale(selectedNode.previewTarget),
-              title: previewSupported ? t('mmPreview') : t('mmOffline'),
+              title: selectedPreviewReason ? t(selectedPreviewReason) : t('mmPreview'),
               onClick: () => handlePreviewPage(selectedNode),
             },
               h(Icon, { d: ICON.preview, size: 14 }),
               !previewSupported ? t('mmPreviewUnavailable') : !selectedNode.previewTarget ||
-                stale(selectedNode.previewTarget) ? t('mmNeedsVerification') : t('mmPreview'))
+                selectedPreviewChanged ? t('mmNeedsVerification') : t('mmPreview'))
+            : null,
+          selectedNode.kind === 'page' && selectedPreviewReason && (!previewSupported || !previewChoices.length)
+            ? h('div', { className: 'bf-summary' }, t(selectedPreviewReason))
             : null,
           (selectedChildren.length > 0 || selectedNode.apiRefs?.length > 0) ? h('div', { className: 'bf-mm-side-actions' },
             selectedChildren.length > 0 ? h('button', {
@@ -3767,7 +3966,7 @@ window.__ModuleLoader__.load({
             placeholder: t('mmInstructionHint'),
             onChange: (event) => setInstruction(event.target.value),
             onKeyDown: (event) => {
-              if (event.key === 'Enter' && mmBusy === '' && projectPath !== '') plan('generate');
+              if (event.key === 'Enter' && mmBusy === '' && projectPath !== '') handleGenerateCommand();
             },
           }),
           isLongJob
@@ -3778,8 +3977,10 @@ window.__ModuleLoader__.load({
             : h('button', {
               className: 'bf-btn bf-btn-primary bf-mm-cmd-btn',
               disabled: mmBusy !== '' || projectPath === '',
-              onClick: () => plan('generate'),
-            }, h(Icon, { d: ICON.refresh, size: 13 }), t(unchangedInstruction ? 'mmRebuild' : 'mmGenerate'))),
+              onClick: handleGenerateCommand,
+            }, h(Icon, { d: ICON.refresh, size: 13 }), t(checkOnly ? 'mmCheckUpdates' : cacheAction.action === 'open'
+              ? 'mmOpenCached'
+              : cacheAction.action === 'resume' ? 'mmContinue' : cacheAction.action === 'update' ? 'mmUpdate' : 'mmGenerate'))),
         isLongJob ? h(ModuleProgressCard, {
           progress: liveProgress, elapsed, onCancel: () => action.current?.abort(), t,
         }) : null,
@@ -3806,11 +4007,11 @@ window.__ModuleLoader__.load({
           checkResult && !changeCount && checkResult.scanState === 'complete' && !checkResult.identityConflict
             ? h('span', { className: 'bf-mm-pill-meta is-clean' }, t(checkResult.mode === 'quick' ? 'mmQuickClean' : 'mmClean')) : null,
           h('span', { className: 'bf-spacer' }),
-          h('button', {
+          !checkOnly && snapshot ? h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '' || projectPath === '' || snapshot === null,
             onClick: () => handleCheckUpdates('full'),
-          }, h(Icon, { d: ICON.refresh, size: 12 }), mmBusy === 'check' ? t('mmChecking') : t('mmCheckUpdates')),
+          }, h(Icon, { d: ICON.refresh, size: 12 }), t('mmCheckUpdates')) : null,
           snapshot?.canUndo ? h('button', {
             className: 'bf-btn bf-btn-sm',
             disabled: mmBusy !== '',
@@ -3829,6 +4030,10 @@ window.__ModuleLoader__.load({
               onClick: (event) => { event.stopPropagation(); setMoreOpen((open) => !open); },
             }, h(Icon, { d: ICON.more, size: 14 })),
             moreOpen ? h('div', { className: 'bf-menu', role: 'menu', onClick: (event) => event.stopPropagation() },
+              activeMapId && unchangedInstruction ? h('button', {
+                role: 'menuitem',
+                onClick: () => { setMoreOpen(false); plan('generate'); },
+              }, h(Icon, { d: ICON.refresh, size: 13 }), t('mmRebuild')) : null,
               activeMapId ? h('button', {
                 role: 'menuitem',
                 onClick: () => { setMoreOpen(false); handleDelete('map'); },
@@ -3875,7 +4080,8 @@ window.__ModuleLoader__.load({
                 h('rect', { x: 14.5, y: 17, width: 7, height: 5, rx: 1.5 }),
                 h('path', { d: 'M8.5 12h3 M11.5 5.5v14 M11.5 5.5h3 M11.5 12.5h3 M11.5 19.5h3' }))),
               h('div', { className: 'bf-empty-title' }, projectPath === '' ? t('noProject') : t('mmEmptyTitle')),
-              h('div', { className: 'bf-empty-hint' }, projectPath === '' ? t('mmNoProjectHint') : t('mmEmptyHint'))))
+              h('div', { className: 'bf-empty-hint' }, projectPath === '' ? t('mmNoProjectHint') : t('mmEmptyHint')),
+              projectList))
           : h('div', { className: 'bf-mm-stage-wrap' },
             h('div', { className: 'bf-mm-main' },
               h('div', {
@@ -4039,34 +4245,35 @@ window.__ModuleLoader__.load({
       return function BusinessFlowPage() {
         const [mmEnabled, setMmEnabled] = usePersisted('mmEnabled', false);
         const [projectPath, setProjectPath] = usePersisted('projectPath', '');
-        const [business, setBusiness] = usePersisted('business', '');
-        const [graph, setGraph] = usePersisted('graph', null);
+        const flowKey = flowStateKey(projectPath);
+        const [business, setBusiness] = usePersisted(flowKey + ':business', '');
+        const [graph, setGraph] = usePersisted(flowKey + ':graph', null);
         /** Project the graph on screen was drawn from; drafts and new sessions always use it. */
-        const [graphProject, setGraphProject] = usePersisted('graphProject', '');
-        const [currentId, setCurrentId] = usePersisted('currentId', null);
-        const [selectedId, setSelectedId] = usePersisted('selectedId', null);
-        const [requirement, setRequirement] = usePersisted('requirement', '');
-        const [prompt, setPrompt] = usePersisted('prompt', '');
+        const [graphProject, setGraphProject] = usePersisted(flowKey + ':graphProject', '');
+        const [currentId, setCurrentId] = usePersisted(flowKey + ':currentId', null);
+        const [selectedId, setSelectedId] = usePersisted(flowKey + ':selectedId', null);
+        const [requirement, setRequirement] = usePersisted(flowKey + ':requirement', '');
+        const [prompt, setPrompt] = usePersisted(flowKey + ':prompt', '');
         /** The prompt card stays while the user edits, even if they clear the text. */
-        const [promptShown, setPromptShown] = usePersisted('promptShown', false);
-        const [busy, setBusy] = usePersisted('busy', '');
-        const [error, setErrorText] = usePersisted('error', '');
+        const [promptShown, setPromptShown] = usePersisted(flowKey + ':promptShown', false);
+        const [busy, setBusy] = usePersisted(flowKey + ':busy', '');
+        const [error] = usePersisted(flowKey + ':error', '');
         /** Host text behind a translated error, and how to retry the failed action (if it can be). */
-        const [errorDetail, setErrorDetail] = usePersisted('errorDetail', '');
-        const [errorRetry, setErrorRetry] = usePersisted('errorRetry', null);
+        const [errorDetail, setErrorDetail] = usePersisted(flowKey + ':errorDetail', '');
+        const [errorRetry, setErrorRetry] = usePersisted(flowKey + ':errorRetry', null);
         const setError = useCallback((message) => {
-          setErrorText(message);
-          setErrorDetail('');
-          setErrorRetry(null);
-        }, []);
+          setFlowState(projectPath, { error: message, errorDetail: '', errorRetry: null });
+        }, [projectPath]);
         /** Show a failed request in the user's language, keep the original text, and offer retry. */
-        const failWith = useCallback((failure, retry) => {
+        const failWith = useCallback((failure, retry, targetProject = projectPath) => {
           const friendly = friendlyError(failure, t);
           const original = String(failure?.message ?? '');
-          setErrorText(friendly);
-          setErrorDetail(failure?.name === 'AbortError' || original === friendly ? '' : original);
-          setErrorRetry(failure?.name === 'AbortError' || !retry ? null : () => retry);
-        }, []);
+          setFlowState(targetProject, {
+            error: friendly,
+            errorDetail: failure?.name === 'AbortError' || original === friendly ? '' : original,
+            errorRetry: failure?.name === 'AbortError' || !retry ? null : () => retry,
+          });
+        }, [projectPath, t]);
         /** Model check: `ok` with the provider/model, `nomodel`, `fail`, or '' while unknown. */
         const [status, setStatus] = useState({ state: '', text: '' });
         const [copied, setCopied] = useState(false);
@@ -4074,24 +4281,48 @@ window.__ModuleLoader__.load({
         const [historyLoading, setHistoryLoading] = useState(true);
         const [historyError, setHistoryError] = useState('');
         const [historyOpen, setHistoryOpen] = useState(false);
+        const [projects, setProjects] = useState([]);
+        const [projectsLoading, setProjectsLoading] = useState(true);
+        const [projectsError, setProjectsError] = useState('');
+        const [projectsOpen, setProjectsOpen] = useState(false);
+        const [projectsVersion] = usePersisted('projectsVersion', 0);
+        const projectsRequest = useRef(0);
+        const refreshProjects = useCallback(async () => {
+          const request = ++projectsRequest.current;
+          setProjectsLoading(true);
+          try {
+            const value = await api('/projects');
+            if (request !== projectsRequest.current) return;
+            setProjects(Array.isArray(value.projects) ? value.projects : []);
+            const scanErrors = Array.isArray(value.errors) ? value.errors : [];
+            setProjectsError(scanErrors.length ? scanErrors.map(item => item.message).join(' · ') : '');
+          } catch (error) {
+            if (request !== projectsRequest.current) return;
+            setProjects([]);
+            setProjectsError(error.message);
+          } finally {
+            if (request === projectsRequest.current) setProjectsLoading(false);
+          }
+        }, []);
         const [confirm, setConfirm] = useState(null);
         const [confirmBusy, setConfirmBusy] = useState(false);
         const [zoom, setZoom] = useState(1);
         const [zoomTouched, setZoomTouched] = useState(false);
         const [fullscreen, setFullscreen] = useState('');
         const [focusTable, setFocusTable] = useState(null);
-        const [view, setView] = usePersisted('view', 'flow');
-        const [parents, setParents] = usePersisted('parents', []);
+        const [view, setView] = usePersisted(flowKey + ':view', 'flow');
+        const [parents, setParents] = usePersisted(flowKey + ':parents', []);
         /** History record the graph on screen is compared with, if any. */
-        const [compareId, setCompareId] = usePersisted('compareId', null);
+        const [compareId, setCompareId] = usePersisted(flowKey + ':compareId', null);
         const [, setLocaleTick] = useState(0);
         const canvasRef = useRef(null);
         const graphRef = useRef(null);
+        const projectOpenSeq = useRef(0);
         /** The live Session of the graph on screen, so its prompt refinements continue there. */
-        const analysisSession = PAGE_REFS.analysisSession;
+        const analysisSession = flowRef(projectPath, 'analysisSession', '');
         /** The running analysis or draft request, so the user can cancel it. */
-        const runControl = PAGE_REFS.runControl;
-        const [busySince, setBusySince] = usePersisted('busySince', 0);
+        const runControl = flowRef(projectPath, 'runControl', null);
+        const [busySince, setBusySince] = usePersisted(flowKey + ':busySince', 0);
         const [now, setNow] = useState(Date.now());
         const longRunning = busy === 'analyze' || busy === 'update' || busy === 'draft';
         useEffect(() => {
@@ -4100,13 +4331,9 @@ window.__ModuleLoader__.load({
           return () => window.clearInterval(timer);
         }, [longRunning]);
         const elapsed = longRunning && busySince > 0 ? Math.max(0, Math.round((now - busySince) / 1000)) : 0;
-        const cancelRun = useCallback(() => { runControl.current?.abort(); }, []);
+        const cancelRun = useCallback(() => { runControl.current?.abort(); }, [runControl]);
 
         const selected = graph?.nodes.find((n) => n.id === selectedId) ?? null;
-        const selectedRef = useRef(selectedId);
-        selectedRef.current = selectedId;
-        const shownGraphRef = useRef(graph);
-        shownGraphRef.current = graph;
         const views = useMemo(() => VIEWS.map((item) => {
           const sub = deriveView(graph, item.id);
           return { id: item.id, graph: sub, count: sub === null ? 0 : sub.nodes.length };
@@ -4132,7 +4359,7 @@ window.__ModuleLoader__.load({
           setZoomTouched(false);
           const sub = views.find((item) => item.id === next)?.graph;
           if (selectedId !== null && sub && !sub.nodes.some((n) => n.id === selectedId)) setSelectedId(null);
-        }, [views, selectedId]);
+        }, [views, selectedId, projectPath]);
         // Records saved before table detection carry no `tables` field on any node.
         const tablesKnown = graph !== null && graph.nodes.some((n) => Array.isArray(n.tables));
 
@@ -4160,7 +4387,7 @@ window.__ModuleLoader__.load({
           };
           window.addEventListener('keydown', onKey);
           return () => window.removeEventListener('keydown', onKey);
-        }, [selectedId, historyOpen, fullscreen, confirm, focusTable]);
+        }, [selectedId, historyOpen, fullscreen, confirm, focusTable, projectPath]);
 
         const loadHistory = useCallback(async () => {
           setHistoryLoading(true);
@@ -4173,6 +4400,7 @@ window.__ModuleLoader__.load({
             const missing = legacy.filter((entry) => !known.has(entry.id));
             if (missing.length > 0) {
               const merged = await api('/history/save', { method: 'POST', body: { entries: missing } });
+              markProjectsChanged();
               remote = Array.isArray(merged.entries) ? merged.entries.filter(validEntry) : remote;
             }
             if (legacy.length > 0) dropLegacyHistory();
@@ -4185,6 +4413,7 @@ window.__ModuleLoader__.load({
         }, []);
 
         useEffect(() => { loadHistory(); }, [loadHistory]);
+        useEffect(() => { refreshProjects(); }, [refreshProjects, projectsVersion]);
 
         useEffect(() => {
           const locale = ctx.get('locale');
@@ -4214,6 +4443,19 @@ window.__ModuleLoader__.load({
             window.removeEventListener('click', close);
           };
         }, [historyOpen]);
+
+        useEffect(() => {
+          if (!projectsOpen) return undefined;
+          const close = () => setProjectsOpen(false);
+          const dismiss = event => { if (event.key === 'Escape') close(); };
+          window.addEventListener('keydown', dismiss);
+          const timer = window.setTimeout(() => window.addEventListener('click', close), 0);
+          return () => {
+            window.clearTimeout(timer);
+            window.removeEventListener('keydown', dismiss);
+            window.removeEventListener('click', close);
+          };
+        }, [projectsOpen]);
 
         useEffect(() => {
           const el = canvasRef.current;
@@ -4364,72 +4606,120 @@ window.__ModuleLoader__.load({
           setZoomTouched(false);
         }, [fullscreen]);
 
+        const selectProject = useCallback((path) => {
+          projectOpenSeq.current++;
+          if (path) {
+            const emptyBusinessKey = flowStateKey('') + ':business';
+            const targetBusinessKey = flowStateKey(path) + ':business';
+            const targetBusiness = PAGE_STATE.get(targetBusinessKey);
+            if ((!PAGE_STATE.has(targetBusinessKey) || targetBusiness === '') && PAGE_STATE.get(emptyBusinessKey)) {
+              setPageState(targetBusinessKey, PAGE_STATE.get(emptyBusinessKey));
+            }
+          }
+          setProjectPath(path);
+        }, [setProjectPath]);
+
         const pick = useCallback(async () => {
           const ui = ctx.get('uiWorkspace');
           if (ui === undefined) { setError('uiWorkspace service unavailable'); return; }
           try {
             const path = await ui.pickDirectory();
-            if (path) setProjectPath(path);
+            if (path) selectProject(path);
           } catch (e) { setError(e.message); }
-        }, []);
+        }, [selectProject, setError]);
 
-        const remember = useCallback(async (entry) => {
+        const remember = useCallback(async (entry, targetProject = projectPath) => {
           try {
             // Earlier analyses of the same business are kept so they can be compared; "Update" reuses
             // the record's id and so replaces only that record.
             const value = await api('/history/upsert', { method: 'POST', body: { entry } });
             if (Array.isArray(value.entries)) setHistory(sortHistory(value.entries.filter(validEntry)));
+            refreshProjects();
           } catch (e) {
             // Shown on the page too: the drawer that also lists it is usually closed.
             const message = `${t('historySaveFail')}: ${e.message}`;
             setHistoryError(message);
-            setError(message);
+            setFlowState(targetProject, { error: message, errorDetail: '', errorRetry: null });
           }
-        }, []);
+        }, [projectPath, t, refreshProjects]);
+
+        const loadRecord = useCallback((entry) => {
+          const targetProject = entry.projectPath;
+          selectProject(targetProject);
+          flowRef(targetProject, 'analysisSession', '').current = '';
+          lastSelected.current = null;
+          setFlowState(targetProject, {
+            business: entry.business || entry.graph.business || '', parents: [], view: 'flow',
+            graph: entry.graph, graphProject: targetProject, currentId: entry.id, compareId: null,
+            selectedId: null, requirement: '', prompt: '', promptShown: false,
+            error: '', errorDetail: '', errorRetry: null,
+          });
+          setZoomTouched(false);
+          setHistoryOpen(false);
+          setProjectsOpen(false);
+        }, [selectProject]);
 
         const runAnalysis = useCallback(async (path, text, keepId, focus) => {
-          const controller = new AbortController();
-          runControl.current = controller;
-          setBusy(keepId ? 'update' : 'analyze');
-          setBusySince(Date.now());
-          setError('');
+          const { controller, token } = beginFlowRun(path, keepId ? 'update' : 'analyze');
+          const read = (key, fallback) => {
+            const stateKey = flowStateKey(path) + ':' + key;
+            return PAGE_STATE.has(stateKey) ? PAGE_STATE.get(stateKey) : fallback;
+          };
+          const sessionRef = flowRef(path, 'analysisSession', '');
           try {
             // Aborting closes the request; the Host then stops the agent turn and disposes its Session.
             const value = await api('/analyze', {
               method: 'POST', body: { projectPath: path, business: text, focus }, signal: controller.signal,
             });
+            if (!flowRunCurrent(path, token)) return;
             const nextGraph = value.graph ?? null;
             if (nextGraph === null) {
               if (!focus && !keepId) {
-                setGraph(null); setSelectedId(null); setCurrentId(null); setParents([]); setPrompt('');
+                setFlowState(path, {
+                  graph: null, selectedId: null, currentId: null, parents: [], prompt: '', promptShown: false,
+                });
               }
-              setError(t('noMatch') + (focus || keepId ? ' ' + t('unchanged') : ''));
+              setFlowState(path, {
+                error: t('noMatch') + (focus || keepId ? ' ' + t('unchanged') : ''), errorDetail: '', errorRetry: null,
+              });
               return;
             }
+            const updates = {
+              view: 'flow', compareId: null, graph: nextGraph, graphProject: path,
+              selectedId: null, prompt: '', promptShown: false,
+            };
             if (focus) {
-              setParents([...parents, { graph, graphProject, currentId, selectedId, view,
-                requirement, prompt, promptShown, session: analysisSession.current }]);
-            } else if (!keepId) setParents([]);
-            setView('flow');
-            setCompareId(null);
-            analysisSession.current = value.sessionId ?? '';
+              updates.parents = [...read('parents', []), {
+                graph: read('graph', null), graphProject: read('graphProject', ''), currentId: read('currentId', null),
+                selectedId: read('selectedId', null), view: read('view', 'flow'), requirement: read('requirement', ''),
+                prompt: read('prompt', ''), promptShown: read('promptShown', false), session: sessionRef.current,
+              }];
+            } else if (!keepId) updates.parents = [];
             const id = keepId || newEntryId();
-            setGraph(nextGraph);
-            setGraphProject(path);
-            setCurrentId(id);
-            setSelectedId(null);
-            setPrompt('');
-            setPromptShown(false);
+            updates.currentId = id;
+            sessionRef.current = value.sessionId ?? '';
+            setFlowState(path, updates);
             setZoomTouched(false);
-            await remember({ id, at: Date.now(), projectPath: path, business: text, graph: nextGraph });
-          } catch (e) { failWith(e, () => runAnalysis(path, text, keepId, focus)); }
-          finally {
-            if (runControl.current === controller) runControl.current = null;
-            setBusy('');
+            await remember({ id, at: Date.now(), projectPath: path, business: text, graph: nextGraph }, path);
+          } catch (e) {
+            if (flowRunCurrent(path, token)) failWith(e, () => runAnalysis(path, text, keepId, focus), path);
+          } finally {
+            finishFlowRun(path, token, controller);
           }
-        }, [remember, graph, graphProject, currentId, selectedId, view, parents, requirement, prompt, promptShown]);
+        }, [remember, failWith, t]);
 
-        const analyze = useCallback(() => runAnalysis(projectPath, business.trim(), null), [runAnalysis, projectPath, business]);
+        const cachedAnalysis = useMemo(
+          () => findCachedAnalysis(history, projectPath, business),
+          [history, projectPath, business],
+        );
+        const analyze = useCallback(() => {
+          if (cachedAnalysis) return loadRecord(cachedAnalysis);
+          return runAnalysis(projectPath, business.trim(), null);
+        }, [cachedAnalysis, loadRecord, runAnalysis, projectPath, business]);
+        const reanalyze = useCallback(
+          () => runAnalysis(projectPath, business.trim(), null),
+          [runAnalysis, projectPath, business],
+        );
         const current = history.find((entry) => entry.id === currentId) ?? null;
         const compare = compareId === null || compareId === currentId ? null : history.find((entry) => entry.id === compareId) ?? null;
         const diff = useMemo(() => (compare === null || graph === null ? null : graphDiff(compare.graph, graph)), [compare, graph]);
@@ -4440,48 +4730,53 @@ window.__ModuleLoader__.load({
         }, [runAnalysis, current, projectPath, business]);
 
         const draft = useCallback(async () => {
-          if (!selected) return;
+          if (!selected || !graphProject) return;
+          const targetProject = graphProject;
           const nodeId = selected.id;
           const graphAtRequest = graph;
-          const controller = new AbortController();
-          runControl.current = controller;
-          setBusy('draft');
-          setBusySince(Date.now());
-          setError('');
+          const { controller, token } = beginFlowRun(targetProject, 'draft');
+          const sessionRef = flowRef(targetProject, 'analysisSession', '');
+          const read = (key, fallback) => {
+            const stateKey = flowStateKey(targetProject) + ':' + key;
+            return PAGE_STATE.has(stateKey) ? PAGE_STATE.get(stateKey) : fallback;
+          };
           try {
             const value = await api('/draft', {
               signal: controller.signal,
               method: 'POST',
-              body: { projectPath: graphProject, business: graph?.business || business, node: selected, graph, requirement, sessionId: analysisSession.current },
+              body: { projectPath: targetProject, business: graph?.business || business, node: selected, graph, requirement, sessionId: sessionRef.current },
             });
-            analysisSession.current = value.sessionId ?? '';
+            if (!flowRunCurrent(targetProject, token)) return;
+            sessionRef.current = value.sessionId ?? '';
             // The user may have picked another node (or record) while the model was writing; the
             // prompt belongs to the node it was drafted for, so a late answer is dropped.
-            if (selectedRef.current !== nodeId || shownGraphRef.current !== graphAtRequest) return;
-            setPrompt(value.prompt);
-            setPromptShown(true);
-          } catch (e) { failWith(e, () => draft()); }
-          finally {
-            if (runControl.current === controller) runControl.current = null;
-            setBusy('');
+            if (read('selectedId', null) !== nodeId || read('graph', null) !== graphAtRequest) return;
+            setFlowState(targetProject, { prompt: value.prompt, promptShown: true });
+          } catch (e) {
+            if (flowRunCurrent(targetProject, token)) failWith(e, () => draft(), targetProject);
+          } finally {
+            finishFlowRun(targetProject, token, controller);
           }
-        }, [graphProject, business, graph, selected, requirement]);
+        }, [graphProject, business, graph, selected, requirement, failWith]);
 
         const openSession = useCallback(async () => {
-          setBusy('open');
-          setError('');
+          const targetProject = graphProject;
+          const { controller, token } = beginFlowRun(targetProject, 'open');
           try {
             const workspaces = ctx.get('workspaces');
             const ui = ctx.get('uiWorkspace');
             if (workspaces === undefined || ui === undefined) throw new Error('workspace services unavailable');
-            const view = await workspaces.create({ path: graphProject });
+            const view = await workspaces.create({ path: targetProject });
             const id = view && (view.id ?? view.workspaceId);
             if (id === undefined) throw new Error('workspace create returned no id');
             ui.startSession(id, { prompt, whenDraftExists: 'replace' });
             ctx.get('layout')?.selectPanel?.(null);
-          } catch (e) { setError(`${t('openFail')}: ${e.message}`); }
-          finally { setBusy(''); }
-        }, [graphProject, prompt]);
+          } catch (e) {
+            if (!controller.signal.aborted) setFlowState(targetProject, { error: `${t('openFail')}: ${e.message}`, errorDetail: '', errorRetry: null });
+          } finally {
+            finishFlowRun(targetProject, token, controller);
+          }
+        }, [graphProject, prompt, t]);
 
         const [exportOpen, setExportOpen] = useState(false);
         useEffect(() => {
@@ -4515,6 +4810,64 @@ window.__ModuleLoader__.load({
           return () => window.clearTimeout(timer);
         }, [notice]);
 
+        const openProject = useCallback(async (project) => {
+          if (!project?.exists) {
+            setNotice(t('projectMissing'));
+            return;
+          }
+          const openSeq = ++projectOpenSeq.current;
+          let flowEntry = project.latestFlowId ? history.find(entry => entry.id === project.latestFlowId) ?? null : null;
+          const hasMap = (project.mapCount ?? 0) > 0 || (project.draftCount ?? 0) > 0;
+          const preferMap = hasMap && (project.latestModuleAt ?? 0) >= (project.latestFlowAt ?? 0);
+          if (!preferMap && project.latestFlowId && flowEntry === null) {
+            try {
+              const value = await api('/history');
+              if (openSeq !== projectOpenSeq.current) return;
+              const entries = sortHistory((Array.isArray(value.entries) ? value.entries : []).filter(validEntry));
+              setHistory(entries);
+              flowEntry = entries.find(entry => entry.id === project.latestFlowId) ?? null;
+            } catch (error) {
+              if (openSeq === projectOpenSeq.current) setProjectsError(error.message);
+              return;
+            }
+          }
+          if (openSeq !== projectOpenSeq.current) return;
+          setProjectsOpen(false);
+          if (preferMap) {
+            setMmEnabled(true);
+            selectProject(project.path);
+            return;
+          }
+          if (flowEntry) {
+            setMmEnabled(false);
+            loadRecord(flowEntry);
+            return;
+          }
+          if (hasMap) {
+            setMmEnabled(true);
+            selectProject(project.path);
+            return;
+          }
+          selectProject(project.path);
+          if ((project.flowCount ?? 0) > 0) setNotice(t('projectNoRestorable'));
+        }, [history, loadRecord, selectProject, setMmEnabled, t]);
+
+        const projectTypeText = (project) => (project.types ?? [])
+          .map(type => t('projectType_' + type)).filter(Boolean).join(' · ');
+        const renderProjectCard = (project) => h('button', {
+          key: project.path,
+          type: 'button',
+          className: 'bf-project-card' + (project.path === projectPath ? ' is-current' : ''),
+          disabled: !project.exists,
+          title: project.exists ? project.path : `${project.path} · ${t('projectMissing')}`,
+          onClick: (event) => { event.stopPropagation(); openProject(project); },
+        },
+          h('span', { className: 'bf-project-name' }, project.name || project.path),
+          h('span', { className: 'bf-project-meta' },
+            [projectTypeText(project), project.latestAt ? formatWhen(project.latestAt) : '', project.exists ? '' : t('projectMissing')]
+              .filter(Boolean).join(' · ')),
+          h('span', { className: 'bf-project-path' }, shortPath(project.path)));
+
         const openFile = useCallback(async (file) => {
           try {
             await api('/open-file', { method: 'POST', body: { projectPath: graphProject, file } });
@@ -4529,24 +4882,6 @@ window.__ModuleLoader__.load({
           } catch { /* clipboard unavailable */ }
         }, [prompt]);
 
-        const loadRecord = useCallback((entry) => {
-          analysisSession.current = '';
-          setProjectPath(entry.projectPath);
-          setBusiness(entry.business || entry.graph.business || '');
-          setParents([]); setView('flow');
-          setGraph(entry.graph);
-          setGraphProject(entry.projectPath);
-          setCurrentId(entry.id);
-          setCompareId(null);
-          setSelectedId(null);
-          setRequirement('');
-          setPrompt('');
-          setPromptShown(false);
-          setError('');
-          setZoomTouched(false);
-          setHistoryOpen(false);
-        }, []);
-
         const confirmDelete = useCallback(async () => {
           if (confirm === null) return;
           setConfirmBusy(true);
@@ -4556,6 +4891,7 @@ window.__ModuleLoader__.load({
                 : { all: true };
             const value = await api('/history/delete', { method: 'POST', body });
             setHistory(sortHistory((value.entries ?? []).filter(validEntry)));
+            refreshProjects();
             setConfirm(null);
           } catch (e) {
             setHistoryError(e.message);
@@ -4563,9 +4899,9 @@ window.__ModuleLoader__.load({
           } finally {
             setConfirmBusy(false);
           }
-        }, [confirm]);
+        }, [confirm, refreshProjects]);
 
-        const analyzeDisabled = busy !== '' || projectPath === '' || business.trim() === '';
+        const analyzeDisabled = historyLoading || busy !== '' || projectPath === '' || business.trim() === '';
         const step = prompt !== '' ? 4 : graph !== null ? 3 : business.trim() !== '' ? 2 : 1;
         const maximised = fullscreen !== '';
 
@@ -4656,6 +4992,12 @@ window.__ModuleLoader__.load({
               ? { title: t('confirmDeleteProjectTitle'), body: t('confirmDeleteProjectBody', { name: shownConfirm.projectPath, n: shownConfirm.count }) }
               : { title: t('confirmClearTitle'), body: t('confirmClearBody', { n: shownConfirm.count }) };
 
+        const recentProjectList = h(React.Fragment, null,
+          projects.length ? h('div', { className: 'bf-project-caption' }, t('projects')) : null,
+          projectsLoading ? h('div', { className: 'bf-project-empty-note' }, t('projectsLoading'))
+            : projects.length > 0 ? h('div', { className: 'bf-project-list' }, projects.map(renderProjectCard)) : null,
+          projectsError ? h('div', { className: 'bf-project-empty-note', role: 'status' }, projectsError) : null);
+
         const modeCheckbox = h('label', {
           className: `bf-mm-toggle${mmEnabled ? ' is-on' : ''}`,
           title: t('mmToggleHint'),
@@ -4681,7 +5023,18 @@ window.__ModuleLoader__.load({
               t('pageTitle')),
             h('span', { className: 'bf-project' },
               h('span', { className: 'bf-chip', title: projectPath }, projectPath === '' ? t('noProject') : shortPath(projectPath)),
-              h('button', { className: 'bf-btn bf-btn-sm bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick'))),
+              h('button', { className: 'bf-btn bf-btn-sm bf-btn-ghost', onClick: pick }, projectPath === '' ? t('pickProject') : t('rePick')),
+              h('span', { className: 'bf-project-switch' },
+                h('button', {
+                  className: `bf-btn bf-btn-sm bf-btn-ghost${projectsOpen ? ' is-on' : ''}`,
+                  title: t('projects'), 'aria-label': t('projects'), 'aria-expanded': projectsOpen,
+                  onClick: (event) => { event.stopPropagation(); setProjectsOpen(open => !open); },
+                }, t('projects'), ' ▾'),
+                projectsOpen ? h('div', { className: 'bf-project-menu', role: 'menu', onClick: event => event.stopPropagation() },
+                  projectsLoading ? h('div', { className: 'bf-project-empty-note' }, t('projectsLoading'))
+                    : projects.length > 0 ? h('div', { className: 'bf-project-list' }, projects.map(renderProjectCard))
+                      : h('div', { className: 'bf-project-empty-note' }, t('projectsEmpty')),
+                  projectsError ? h('div', { className: 'bf-project-empty-note', role: 'status' }, projectsError) : null) : null)),
             h('span', { className: 'bf-head-sep', 'aria-hidden': true }),
             modeCheckbox,
             h('span', { className: 'bf-spacer' }),
@@ -4702,7 +5055,7 @@ window.__ModuleLoader__.load({
               : null)),
           h('div', { className: 'bf-body' },
             mmEnabled
-              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, t })
+              ? h(ModuleMapWorkspace, { key: projectPath, projectPath, t, projectList: recentProjectList })
               : h(React.Fragment, null,
                 h('div', { className: 'bf-main' },
                   h('div', { className: 'bf-ask' },
@@ -4718,9 +5071,15 @@ window.__ModuleLoader__.load({
                   ? h('div', { className: 'bf-run' },
                     h('span', { className: 'bf-run-time', role: 'status' }, t('analyzingFor', { s: elapsed })),
                     h('button', { className: 'bf-btn', onClick: cancelRun }, t('cancelRun')))
-                  : h('button', {
-                    className: 'bf-btn bf-btn-primary bf-btn-ask', onClick: analyze, disabled: analyzeDisabled,
-                  }, t('analyze'))),
+                  : h('div', { className: 'bf-analyze-actions' },
+                    h('button', {
+                      className: 'bf-btn bf-btn-primary bf-btn-ask', onClick: analyze, disabled: analyzeDisabled,
+                      title: cachedAnalysis ? t('openCachedHint') : undefined,
+                    }, t(cachedAnalysis ? 'openCached' : 'analyze')),
+                    cachedAnalysis ? h('button', {
+                      className: 'bf-btn bf-btn-ghost', onClick: reanalyze, disabled: analyzeDisabled,
+                      title: t('reanalyzeHint'),
+                    }, t('reanalyze')) : null)),
               busy === 'analyze' || busy === 'update' ? h('div', { className: 'bf-progress' }) : null,
               error !== '' ? h('div', { className: 'bf-error', role: 'alert' },
                 h('div', { className: 'bf-error-main' },
@@ -4837,6 +5196,7 @@ window.__ModuleLoader__.load({
                         [t('step1'), t('step2'), t('step3'), t('step4')].map((label, index) => h('li', {
                           key: label, className: step > index ? 'on' : '',
                         }, h('i', null, String(index + 1)), label))),
+                      recentProjectList,
                       history.length > 0 ? h('button', {
                         className: 'bf-btn', onClick: (event) => { event.stopPropagation(); setHistoryOpen(true); },
                       }, h(Icon, { d: ICON.history }), t('openHistory', { n: history.length })) : null)
@@ -4956,6 +5316,7 @@ window.__ModuleLoader__.load({
           setPageState('mmPreviewSupported', true);
           scope.effect(() => () => {
             previewBridge.active?.abort();
+            previewBridge.sessions.clear();
             previewBridge.scope = null;
             setPageState('mmPreviewSupported', false);
           });

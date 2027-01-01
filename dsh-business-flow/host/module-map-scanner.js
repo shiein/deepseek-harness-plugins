@@ -23,7 +23,7 @@ import {
 } from './module-map-schema.js';
 
 const MAX_SCAN_FILES = 12_000;
-const MAX_SCAN_DEPTH = 12;
+const MAX_SCAN_DEPTH = 24;
 const MAX_SCAN_TOTAL_BYTES = 128 * 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024;
 const HASH_CAPTURE_BYTES = 64 * 1024;
@@ -53,7 +53,24 @@ const TOOLING_CONFIG_RE = /(?:^|\/)(?:vite|vitest|webpack|rollup|tsdown|tsup|esb
 const TOOLING_EXACT_NAMES = new Set([
   'go.sum', 'Cargo.lock', 'poetry.lock', 'Pipfile.lock', 'Gemfile.lock', 'flake.lock', 'pnpm-workspace.yaml',
 ]);
-const FILTER_CATEGORIES = Object.freeze(['tests', 'tooling', 'scripts', 'declarations', 'manifests']);
+const FILTER_CATEGORIES = Object.freeze(['tests', 'tooling', 'scripts', 'declarations', 'manifests', 'generated']);
+
+// A suffix alone is not evidence of a build. Require the emitted HTML entry
+// and a bundled script, and retain projects containing source or a manifest.
+function generatedDirectories(files) {
+  const roots = new Map();
+  for (const { rel } of files) {
+    const match = /^((?:[^/]+\/)*(?:[^/]+[-_.]dist|dist[-_.][^/]+)\/)(.+)$/i.exec(rel);
+    if (!match) continue;
+    const [, dir, child] = match;
+    const flags = roots.get(dir) ?? {};
+    if (child === 'index.html') flags.html = true;
+    if (/^(?:assets|js|static\/js)\/[^/]+[.-][\w-]{8,}\.m?js$/i.test(child)) flags.bundle = true;
+    if (/^(?:package\.json|src\/)|\.(?:vue|svelte|jsx|tsx?|java|go|py)$/i.test(child)) flags.source = true;
+    roots.set(dir, flags);
+  }
+  return [...roots].filter(([, f]) => f.html && f.bundle && !f.source).map(([dir]) => dir);
+}
 
 function noiseCategoryFor(rel) {
   const normalized = posixPath(rel);
@@ -1004,6 +1021,7 @@ export function createModuleMapScanner(deps = {}) {
     let byteCapHit = false;
     const skippedForSecret = [];
     const filteredStats = emptyFilteredStats();
+    const generated = generatedDirectories(enumerated.files);
 
     const records = await mapLimit(enumerated.files, SCAN_CONCURRENCY, async (item) => {
       throwIfAborted(signal);
@@ -1011,9 +1029,9 @@ export function createModuleMapScanner(deps = {}) {
         skippedForSecret.push(item.rel);
         return null;
       }
-      const noiseCategory = noiseCategoryFor(item.rel);
+      const noiseCategory = generated.some(dir => item.rel.startsWith(dir)) ? 'generated' : noiseCategoryFor(item.rel);
       if (noiseCategory && noiseCategory !== 'manifests') {
-        filteredStats[noiseCategory] += 1;
+        filteredStats[noiseCategory] = (filteredStats[noiseCategory] ?? 0) + 1;
         filteredStats.total += 1;
         return null;
       }
@@ -1163,6 +1181,7 @@ export function createModuleMapScanner(deps = {}) {
       scanState,
       uncovered,
       filteredStats,
+      generated,
       excluded: filteredSummary(filteredStats),
       fingerprint: baselineFingerprint(baseline),
       scannedAt: new Date(now()).toISOString(),
@@ -1199,7 +1218,8 @@ export function createModuleMapScanner(deps = {}) {
     if (complete) {
       const root = await canonicalRootOf(realRoot);
       for (const file of beforePaths.sort()) {
-        if (currentSet.has(file) || noiseCategoryFor(file) !== null) continue;
+        if (currentSet.has(file) || noiseCategoryFor(file) !== null ||
+          discovery.generated.some(dir => file.startsWith(dir))) continue;
         const path = safeRelative(root, file);
         if (!path) continue;
         if (discovery.uncovered.some(u => file === u.path || file.startsWith(u.path + '/'))) {

@@ -968,12 +968,19 @@ function compactPrior(previous) {
   }));
 }
 
+function observedFingerprint(entry) {
+  return digest([entry.sha256, entry.appRoot, entry.mountHash]);
+}
+
 function partition(entries, prior, targets, { excerptFiles = new Set() } = {}) {
   const batches = [];
   let size = 0;
   for (const entry of entries) {
     if (targets && !targets.has(entry.file)) continue;
     const excerpt = String(entry.excerpt ?? '');
+    // File name and role are already explicit. Keep only additional evidence.
+    const shortClue = String(entry.shortClue ?? '').replace(/(?:^|；)角色:[a-z_]+$/, '')
+      .replace(/^文件:[^；]*$/, '').slice(0, 112);
     const candidate = {
       file: entry.file,
       ...(entry.appRoot !== "." ? {appRoot: entry.appRoot} : {}),
@@ -993,7 +1000,7 @@ function partition(entries, prior, targets, { excerptFiles = new Set() } = {}) {
       ...(Array.isArray(entry.apiEndpoints) && entry.apiEndpoints.length ? {
         apiEndpoints: entry.apiEndpoints.slice(0, 4).map(item => ({ method: item.method, path: item.path })),
       } : {}),
-      ...(entry.shortClue ? { shortClue: String(entry.shortClue).slice(0, 112) } : {}),
+      ...(shortClue ? { shortClue } : {}),
       ...(excerptFiles.has(entry.file) && excerpt ? { changeExcerpt: excerpt.slice(0, 400) } : {}),
     };
     const length = JSON.stringify(candidate).length + 16;
@@ -1108,6 +1115,7 @@ function merge(previous, discovery, changes, rows, skeleton, instruction) {
       pending.push({
         path: row.file,
         reason: 'unresolved',
+        observed: observedFingerprint(discovery.baseline.files[row.file]),
         state: existed ? 'existing_unresolved' : 'added_unresolved',
         retryable: true,
       });
@@ -1262,10 +1270,13 @@ function assignmentRequest(skeleton, batch, instruction, update, nearby) {
   }));
   const apiDomains = batch.some(c => c.backend)
     ? (skeleton?.apiDomains ?? []).slice(0, 10).map(({ domain, service }) => ({ domain, service })) : [];
-  const candidates = batch.map(({ previous, ...c }) => ({
-    ...c, ...(previous.length ? { previous: previous.map(p => ({ ...p, id: keyOf(p.id) })) } : {}),
+  const sharedRoot = batch.length > 1 && batch[0].appRoot && batch.every(c => c.appRoot === batch[0].appRoot)
+    ? batch[0].appRoot : undefined;
+  const candidates = batch.map(({ previous, appRoot, ...c }) => ({
+    ...c, ...(!sharedRoot && appRoot ? { appRoot } : {}),
+    ...(previous.length ? { previous: previous.map(p => ({ ...p, id: keyOf(p.id) })) } : {}),
   }));
-  const payload = JSON.stringify({ instruction, skeleton: { nodes: compact, apiDomains }, candidates });
+  const payload = JSON.stringify({ instruction, skeleton: { nodes: compact, apiDomains }, appRoot: sharedRoot, candidates });
   const format = update ? FORMAT + UPDATE_FORMAT_SUFFIX : FORMAT;
   const expand = k => aliases.get(k) ?? k;
   function restore(rows) {
@@ -1357,6 +1368,18 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
     if (changes && !targets.size && !changes.deleted.length && !changes.renamed.length) {
       throw moduleMapError('no_changes', '没有需要应用的变更，请重新检查。', 409);
     }
+    // Retry pending files when explicitly requested on their own. A different
+    // edit must not pay for the same unresolved inputs on every update.
+    const deferred = [];
+    if (update) {
+      for (const item of current.coverage?.uncovered ?? []) {
+        if (item.reason === 'unresolved' && targets.has(item.path)
+          && item.observed === observedFingerprint(discovery.baseline.files[item.path])) deferred.push(item.path);
+      }
+      if (targets.size > deferred.length || changes.deleted.length || changes.renamed.length) {
+        for (const file of deferred) targets.delete(file);
+      } else deferred.length = 0;
+    }
     const prior = groupByFile(update ? current : null);
     const batches = partition(discovery.entries, prior, targets, {
       excerptFiles: new Set(changes?.modified ?? []),
@@ -1423,7 +1446,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
       local: changes ? [...changes.deleted, ...changes.renamed.map(r => r.from + ' → ' + r.to)] : [],
     };
     return {
-      plan, key, current, changes, discovery, instruction, batches, draft, start, next,
+      plan, key, current, changes, discovery, instruction, batches, draft, start, next, deferred,
       skeleton: existingSkeleton, needsSkeleton, globalSummary, backendAvailable, nearby,
     };
   }
@@ -1550,7 +1573,9 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
       const previous = changes ? current : null;
       const skeletonIncomplete = task.needsSkeleton && !skeletonCompleted;
       const partial = skeletonIncomplete || next < batches.length;
-      const data = partial ? null : merge(previous, discovery, changes, rows, skeleton ?? { nodes: [], apiDomains: [] }, task.instruction);
+      const pending = task.deferred.map(file => ({ file, outcome: 'unresolved' }));
+      const data = partial ? null : merge(previous, discovery, changes, rows.concat(pending),
+        skeleton ?? { nodes: [], apiDomains: [] }, task.instruction);
       if (data) {
         if (!changes && !data.nodes.length) throw invalid('所有候选均未产出有效模块节点');
         setProgress(root, { ...progressPatch(), stage: 'verifying', message: '正在核验证据位置' });

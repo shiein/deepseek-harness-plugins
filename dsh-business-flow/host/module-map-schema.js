@@ -391,7 +391,31 @@ function collectNodeEvidence(snapshot, nodeId, nodeById, evidenceById, children)
   return [...byIdentity.values()];
 }
 
-function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children) {
+// The preview RPC names a file, not a route. An explicit file choice is safe
+// only if that file identifies one static page across the entire map.
+function previewFiles(snapshot) {
+  const choices = new Map();
+  if (snapshot.rulesVersion !== MODULE_MAP_RULES_VERSION) return choices;
+  const pending = new Set((snapshot.coverage?.uncovered ?? []).map(entry => entry.path));
+  for (const item of snapshot.evidence ?? []) {
+    for (const page of Array.isArray(item.uiEntries) ? item.uiEntries : []) {
+      if (page?.kind !== 'page') continue;
+      const file = item.file;
+      const key = JSON.stringify([page.name, page.route]);
+      const hash = snapshot.baseline?.files?.[file]?.sha256;
+      if ((choices.has(file) && choices.get(file)?.key !== key) || page.dynamicParams?.length) {
+        choices.set(file, null);
+      } else if (!item.legacyRole && item.role === 'page_entry' && item.status === 'located'
+        && item.verification?.fileExists && page.evidence === 'static' && !pending.has(file)
+        && /^[a-f0-9]{64}$/.test(hash)) {
+        choices.set(file, { key, target: { file, sha256: hash } });
+      } else if (!choices.has(file)) choices.set(file, { key });
+    }
+  }
+  return choices;
+}
+
+function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices) {
   const evidence = collectNodeEvidence(snapshot, node.id, nodeById, evidenceById, children);
   const files = snapshot?.baseline?.files && typeof snapshot.baseline.files === 'object' ? snapshot.baseline.files : {};
   const uiFacts = [];
@@ -449,7 +473,10 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children)
   const ui = hasFrontend ? {
     hasFrontend: true,
     pageCount: pageFacts.length,
-    ...(pageFacts.length ? { pages: pageFacts.map(({sha256, ...page}) => page) } : {}),
+    ...(pageFacts.length ? { pages: pageFacts.map(({sha256, ...page}) => {
+      const target = page.verified && node.kind === 'page' && choices.get(page.file)?.target;
+      return target ? { ...page, previewTarget: target } : page;
+    }) } : {}),
     embedded: uniqueUi.filter(x => x.kind === "embedded_ui").map(({sha256, ...item}) => item),
     embeddedCount: countKind('embedded_ui'),
     panelCount: countKind('panel'),
@@ -484,6 +511,7 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children)
  */
 export function toCompactTree(snapshot) {
   if (!snapshot || typeof snapshot !== 'object') return null;
+  const choices = previewFiles(snapshot);
   const evidenceById = new Map((Array.isArray(snapshot.evidence) ? snapshot.evidence : [])
     .map((item) => [item.id, item]));
   const nodeById = new Map((Array.isArray(snapshot.nodes) ? snapshot.nodes : [])
@@ -513,10 +541,10 @@ export function toCompactTree(snapshot) {
   };
   const nodes = Array.isArray(snapshot.nodes)
     ? snapshot.nodes.map((node) => {
-      const insights = aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children);
+      const insights = aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices);
       const page = insights.ui?.pages?.length === 1 ? insights.ui.pages[0] : null;
-      const hasTarget = node.previewTarget && page?.verified && !page.dynamicParams?.length
-        && page.file === node.previewTarget.file && snapshot.baseline?.files?.[page.file]?.sha256 === node.previewTarget.sha256;
+      const hasTarget = node.previewTarget && page?.previewTarget
+        && page.file === node.previewTarget.file && page.previewTarget.sha256 === node.previewTarget.sha256;
       return {
         id: node.id,
         parentId: node.parentId ?? null,

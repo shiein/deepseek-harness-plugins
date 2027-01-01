@@ -538,10 +538,16 @@ test('two-phase generation keeps a three-level tree, aggregates files, and sends
   const assignmentCalls = f.calls.filter(call => Array.isArray(call.candidates));
   assert.equal(assignmentCalls.length, 1);
   assert.equal(assignmentCalls[0].skeleton.nodes.some(node => node.key === 'dashboard-page'), true);
-  for (const candidate of assignmentCalls[0].candidates) {
+  const clues = assignmentCalls[0].candidates;
+  assert.ok(clues.some(c => c.shortClue?.includes('formatDashboard')));
+  assert.ok(clues.some(c => !c.shortClue), 'omit a clue that only repeats the file and role');
+  for (const candidate of clues) {
     assert.equal('excerpt' in candidate, false);
-    assert.equal(typeof candidate.shortClue, 'string');
-    assert.ok(candidate.shortClue.length <= 160);
+    assert.ok(candidate.file && candidate.role);
+    if (candidate.shortClue) {
+      assert.ok(candidate.shortClue.length <= 112);
+      assert.doesNotMatch(candidate.shortClue, /角色:|^文件:/);
+    }
   }
 });
 
@@ -916,4 +922,27 @@ test('a thousand pages retain distinct entry directories and leave room for back
   assert.ok(JSON.stringify(mixed).length <= 18000);
   assert.ok(mixed.keyEntries.some(row => row.backend && row.file === 'server/payments.go'));
   assert.ok(mixed.keyEntries.some(row => row.role === 'page_entry'));
+});
+
+test('other edits do not resend unchanged unresolved inputs or advance their baseline', async t => {
+  const f = await project(t);
+  await f.build();
+  const before = (await f.read()).baseline.files['views/Live.vue'];
+  await f.put('views/Live.vue', '<template>Pending</template>');
+  await f.put('views/Added.vue', '<template>New</template>');
+  f.fixture.response = ({ id }) => ({ id, outcome: 'unresolved' });
+  await f.update();
+  await f.put('views/Playback.vue', '<template>Playback</template>');
+  f.fixture.response = ({ id }) => ({ id, outcome: 'no_op' });
+  const { snapshot } = await f.update();
+  assert.deepEqual(f.calls.at(-1).candidates.map(c => c.file), ['views/Playback.vue']);
+  assert.equal(snapshot.coverage.uncovered.filter(u => u.reason === 'unresolved').length, 2);
+  assert.equal(snapshot.baseline.files['views/Added.vue'], undefined);
+  assert.deepEqual(snapshot.baseline.files['views/Live.vue'], before);
+  await f.put('views/Live.vue', '<template>Fixed</template>');
+  await f.update();
+  assert.deepEqual(f.calls.at(-1).candidates.map(c => c.file), ['views/Live.vue']);
+  await f.update();
+  assert.deepEqual(f.calls.at(-1).candidates.map(c => c.file), ['views/Added.vue']);
+  assert.deepEqual((await f.check()).added, []);
 });

@@ -17,6 +17,7 @@ import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { isLoopbackRequest } from './host/loopback.js';
 import { createModuleMapRoutes } from './host/module-map-router.js';
+import { createModuleMapStore } from './host/module-map-store.js';
 
 /** Hard dependency: the browser HTTP carrier that serves the Web GUI this page renders in. */
 export const inject = ['webServer'];
@@ -1323,6 +1324,109 @@ async function handleOpenFile(body) {
   return { opened: rel };
 }
 
+function projectDisplayName(path) {
+  const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : String(path || '');
+}
+
+async function existingRealDirectory(path) {
+  try {
+    const real = await realpath(path);
+    const info = await stat(real);
+    if (!info.isDirectory()) return { exists: false, path, reason: 'not_directory' };
+    return { exists: true, path: real, reason: '' };
+  } catch {
+    return { exists: false, path, reason: 'missing' };
+  }
+}
+
+/**
+ * Metadata-only union of flow history and module-map storage. Graphs, business text, grouping
+ * instructions, scan rows and source clues deliberately stay in their owner endpoints; this list
+ * carries only the ids/counts needed to reopen those endpoints without a model call.
+ */
+async function handleProjectsGet(moduleStore) {
+  const errors = [];
+  const merged = new Map();
+  const directoryCache = new Map();
+  const checkDirectory = async (path) => {
+    if (!directoryCache.has(path)) directoryCache.set(path, await existingRealDirectory(path));
+    return directoryCache.get(path);
+  };
+  const bucketFor = (key, path) => {
+    if (!merged.has(key)) {
+      merged.set(key, {
+        path, name: projectDisplayName(path), exists: false, unavailable: '', latestAt: 0,
+        latestFlowId: null, flowCount: 0, mapCount: 0, draftCount: 0, types: [],
+        latestFlowAt: 0, latestModuleAt: 0,
+      });
+    }
+    return merged.get(key);
+  };
+  const finish = (bucket) => {
+    bucket.types = [
+      ...(bucket.flowCount > 0 ? ['flow'] : []),
+      ...(bucket.mapCount > 0 ? ['module'] : []),
+      ...(bucket.draftCount > 0 ? ['draft'] : []),
+    ];
+    return bucket;
+  };
+
+  let historyEntries = [];
+  try {
+    const state = await withHistory(readHistoryState);
+    historyEntries = state.entries;
+    if (state.unreadable.length) {
+      errors.push({ source: 'history', code: 'corrupt_entries', message: `${state.unreadable.length} unreadable history record(s) skipped` });
+    }
+  } catch (error) {
+    errors.push({ source: 'history', code: 'unreadable', message: error.message });
+  }
+  for (const entry of historyEntries) {
+    if (typeof entry.projectPath !== 'string' || entry.projectPath.trim() === '') continue;
+    const absolute = resolve(entry.projectPath);
+    const info = await checkDirectory(absolute);
+    const key = info.exists ? `real:${info.path}` : `missing:${absolute}`;
+    const bucket = bucketFor(key, info.exists ? info.path : absolute);
+    bucket.exists = bucket.exists || info.exists;
+    if (!info.exists && bucket.unavailable === '') bucket.unavailable = info.reason;
+    bucket.flowCount++;
+    const at = Number(entry.at) || 0;
+    if (at >= bucket.latestFlowAt && typeof entry.id === 'string') bucket.latestFlowId = entry.id;
+    bucket.latestFlowAt = Math.max(bucket.latestFlowAt, at);
+    bucket.latestAt = Math.max(bucket.latestAt, at);
+  }
+
+  let stored = { projects: [], corruptCount: 0 };
+  try {
+    if (typeof moduleStore?.listStoredProjects === 'function') stored = await moduleStore.listStoredProjects();
+  } catch (error) {
+    errors.push({ source: 'modules', code: 'unreadable', message: error.message });
+  }
+  if (stored.corruptCount > 0) {
+    errors.push({ source: 'modules', code: 'corrupt_entries', message: `${stored.corruptCount} unreadable module map record(s) skipped` });
+  }
+  for (const row of stored.projects ?? []) {
+    if (typeof row.realRoot !== 'string' || row.realRoot === '') continue;
+    const info = await checkDirectory(row.realRoot);
+    const rootChanged = info.exists && info.path !== row.realRoot;
+    const usable = info.exists && !rootChanged;
+    const key = usable ? `real:${info.path}` : `missing:${row.realRoot}`;
+    const bucket = bucketFor(key, usable ? info.path : row.realRoot);
+    bucket.exists = bucket.exists || usable;
+    if (!usable && bucket.unavailable === '') bucket.unavailable = rootChanged ? 'root_changed' : info.reason;
+    bucket.mapCount += row.mapCount ?? 0;
+    bucket.draftCount += row.draftCount ?? 0;
+    const at = Date.parse(row.updatedAt || '') || 0;
+    bucket.latestModuleAt = Math.max(bucket.latestModuleAt, at);
+    bucket.latestAt = Math.max(bucket.latestAt, at);
+  }
+
+  const projects = [...merged.values()].map(finish)
+    .sort((a, b) => b.latestAt - a.latestAt || a.path.localeCompare(b.path));
+  return { projects, errors };
+}
+
 function handlePing(ctx) {
   let configured = false;
   let provider = '';
@@ -1378,10 +1482,13 @@ async function readJsonBody(request, limit = MAX_BODY_BYTES) {
 export function apply(ctx, options = {}) {
   /** sessionId → live analysis Session, oldest use first. */
   const liveSessions = new Map();
+  const moduleMapDeps = options?.moduleMapDeps ?? {};
+  const moduleStore = moduleMapDeps.store ?? createModuleMapStore(moduleMapDeps.storeDeps);
   // One route per path: the carrier keys exact routes by path, so methods are
   // dispatched inside the handler instead of registering the path again.
   const ROUTES = [
     ['/ping', ['GET'], async () => handlePing(ctx)],
+    ['/projects', ['GET'], async () => handleProjectsGet(moduleStore)],
     ['/analyze', ['POST'], async (body, signal) => handleAnalyze(ctx, liveSessions, body, signal)],
     ['/draft', ['POST'], async (body, signal) => handleDraft(ctx, liveSessions, body, signal)],
     ['/history', ['GET'], async () => handleHistoryGet()],
@@ -1396,7 +1503,8 @@ export function apply(ctx, options = {}) {
       openFile: handleOpenFile,
       isSecretFile,
       redactSecrets,
-      ...options?.moduleMapDeps,
+      ...moduleMapDeps,
+      store: moduleStore,
     }),
   ];
 

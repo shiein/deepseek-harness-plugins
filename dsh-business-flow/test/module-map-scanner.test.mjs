@@ -481,3 +481,29 @@ test('local SVN revision metadata is advisory and a different repository UUID bl
   uuid = 'bbb';
   assert.equal((await scanner.checkChanges(root, original.baseline, { snapshot: original })).identityConflict, true);
 });
+
+test('skip fingerprinted dist outputs without false deletions while retaining source and deep packages', async () => {
+  const root = await makeProject();
+  const scanner = createModuleMapScanner();
+  const deep = 'backend/src/main/java/com/example/product/modules/payroll/services/impl/daily/status/Payroll.java';
+  await mkdir(join(root, deep, '..'), { recursive: true });
+  await writeFile(join(root, deep), 'class Payroll {}');
+  for (const dir of ['web/preview-dist', 'client-dist']) {
+    await mkdir(join(root, dir, 'assets'), { recursive: true });
+    await writeFile(join(root, dir, 'index.html'), '<html></html>');
+  }
+  const before = await scanner.discover(root);
+  assert.ok(before.entries.some(e => e.file === deep));
+  assert.equal(before.scanState, 'complete');
+  await writeFile(join(root, 'client-dist/Source.vue'), '<template>Source</template>');
+  for (const dir of ['web/preview-dist', 'client-dist']) {
+    await writeFile(join(root, dir, 'assets/chunk-abC_1234.js'), '/* bundle */');
+  }
+  const report = await scanner.checkChanges(root, before.baseline);
+  assert.equal(report.discovery.filteredStats.generated, 2);
+  assert.deepEqual(report.deleted, []);
+  assert.ok(report.added.includes('client-dist/Source.vue'));
+  assert.ok(!report.discovery.entries.some(e => e.file.startsWith('web/preview-dist/')));
+  const limited = await scanner.discover(root, { maxDepth: 12 });
+  assert.ok(limited.uncovered.some(x => x.reason === 'max_depth_exceeded'));
+});
