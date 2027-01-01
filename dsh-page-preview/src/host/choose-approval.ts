@@ -19,7 +19,9 @@ export function chooseApprovalTurn(ctx: Context) {
     resolve: (result: ExecutionApprovalResult) => void
     reject: (error: unknown) => void
   }>()
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+  // Install at submission time, after the Host's own prepended reminder hooks.
+  const intercept = (id: string) => ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    if (!messages.some(message => message.id === id)) return next()
     const choices = messages.filter(message => message.source.kind === 'dsh-preview-choice')
     if (!choices.length) return next()
     for (const message of choices) {
@@ -35,7 +37,7 @@ export function chooseApprovalTurn(ctx: Context) {
     const result = await next()
     if (result.kind === 'reject') return result
     return { ...result, messages: result.messages.filter(message => message.source.kind !== 'dsh-preview-choice') }
-  })
+  }, { prepend: true })
 
   return async (exec: ToolRunContext, approve: Approve): Promise<ExecutionApprovalResult> => {
     const { agent, signal } = exec
@@ -51,8 +53,10 @@ export function chooseApprovalTurn(ctx: Context) {
       }
       signal.addEventListener('abort', abort, { once: true })
       pending.set(message.id, { exec, approve, resolve, reject })
+      const off = intercept(message.id)
       try { agent.followup(message) }
       catch (error) {
+        off()
         pending.delete(message.id)
         signal.removeEventListener('abort', abort)
         reject(error)
@@ -61,7 +65,7 @@ export function chooseApprovalTurn(ctx: Context) {
       void agent.whenIdle().then(() => {
         if (pending.delete(message.id)) resolve({ outcome: 'unavailable' })
       }, error => { pending.delete(message.id); reject(error) })
-        .finally(() => signal.removeEventListener('abort', abort))
+        .finally(() => { off(); signal.removeEventListener('abort', abort) })
     })
   }
 }

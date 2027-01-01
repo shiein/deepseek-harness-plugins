@@ -31,7 +31,7 @@ export const previewPlanSchema = z.strictObject({
 const ids = { requestId: text, previewId: text, ownerSessionId: text }
 const schema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('start'), ...ids, plan: previewPlanSchema, workspaceRoot: text,
-    configFile: text.exactOptional(), preserveActive: z.literal(true).exactOptional(),
+    configFile: text.exactOptional(), preserveActive: z.union([z.literal(true), z.literal('mapped')]).exactOptional(),
     approval: z.strictObject({ fingerprint: z.string().regex(/^[a-f0-9]{64}$/) }).exactOptional() }),
   z.strictObject({ type: z.literal('status'), requestId: text, ownerSessionId: text, previewId: text.exactOptional() }),
   z.strictObject({ type: z.literal('stop'), ...ids }),

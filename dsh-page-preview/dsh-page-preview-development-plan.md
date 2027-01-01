@@ -196,6 +196,8 @@ flowchart TD
 | R7 候选审批 | 锁定版 0.4.0-rc.1 的 Agent Loop 和 ApprovalService 本地实测。仅需询问时为同一 Agent 排入空 followup，在 agent/pre-step 完成审批并消费消息。拒绝、取消和批准期间改源均未启动预览，模型调用为零。桌面弹窗未验收。 |
 | 面板 | 对照新版 Browser 源码，将槽位注册的清理函数交给 `scope.effect`。构建产物在模拟客户端服务下核对了五个 Remote 描述符、挂载和卸载。新版桌面 UI 未实测。 |
 | Client 启动 | 对照 `0.4.0-rc.1` 类型和 `tests/unit/client-apply.test.ts`。挂载 Remote 后注入 `remote.pagePreview`，按 `sidebarRight.mounted` 的会话 ID 跟随。自动展示和面板共享订阅，启动无需等待 `sessions.refresh()`。开发探针调用 `openSession` 的历史要求仍限于该探针。 |
+| 模块地图联调 | 在安装版 `0.4.0-rc.2` 的隔离 Web profile 实测。每次提交预览消息时以 `prepend` 注册该消息的预处理，在注入时间提醒前消费专用轮次，空闲后释放监听。若没有 Browser 页签，自动展示「页面预览」面板，用户点击本机 URL 打开新标签页。未修改 CSP。 |
+| Host 启动 | 面板选页和模块地图请求共用 `src/shared/panel-requests.ts`。Host 仅从 Client 导入类型，构建清理后仍可独立加载。 |
 | Windows | Node 24.22.3 下通过插件入口调用静态预览，HTTP 返回样本内容并可停止。实测端口归属使用系统 `netstat.exe -ano` 的数字端点和 PID，静态服务另核对 nonce。 |
 
 2026-11-09 依赖升至 `0.2.2-rc.1`（`cordis ~4.1.0`），与桌面版一致。`src/` 无需改动，类型检查通过；变化在宿主组合：`ToolRuntime.execute` 改为批处理入口，工具执行器（`dsh-tool-executor-native`）和 `ApprovalService` 依赖的 `sessionProjections` 成为独立服务，桌面版自带，测试组合经 `tests/support/execute-tool.ts` 接入官方实现。全量测试通过，桌面版实机待验证。
@@ -903,6 +905,8 @@ JSON 指纹的键顺序使用与 locale 无关的字典序；Host 与 Runner 的
 
 ### 9.2 状态与所有权
 
+模块地图显式选页的 Runner 启动请求使用 `preserveActive: "mapped"`。在工作区串行检查中，仅同一 owner 的模块地图预览可以切换到下一页。普通自动打开仍使用 `true`，保留全部活动预览。手动打开复用同一预览后，模块地图不再拥有自动切页资格。任何清理失败都继续阻断替换。
+
 R7 按 owner 管理打开进度、歧义候选与取消，新显式请求取消前一打开等待并替换旧候选，自动跟随不能抢占进行中的显式请求。候选状态不落盘，随 owner、工作区、120 秒有效期、来源指纹和请求代次复核；重复点击幂等。presentation 是当前文档挂载后的独立内容观察，不提升 readiness、verification 或 freshness。复用原有 URL、文档序号、切页及场景失效机制。
 
 同一会话内的 Vite 隔离预览可在执行批准、配置、场景、工具链和就绪条件等相容时复用 Worker 切页。
@@ -1209,6 +1213,7 @@ React 一行和 Tier 2 冒烟不阻塞首个可用里程碑。这些是有限代
 | 操作或条件 | 预期结果 |
 | --- | --- |
 | 模块地图指定页面、跨项目、指纹过期、取消及动态路由缺参 | 仅当前项目匹配成功的明确页面可进入离线预览，其他情况不调用 Runner 或模型，见 `tests/unit/mapped-page.test.mjs` |
+| Host 产物完整性 | `scripts/build-client.mjs` 清理 Client 中间文件后导入 `lib/index.js` 并验证 `apply`，运行时依赖丢失即构建失败。 |
 | R7 软登录、强制登录、改名与更换响应包装 | 真实页面显示姓名、角色和五条数据，撤回后可观察阻塞，额外写操作不匹配 |
 | R7 路由参数与查询、热切页、取消 | 复核真实叶子与路由参数，不使用前页正文或跨 owner 进度 |
 | R7 标题补查达限与错误摘要 | 不自动打开局部匹配，编译错误不被等待提示挤掉，不把完整页面和配置片段发给模型 |

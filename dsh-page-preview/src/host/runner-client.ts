@@ -102,7 +102,7 @@ export class RunnerClient {
   async start(
     previewId: string, plan: PreviewPlan, workspaceRoot: string,
     options: { ownerSessionId: string; configFile?: string; approvalFingerprint?: string
-      signal?: AbortSignal; preserveActive?: true },
+      signal?: AbortSignal; preserveActive?: true | 'mapped' },
   ): Promise<RunnerReply> {
     if (this.closed) throw new Error('Runner client is disposed')
     if (!options.ownerSessionId) throw new Error('Validated caller session ID is required')
@@ -117,7 +117,7 @@ export class RunnerClient {
       const request: RunnerRequest = {
         type: 'start', previewId, plan: prepared, workspaceRoot: root,
         ownerSessionId: options.ownerSessionId,
-        ...(options.preserveActive ? { preserveActive: true } : {}),
+        ...(options.preserveActive ? { preserveActive: options.preserveActive } : {}),
         ...(options.configFile === undefined ? {} : { configFile: options.configFile }),
         ...(options.approvalFingerprint === undefined
           ? {}

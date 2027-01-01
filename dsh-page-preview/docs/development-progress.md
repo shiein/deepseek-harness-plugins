@@ -4,6 +4,8 @@
 
 **写法约定：**每项只写一行状态加证据链接。详细的完成说明写进提交信息或 `docs/progress-log.md`，不要再在本文件里写长段落。
 
+- 2027-01-01 隔离 DSH Web 实测模块地图连续选页，见[空轮次回归](../tests/unit/mapped-page.test.mjs)和[预览所有权](../tests/unit/runner-workspace.test.ts)。
+- 2027-01-01 修复清理 Client 中间文件后 Host 无法启动的问题。[构建脚本](../scripts/build-client.mjs)现在直接加载产物并验证插件入口。
 - 2026-12-31 模块地图按已核实文件启动离线预览，[真实轮次回归](../tests/unit/mapped-page.test.mjs)已通过，桌面宿主联调待验收。
 - 2026-12-31 R7 首批 Vue 3 + Vite 离线预览默认关闭，[本地验证和未验收项](evidence/2026-12-31-r7.md)，[后续阶段](r7-preview-design.md#9-迁移顺序与退出条件)。
 - 2026-12-31 R7 支持侧栏选择同名页面和 Vue 3 `onMounted` 列表 GET、分页 POST 模拟。见[审批、渲染与回归证据](evidence/2026-12-31-r7.md)。

@@ -42,7 +42,7 @@ export interface RunnerReply {
 export type HostToRunner =
   // approval 携带本次用户批准的执行项指纹（R2-1）：Runner 执行前与当前指纹核对，批准不落盘。
   | { type: 'start'; requestId: string; previewId: string; ownerSessionId: string; plan: PreviewPlan;
-      workspaceRoot: string; preserveActive?: true; configFile?: string; approval?: { fingerprint: string } }
+      workspaceRoot: string; preserveActive?: true | 'mapped'; configFile?: string; approval?: { fingerprint: string } }
   | { type: 'status'; requestId: string; ownerSessionId: string; previewId?: string }
   // R3-2：scenario 省略=重读当前场景数据（预览未选场景则纯文档重载）；给出=切换场景。
   | { type: 'refresh'; requestId: string; previewId: string; ownerSessionId: string

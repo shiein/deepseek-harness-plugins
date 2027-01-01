@@ -41,4 +41,7 @@ await writeFile(root + 'lib/typert.remote-client.js',
 for (const name of await readdir(root + 'lib', { recursive: true })) {
   if (name.endsWith('.js.map') || /^client[\\/].*\.js$/.test(name)) await unlink(root + 'lib/' + name)
 }
-console.log('Client bundle and wire descriptors built; client requires: ' + JSON.stringify(requires))
+// Import the actual entry after cleanup. Source tests cannot detect runtime imports of deleted client files.
+const host = await import(new URL('../lib/index.js', import.meta.url))
+if (typeof host.apply !== 'function') throw new Error('Built Host entry is missing apply()')
+console.log('Host import verified. Client bundle and wire descriptors built; client requires: ' + JSON.stringify(requires))

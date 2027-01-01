@@ -58,7 +58,7 @@ import type { ImpactResult } from '../core/impact/types.ts'
 import { DEFAULT_TRIGGER_MODE, decideTrigger } from './trigger.ts'
 import type { TriggerMode } from './trigger.ts'
 import { MISSING_DATA_DIR_HINT, RunnerClientError } from './runner-client.ts'
-import { panelChooseRequestSchema } from '../client/protocol.ts'
+import { panelChooseRequestSchema } from '../shared/panel-requests.ts'
 import type {
   Catalog,
   PanelChooseRequest,
@@ -460,7 +460,8 @@ export class SessionRegistry {
     return result
   }
 
-  async open(args: OpenArgs, exec: ToolRunContext, catalog = false, automatic = false): Promise<OpenResult> {
+  async open(args: OpenArgs, exec: ToolRunContext, catalog = false,
+    automatic: boolean | 'mapped' = false): Promise<OpenResult> {
     const started = performance.now()
     const timing: OpenTiming = { totalMs: 0 }
     if (this.r7 && (args.writeSetupTo !== undefined || args.strategy === 'project' || args.strategy === 'attach')) {
@@ -474,7 +475,7 @@ export class SessionRegistry {
   }
 
   private async openOffline(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    automatic: boolean, continuation?: PendingSelection): Promise<OpenResult> {
+    automatic: boolean | 'mapped', continuation?: PendingSelection): Promise<OpenResult> {
     let caller: PreviewCaller
     try { caller = await this.caller(exec) }
     catch (error) { return this.failure(error, 'resolve', exec) }
@@ -561,7 +562,7 @@ export class SessionRegistry {
   }
 
   private async openAttempt(args: OpenArgs, exec: ToolRunContext, timing: OpenTiming,
-    catalog: boolean, automatic: boolean, stage?: (value: PendingRequest['stage']) => void,
+    catalog: boolean, automatic: boolean | 'mapped', stage?: (value: PendingRequest['stage']) => void,
     continuation?: PendingSelection): Promise<OpenResult> {
     const limit = (result: OpenResult) => truncateDiagnostics(result, this.r7)
     const preflightStarted = performance.now()
@@ -725,7 +726,7 @@ export class SessionRegistry {
       exec.signal.throwIfAborted()
       const reply = await this.runner.start(randomUUID(), plan, caller.workspaceRoot, {
         ownerSessionId: caller.ownerSessionId, signal: exec.signal,
-        ...(automatic ? { preserveActive: true } : {}),
+        ...(automatic ? { preserveActive: automatic } : {}),
         ...(approvedFingerprint === undefined ? {} : { approvalFingerprint: approvedFingerprint }),
       })
       timing.runnerRequestMs = Math.round(performance.now() - runnerStarted)
@@ -1358,7 +1359,8 @@ export class SessionRegistry {
    * 载体）；缺失时退回 {id, session} 最小身份。signal 是面板取消与超时上限的并集。
    */
   async panelOpen(session: Session, request: PanelSuggestionOpen,
-    agent?: { id: string; session: Session }, signal?: AbortSignal, automatic = false): Promise<PanelOpenReply> {
+    agent?: { id: string; session: Session }, signal?: AbortSignal,
+    automatic: boolean | 'mapped' = false): Promise<PanelOpenReply> {
     let target: unknown
     try { target = JSON.parse(request.target) } catch {
       return { status: 'error', diagnostics: [
@@ -1392,7 +1394,7 @@ export class SessionRegistry {
       const result = await this.open({
         projectId: request.projectId, target, waitFor: 'mount',
         ...(request.scenario ? { scenario: request.scenario } : {}),
-      }, exec, automatic || request.catalog, automatic)
+      }, exec, Boolean(automatic) || request.catalog, automatic)
       return {
         status: result.status === 'busy' ? 'busy' : result.status,
         ...(result.preview === undefined ? {} : {

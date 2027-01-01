@@ -1,8 +1,11 @@
 /** Host↔Client 预览面板协议（方案 §4.3、§10）：zod schema 同时提供 TS 类型和两端严格编解码。 */
+import { mappedPageSchema, panelChooseRequestSchema } from '../shared/panel-requests.ts'
 import { offlineSchema, variantSchema } from '../shared/offline.ts'
 import { z } from 'zod'
 import { createTypertRemoteInfo } from '@deepseek-ai/dsh-typert-protocol/remote-info'
 import type { RemoteResult, RemoteStreamHandle, TypertRemoteCodecSpec, TypertRemoteSpec } from '@deepseek-ai/dsh-typert-protocol'
+
+export { mappedPageSchema, panelChooseRequestSchema }
 
 /** 面板只回传同一调用者经 status/stop 即可看到的字段；诊断信息带 code/phase，不回传命令、参数或环境值。 */
 export const panelDiagnosticSchema = z.strictObject({
@@ -99,10 +102,6 @@ export const pendingRequestSchema = z.strictObject({
   expiresAt: z.int().nonnegative().exactOptional(),
 })
 export type PendingRequest = z.infer<typeof pendingRequestSchema>
-export const panelChooseRequestSchema = z.strictObject({
-  requestId: z.uuid(),
-  candidateId: z.string().min(1).max(64),
-})
 export type PanelChooseRequest = z.infer<typeof panelChooseRequestSchema>
 export const panelSnapshotSchema = z.strictObject({
   pendingRequest: pendingRequestSchema.exactOptional(),
@@ -127,12 +126,6 @@ export const panelOpenReplySchema = z.strictObject({
   state: z.string().min(1).max(32).exactOptional(),
   url: z.url().exactOptional(),
   diagnostics: z.array(panelDiagnosticSchema).max(16),
-})
-// 模块地图只允许已核实的工作区相对页面文件，禁止传入任意 OpenArgs。
-export const mappedPageSchema = z.strictObject({
-  expectedRealRoot: z.string().min(1).max(4096),
-  file: z.string().min(1).max(2048),
-  sha256: z.string().regex(/^[a-f0-9]{64}$/),
 })
 export const mappedReplySchema = panelOpenReplySchema.extend({
   status: z.enum([...panelOpenReplySchema.shape.status.options,

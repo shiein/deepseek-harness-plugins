@@ -179,11 +179,29 @@ export async function apply(ctx: Context): Promise<void> {
     const v2 = typeof remote.followV2 === 'function'
     if (!v2) scope.logger.error('Preview progress unavailable. Host supports only pagePreview/follow.')
     const follow = shareFollow({ follow: (id, signal) => v2 ? remote.followV2(id, signal) : remote.follow(id, signal) })
+    // Web profiles can omit the desktop Browser tab. Reveal the preview panel
+    // there and let the user open the loopback document in a top-level tab.
+    function present(url: string, automatic: boolean) {
+      if (scope.sidebarRightTabs.get('browser')) {
+        scope.sidebarRight.openTab('browser', { params: { url } })
+        return
+      }
+      if (automatic) {
+        scope.sidebarRight.openTab('page-preview')
+        return
+      }
+      const local = new URL(url)
+      if (local.protocol !== 'http:' || !['localhost', '127.0.0.1', '[::1]'].includes(local.hostname)
+        || local.username || local.password || !local.port) throw new Error('Expected a local preview URL')
+      const browser = globalThis as { open?: (href: string, target: string, features: string) => unknown }
+      if (!browser.open) throw new Error('Browser window unavailable')
+      browser.open(local.href, '_blank', 'noopener,noreferrer')
+    }
     // 屏幕上会话新开的预览自动在 DSH Browser 页签展示（浏览器加载后回传挂载证据，open 据此等待）。
     scope.effect(() => startAutoOpen({
       mounted: scope.sidebarRight.mounted,
       follow,
-      open: url => scope.sidebarRight.openTab('browser', { params: { url } }),
+      open: url => present(url, true),
       report: error => scope.logger.error('page-preview auto-open stream failed: ' + String(error)),
     }), 'page-preview.auto-open')
     scope.effect(() => scope.slots.inject('sidebar.right.pane.tab', () => scope.slots.register({
@@ -191,7 +209,7 @@ export async function apply(ctx: Context): Promise<void> {
       key: 'dsh-page-preview',
       locale: namespace,
       inject: (sessionId: string) => createPanelController(scope.remote.pagePreview, sessionId,
-        url => scope.sidebarRight.openTab('browser', { params: { url } }), follow),
+        url => present(url, false), follow),
     }, PreviewPanel)), 'page-preview.panel')
   })
 }

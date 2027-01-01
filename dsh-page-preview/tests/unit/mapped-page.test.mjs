@@ -42,7 +42,7 @@ test('mapped page rejects stale or foreign evidence and uses an idle, followed t
       assert.equal(session, agent.session)
       assert.equal(agent.status, 'running')
       assert.equal(owner, agent)
-      assert.equal(preserve, true)
+      assert.equal(preserve, 'mapped')
       assert.equal(selected.catalog, true)
       assert.deepEqual(JSON.parse(selected.target), { kind: 'file', path: file })
       signal.throwIfAborted()
@@ -50,6 +50,15 @@ test('mapped page rejects stale or foreign evidence and uses an idle, followed t
       return { status: 'ok', diagnostics: [] }
     },
   })
+  // DSH RC.2's time-context middleware appends a reminder even to an empty decision.
+  ctx.on('agent/pre-step', async (_, next) => {
+    const result = await next()
+    if (result.kind === 'reject' || result.messages.length) return result
+    const { createUserMessage } = await import('@deepseek-ai/dsh-llm')
+    return { ...result, messages: [createUserMessage({
+      content: [{ type: 'text', text: 'context reminder' }], source: { kind: 'user' },
+    })] }
+  }, { prepend: true })
   const check = async (overrides, status) => {
     const result = await panel.openMappedPage(agent.id, { ...request, ...overrides }, AbortSignal.timeout(5000))
     assert.equal(result.status, status)

@@ -27,6 +27,7 @@ test('client apply reaches remote.pagePreview only through the injected scope an
   const calls: string[] = []
   const disposers: Array<() => void> = []
   const followed: string[] = []
+  const opened: string[] = []
   let mountedListener: (() => void) | undefined
   const remote = {
     async $mount() { calls.push('mount') },
@@ -36,18 +37,21 @@ test('client apply reaches remote.pagePreview only through the injected scope an
     pagePreview: {
       follow(sessionId: string) {
         followed.push(sessionId)
-        return { dispose() {}, async *[Symbol.asyncIterator]() {} }
+        return { dispose() {}, async *[Symbol.asyncIterator]() {
+          yield { previews: [] }
+          yield { previews: [{ previewId: 'p', state: 'reachable', url: 'http://127.0.0.1:8080/' }] }
+        } }
       },
       async stop() { return { ok: true } },
     },
   }
   const sidebarRight = {
     mounted: { getSnapshot: () => 'S1', subscribe: (fn: () => void) => { mountedListener = fn; return () => {} } },
-    openTab() {},
+    openTab(kind: string) { opened.push(kind) },
   }
   const base = {
     locale: { bind: () => (key: string) => key, register: () => () => {} },
-    sidebarRightTabs: { register: () => () => {} },
+    sidebarRightTabs: { register: () => () => {}, get: () => undefined },
     slots: { inject: () => () => {}, register: () => () => {} },
     sidebarRight,
     logger: { error() {} },
@@ -68,5 +72,7 @@ test('client apply reaches remote.pagePreview only through the injected scope an
   assert.deepEqual(calls, ['mount', 'inject:remote.pagePreview'])
   assert.deepEqual(followed, ['S1'], 'auto-open follows the on-screen session through the scope')
   assert.ok(mountedListener, 'auto-open subscribes to on-screen session changes')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(opened, ['page-preview'], 'web profiles without Browser still reveal the preview panel')
   for (const dispose of disposers) dispose()
 })

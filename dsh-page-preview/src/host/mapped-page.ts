@@ -9,7 +9,7 @@ import type { CommandInvocation } from '@deepseek-ai/dsh-commands'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import type { Session } from '@deepseek-ai/dsh-session'
 import type { MappedPage, MappedReply, PanelSuggestionOpen } from '../client/protocol.ts'
-import { mappedPageSchema } from '../client/protocol.ts'
+import { mappedPageSchema } from '../shared/panel-requests.ts'
 import { resolveProjectPath } from '../shared/config/paths.ts'
 import { resolvePreviewCaller } from './caller.ts'
 import type { SessionRegistry } from './session-registry.ts'
@@ -67,7 +67,11 @@ async function targetFor(registry: SessionRegistry, session: Session, request: M
 export function mappedPageOpener(ctx: Context, registry: SessionRegistry)
   : (session: Session, request: MappedPage, signal?: AbortSignal) => Promise<MappedReply> {
   const pending = new Map<string, Pending>()
-  ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+  // Consume preview-only turns before context providers can turn an empty
+  // decision into an LLM request. Mixed turns still run the normal chain.
+  // Install at submission time, after the Host's own prepended reminder hooks.
+  const intercept = (id: string) => ctx.on('agent/pre-step', async ({ agent, messages, signal }, next) => {
+    if (!messages.some(message => message.id === id)) return next()
     const commands = messages.filter(m => m.source.kind === 'dsh-mapped-page')
     if (!commands.length) return next()
     for (const message of commands) {
@@ -81,15 +85,15 @@ export function mappedPageOpener(ctx: Context, registry: SessionRegistry)
         if ('status' in target) { task.finish(target); continue }
         cancel.throwIfAborted()
         if (!registry.hasFollower(agent.session.id)) { task.finish(reply('panel_unavailable')); continue }
-        // automatic 同时强制离线目录策略、保留已有预览，且不取消正在启动的 R7 请求。
-        task.finish(await registry.panelOpen(agent.session, target, agent, cancel, true))
+        // 仅允许切换同会话的模块地图预览，保留手动预览、其他会话及正在启动的 R7 请求。
+        task.finish(await registry.panelOpen(agent.session, target, agent, cancel, 'mapped'))
       } catch (error) { task.reject(error) }
     }
     if (messages.length === commands.length) return { kind: 'enter', messages: [] }
     const result = await next()
     if (result.kind === 'reject') return result
     return { ...result, messages: result.messages.filter(m => m.source.kind !== 'dsh-mapped-page') }
-  })
+  }, { prepend: true })
 
   return async (session: Session, request: MappedPage, signal = new AbortController().signal): Promise<MappedReply> => {
     signal.throwIfAborted()
@@ -114,8 +118,10 @@ export function mappedPageOpener(ctx: Context, registry: SessionRegistry)
       }
       signal.addEventListener('abort', abort, { once: true })
       pending.set(message.id, { agent, request, signal, finish, reject })
+      const off = intercept(message.id)
       try { agent.followup(message) }
       catch (error) {
+        off()
         pending.delete(message.id)
         signal.removeEventListener('abort', abort)
         reject(error)
@@ -124,7 +130,7 @@ export function mappedPageOpener(ctx: Context, registry: SessionRegistry)
       void agent.whenIdle().then(() => {
         if (pending.delete(message.id)) finish(reply('session_busy'))
       }, error => { pending.delete(message.id); reject(error) })
-        .finally(() => signal.removeEventListener('abort', abort))
+        .finally(() => { off(); signal.removeEventListener('abort', abort) })
     })
   }
 }

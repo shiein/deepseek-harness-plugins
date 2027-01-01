@@ -19,6 +19,7 @@ export type WorkspaceOpenResult =
   | { kind: 'not-found' | 'closed' }
 
 export interface Entry {
+  mapped: boolean
   ownerSessionId: string
   session: RunnerSession
   started: Promise<void>
@@ -46,7 +47,7 @@ export class RunnerWorkspace {
   }
 
   open(previewId: string, plan: PreviewPlan, adapter: Parameters<RunnerSession['start']>[0],
-    context: SessionContext, signal?: AbortSignal, preserveActive = false,
+    context: SessionContext, signal?: AbortSignal, preserveActive: boolean | 'mapped' = false,
     approvalFingerprint?: string): Promise<WorkspaceOpenResult> {
     return this.mutate(async () => {
       if (this.closing) return { kind: 'closed' }
@@ -69,15 +70,20 @@ export class RunnerWorkspace {
       const active = [...this.entries.values()].find(entry => !['failed', 'stopped'].includes(entry.session.state))
       let takenOver: string | undefined
       if (active) {
-        if (preserveActive || active.session.state === 'cleanup_failed') return { kind: 'busy', occupant: active }
         const sameOwner = active.ownerSessionId === context.ownerSessionId
+        const switchMap = preserveActive === 'mapped' && sameOwner && active.mapped
+        if ((preserveActive && !switchMap) || active.session.state === 'cleanup_failed') {
+          return { kind: 'busy', occupant: active }
+        }
         if (sameOwner && isDeepStrictEqual(active.session.plan, plan)) {
+          active.mapped = switchMap
           return { kind: 'reused', session: active.session, started: active.started }
         }
         if (sameOwner && active.session.canRetarget(plan, { ...context, workspaceRoot: workspace },
           approvalFingerprint)) {
           const switched = await active.session.retarget(plan, { ...context, workspaceRoot: workspace }, previewId)
           if (switched.kind === 'retargeted') {
+            active.mapped = switchMap
             return { kind: 'reused', session: active.session, started: Promise.resolve() }
           }
         }
@@ -94,7 +100,8 @@ export class RunnerWorkspace {
       const started = Promise.resolve().then(() => session.start(adapter, { ...context, workspaceRoot: workspace }, signal))
       // 即使调用方只轮询状态，启动失败仍由会话诊断/终态暴露；原 Promise 保留拒绝供等待者读取。
       void started.catch(() => {})
-      this.entries.set(previewId, { ownerSessionId: context.ownerSessionId, session, started })
+      this.entries.set(previewId, { ownerSessionId: context.ownerSessionId, session, started,
+        mapped: preserveActive === 'mapped' })
       return { kind: 'created', session, started, ...(takenOver === undefined ? {} : { takenOver }) }
     })
   }

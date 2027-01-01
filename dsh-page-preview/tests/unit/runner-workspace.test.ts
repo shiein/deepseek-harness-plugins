@@ -261,3 +261,18 @@ test('automatic preview cannot take over another owner or replace a manual choic
     assert.equal(original.state, 'reachable')
   }
 })
+
+test('mapped page switches only replace a mapped preview of the same owner', options, async t => {
+  const { manager, context } = await setup(t)
+  const first = await opened(await manager.open('first', plan(), adapter(), context, undefined, 'mapped'))
+  const other = { ...context, ownerSessionId: 'other' }
+  assert.equal((await manager.open('foreign', plan('new'), adapter(), other, undefined, 'mapped')).kind, 'busy')
+  assert.equal((await manager.open('automatic', plan('new'), adapter(), context, undefined, true)).kind, 'busy')
+  assert.equal(first.state, 'reachable')
+  const second = await opened(await manager.open('second', plan('new'), adapter(), context, undefined, 'mapped'))
+  assert.equal(first.state, 'stopped')
+  assert.equal(second.state, 'reachable')
+  await manager.open('manual', plan('new'), adapter(), context)
+  assert.equal((await manager.open('third', plan(), adapter(), context, undefined, 'mapped')).kind, 'busy')
+  assert.equal(second.state, 'reachable')
+})
