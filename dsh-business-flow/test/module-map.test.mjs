@@ -16,6 +16,8 @@ import {
   MODULE_MAP_FORMAT_VERSION,
   MODULE_MAP_RULES_VERSION,
   checkInstructionSafety,
+  isSecretFile,
+  redactSecrets,
   instructionHash,
   normalizeInstruction,
   storageKeyFor,
@@ -688,4 +690,109 @@ test('get uses one publication for map and draft and preserves undo across store
   assert.ok(!('previous' in reply));
   const legacy = await get({ readSnapshot: async () => ({ ...snapshot, canUndo: true }) });
   assert.equal(legacy.body.map.canUndo, true);
+});
+
+test('flow and map redaction covers credential paths, token values and incomplete literals', () => {
+  for (const path of ['src/secrets/db.yml', 'credentials/oauth.json', '.ssh/id_rsa', 'dev\\.aws\\config',
+    'app-prod.json', '.npmrc.bak', 'server.pem', 'server.key']) assert.equal(isSecretFile(path), true, path);
+  assert.equal(isSecretFile('src/SecretList.vue'), false);
+  const config = JSON.stringify({ password: "a'b", apiKey: 'fake"value', port: 8080 });
+  assert.deepEqual(JSON.parse(redactSecrets(config)), { password: '***', apiKey: '***', port: 8080 });
+  assert.equal(redactSecrets('const token = "partial'), 'const token = "***"');
+  for (const prefix of ['github_pat_', 'glpat-', 'xoxb-', 'npm_', 'ya29.', 'AIza']) {
+    const value = prefix + 'a'.repeat(prefix === 'AIza' ? 35 : 40);
+    assert.equal(checkInstructionSafety(value).ok, false);
+    assert.equal(redactSecrets(value), '***');
+    assert.equal(isSecretFile(value + '.ts'), true);
+  }
+});
+
+test('empty map directories do not count as broken snapshots', async t => {
+  const baseDir = mkdtempSync(join(tmpdir(), 'bf-empty-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const store = createModuleMapStore({ baseDir });
+  const { mapDir } = store.resolveStoragePaths(baseDir, '');
+  mkdirSync(mapDir, { recursive: true });
+  writeFileSync(join(mapDir, '.DS_Store'), 'metadata');
+  assert.deepEqual(await store.listStoredProjects(), { projects: [], corruptCount: 0 });
+  writeFileSync(join(mapDir, 'snapshot.json'), '{');
+  assert.equal((await store.listStoredProjects()).corruptCount, 1);
+});
+
+test('shortlist prioritises known roles without sorting the caller’s evidence', async () => {
+  const { shortlist } = await import('../host/module-map-chat.js');
+  const items = Object.freeze([{ file: 'misc.ts', role: 'unknown' }, { file: 'view.vue', role: 'page_entry' }]);
+  assert.deepEqual(shortlist(items).map(x => x.file), ['view.vue', 'misc.ts']);
+});
+
+test('undo refuses a busy project without touching published state', async () => {
+  let writes = 0;
+  const routes = mountRoutes({
+    engine: { isBusy: () => true },
+    store: { async undoSnapshot() { writes++; return null; } },
+  });
+  const response = await invoke(routes, '/api/dsh-business-flow/modules/undo', {
+    body: { projectPath: tmpdir(), mapId: instructionHash(''), expectedVersion: 2 },
+  });
+  assert.equal(writes, 0);
+  assert.equal(response.status, 409);
+  assert.equal(response.body.error.code, 'lock_busy');
+});
+
+test('stale PID recovery never takes over a live, unknown or symlinked owner', async t => {
+  const { spawnSync } = await import('node:child_process');
+  const { symlinkSync, readFileSync, unlinkSync } = await import('node:fs');
+  const baseDir = mkdtempSync(join(tmpdir(), 'bf-recover-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const store = createModuleMapStore({ baseDir });
+  const dir = store.resolveProjectDir(baseDir);
+  mkdirSync(dir);
+  const file = join(dir, '.lock');
+  const run = () => store.deleteProjectMaps(baseDir);
+  for (const value of [String(process.pid), 'unknown', '0', '', '-12', '0.5', '2147483648']) {
+    writeFileSync(file, value);
+    await assert.rejects(run(), { code: 'lock_busy' });
+    assert.equal(readFileSync(file, 'utf8'), value);
+  }
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  writeFileSync(file, String(exited.pid));
+  assert.equal((await run()).removed, false);
+  const other = join(baseDir, 'other');
+  writeFileSync(other, String(exited.pid));
+  try { symlinkSync(other, file); } catch (error) {
+    if (error.code === 'EPERM') return;
+    throw error;
+  }
+  await assert.rejects(run(), { code: 'lock_busy' });
+  assert.equal(readFileSync(other, 'utf8'), String(exited.pid));
+  unlinkSync(file);
+});
+
+test('lock recovery serializes rival stores and leaves a replacement owner intact', async t => {
+  const { readdir, unlink } = await import('node:fs/promises');
+  const { readFileSync } = await import('node:fs');
+  const baseDir = mkdtempSync(join(tmpdir(), 'bf-competing-stores-'));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  let entered = false;
+  const competitor = createModuleMapStore({ baseDir });
+  const dir = competitor.resolveProjectDir(baseDir);
+  const lock = join(dir, '.lock');
+  mkdirSync(dir);
+  writeFileSync(lock, '12345');
+  const store = createModuleMapStore({
+    baseDir, pidAlive: pid => pid !== 12345,
+    fs: { async readdir(path, options) {
+      if (path === dir) {
+        entered = true;
+        await assert.rejects(competitor.deleteProjectMaps(baseDir), { code: 'lock_busy' });
+        await unlink(lock);
+        writeFileSync(lock, String(process.pid));
+      }
+      return readdir(path, options);
+    } },
+  });
+  await store.deleteProjectMaps(baseDir);
+  assert.equal(entered, true);
+  assert.equal(readFileSync(lock, 'utf8'), String(process.pid));
 });

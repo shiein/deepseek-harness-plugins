@@ -792,7 +792,78 @@ test('flow retrieval narrows only for current, unambiguous map evidence, and foc
   snapshot.realRoot = root + '-foreign';
   assert.match(await ask(), /other\.ts/);
   snapshot.realRoot = root;
+  const bytes = Buffer.concat([Buffer.from('export const RawBytes = 1; // '), Buffer.from([0xff]), Buffer.alloc(210000, 32)]);
+  writeFileSync(join(root, 'verify.ts'), bytes);
+  snapshot.baseline.files['verify.ts'] = { size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
+  const raw = await ask();
+  assert.match(raw, /RawBytes/);
+  assert.doesNotMatch(raw, /other\.ts/);
+  bytes[bytes.length - 1] = 33;
+  writeFileSync(join(root, 'verify.ts'), bytes);
+  assert.match(await ask(), /other\.ts/, 'a change beyond the captured prefix invalidates evidence');
   writeFileSync(join(root, 'desk.tsx'), 'export function Changed(){}');
   writeFileSync(join(root, 'verify.ts'), 'export function ChangedService(){}');
   assert.match(await ask(), /other\.ts/);
+});
+
+test('flow excerpts follow relative ESM and local src aliases in TypeScript', async () => {
+  const projectPath = mkdtempSync(join(tmpdir(), 'bf-ts-imports-'));
+  cleanupDirs.push(projectPath);
+  mkdirSync(join(projectPath, 'src'));
+  writeFileSync(join(projectPath, 'src/dispatch.ts'), "import make from './make.js'; import fix from '@/fix'; export const refund = () => fix(make());");
+  writeFileSync(join(projectPath, 'src/make.ts'), 'export default () => createRecord();');
+  writeFileSync(join(projectPath, 'src/fix.tsx'), 'export default () => persistRecord();');
+  for (let i = 0; i < 30; i++) writeFileSync(join(projectPath, 'service' + i + '.ts'), 'export const empty = 1;');
+  const controller = fakeController({ answerFor: () => graphJson });
+  await call(mountPlugin(controller), '/analyze', { projectPath, business: 'refund' });
+  const prompt = controller.prompts[0].content[0].text;
+  assert.match(prompt, /createRecord/);
+  assert.match(prompt, /persistRecord/);
+});
+
+test('qualified SQL supports an unambiguous short name without merging schemas across files', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bf-sql-schema-'));
+  cleanupDirs.push(dir);
+  writeFileSync(join(dir, 'query.sql'), 'SELECT id FROM app.orders;');
+  writeFileSync(join(dir, 'save.sql'), 'UPDATE audit.orders SET status = 1;');
+  const node = { name: 'Order', kind: 'data', tables: ['orders', 'app.orders'] };
+  const answer = JSON.stringify({ nodes: [
+    { ...node, id: 'one', files: ['query.sql'], evidence: { file: 'query.sql', line: 1, symbol: 'orders' } },
+    { ...node, id: 'two', files: ['query.sql', 'save.sql'] },
+  ], edges: [] });
+  const { body } = await call(mountPlugin(fakeController({ answerFor: () => answer })), '/analyze', analyzeBody(dir));
+  const [one, two] = body.graph.nodes;
+  assert.equal(one.confidence, 'located');
+  assert.equal(one.tables[0].operation, 'read');
+  assert.equal(two.tables[0].foundIn, null);
+  assert.equal(two.tables[1].operation, 'read');
+});
+
+test('node excerpts exclude private directories, keys, unknown extensions and provider tokens', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bf-node-secrets-'));
+  cleanupDirs.push(root);
+  mkdirSync(join(root, 'secrets'));
+  const files = ['secrets/db.yml', 'server.key', 'other.bin', 'app-prod.json', '.npmrc'];
+  for (const file of files) writeFileSync(join(root, file), 'unsafe-marker');
+  writeFileSync(join(root, 'app.ts'), 'export const marker = "usable";\n// github_pat_' + 'a'.repeat(40) + '\n// ya29.' + 'b'.repeat(40));
+  const ctrl = fakeController({ answerFor: () => 'draft' });
+  const result = await call(mountPlugin(ctrl), '/draft', {
+    ...draftBody('REQ-probe'), projectPath: root, node: { name: 'demo', files: [...files, 'app.ts'] },
+  });
+  assert.equal(result.status, 200);
+  const prompt = ctrl.prompts[0].content[0].text;
+  assert.match(prompt, /usable/);
+  assert.doesNotMatch(prompt, /unsafe-marker|server\.key|secrets\/db|github_pat_|ya29\./);
+});
+
+test('reverse auxiliary edges attach without making unreachable process steps reachable', async () => {
+  const nodes = ['entry', 'data', 'permission', 'process'].map(kind => ({ id: kind, kind, name: kind }));
+  const edges = [
+    { from: 'permission', to: 'entry', kind: 'auth' },
+    { from: 'data', to: 'entry', kind: 'data' },
+    { from: 'data', to: 'process', kind: 'data' },
+  ];
+  const controller = fakeController({ answerFor: () => JSON.stringify({ nodes, edges }) });
+  const { body } = await call(mountPlugin(controller), '/analyze', analyzeBody());
+  assert.deepEqual(body.graph.warnings.find(w => w.code === 'unreachable_nodes')?.nodes, ['process']);
 });

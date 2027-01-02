@@ -1,5 +1,5 @@
 /** Read-only, bounded context for an editable project draft. Never include source or the map instruction. */
-import { checkInstructionSafety, moduleMapError, toCompactTree } from './module-map-schema.js';
+import { checkInstructionSafety, moduleMapError, nodeUi } from './module-map-schema.js';
 
 const FILE_LIMIT = 10;
 const ROLES = ['page_entry', 'route', 'service', 'api', 'gateway', 'task', 'other', 'config'];
@@ -30,7 +30,8 @@ export function shortlist(items, page) {
     });
     seen.add(page.file);
   }
-  for (const item of items.sort((a, b) => ROLES.indexOf(a.role) - ROLES.indexOf(b.role)
+  const rank = role => ROLES.includes(role) ? ROLES.indexOf(role) : ROLES.length;
+  for (const item of [...items].sort((a, b) => rank(a.role) - rank(b.role)
     || Number(b.status === 'located') - Number(a.status === 'located') || a.file.localeCompare(b.file))) {
     if (seen.has(item.file) || (page && item.role === 'page_entry')) continue;
     seen.add(item.file);
@@ -48,7 +49,7 @@ export async function moduleChatContext(snapshot, scanner, { nodeId, pageIndex }
   // No client-supplied file paths, routes or descriptions become draft content.
   let page;
   if (pageIndex !== undefined) {
-    const ui = node && toCompactTree(snapshot).nodes.find(item => item.id === nodeId)?.ui;
+    const ui = node && nodeUi(snapshot, node);
     const pages = node ? [...(ui?.pages ?? []), ...(ui?.embedded ?? [])] : snapshot.coverage?.unassignedPages;
     page = Number.isSafeInteger(pageIndex) && pageIndex >= 0 && pages?.[pageIndex];
     if (!page || !['page', 'embedded_ui'].includes(page.kind)) {

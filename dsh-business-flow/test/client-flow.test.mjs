@@ -6,12 +6,14 @@ import { runInNewContext } from 'node:vm';
 // Probe the self-contained browser factory without exposing private helpers to DSH.
 const source = readFileSync(new URL('../client.js', import.meta.url), 'utf8');
 let factory;
-runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,"), {
+let hostFetch;
+runInNewContext(source.replace("inject: ['slots'],", "inject: ['slots'], moduleStateKey, runModuleJob, rememberProject, sameWorkspace, graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge, PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,"), {
   window: { __ModuleLoader__: { load(plugin) { factory = plugin.factory; } } },
+  fetch: (...args) => hostFetch(...args),
   setTimeout, clearTimeout, AbortController,
 });
 const {
-  graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge,
+  moduleStateKey, runModuleJob, rememberProject, sameWorkspace, graphDiff, EN, ZH, findCachedAnalysis, moduleMapCacheAction, focusForModuleView, previewBlockReason, previewBridge,
   PAGE_STATE, flowStateKey, setFlowState, openModuleChat, moduleChatPrompt,
 } = factory(() => ({}));
 
@@ -135,6 +137,42 @@ test('preview navigation tolerates the previously mounted session while the targ
   assert.match(source, /'remote\.pagePreview'/);
 });
 
+test('preview rechecks the previous session alias before reuse', async t => {
+  const original = previewBridge.scope;
+  t.after(() => {
+    previewBridge.scope = original;
+    previewBridge.sessions.delete('/canonical');
+    hostFetch = undefined;
+  });
+  let path = '/canonical';
+  let connected = 0;
+  let mounted = 'previous';
+  hostFetch = async (url, { body }) => {
+    assert.equal(url, '/api/dsh-business-flow/resolve-project');
+    assert.equal(JSON.parse(body).projectPath, '/link');
+    return { ok: true, json: async () => ({ ok: true, projectPath: path }) };
+  };
+  previewBridge.sessions.set('/canonical', 'previous');
+  previewBridge.scope = {
+    get: () => ({ list: { getSnapshot: () => ({ byId: { previous: { cwd: '/link' } } }) } }),
+    sidebarRight: { mounted: { getSnapshot: () => mounted, subscribe: () => () => {} } },
+    workspaces: { create: async () => ({ id: 'app' }) },
+    uiWorkspace: {
+      connectWorkspace: async () => { connected++; return 'new'; },
+      openSession: id => { mounted = id; },
+    },
+    remote: { pagePreview: { openMappedPage: async () => ({ ok: true, value: { status: 'ok' } }) } },
+    layout: { selectPanel() {} },
+  };
+  const open = () => previewBridge.open('/canonical', { file: 'index.html' }, () => true, key => key);
+  await open();
+  assert.equal(connected, 0);
+  path = '/other';
+  await open();
+  assert.equal(connected, 1);
+  assert.equal(mounted, 'new');
+});
+
 test('the active draft can progress instead of re-opening the same empty view', () => {
   const draft = { mapId: 'draft', hasDraft: true, instruction: 'build' };
   assert.equal(moduleMapCacheAction([draft], '', 'build', false).action, 'open');
@@ -155,6 +193,7 @@ test('preview failure identifies the blocking condition and returns to the modul
   };
   const reasons = {
     session_busy: 'mmPreviewSessionBusy', panel_unavailable: 'mmPreviewPanel',
+    unsupported: 'mmPreviewUnsupported', needs_configuration: 'mmPreviewConfig',
     root_mismatch: 'mmPreviewRoot', needs_selection: 'mmPreviewChoice', not_found: 'mmPreviewMissing',
   };
   for (const [code, reason] of Object.entries(reasons)) {
@@ -284,4 +323,64 @@ test('leaving page selection restores the containing module instead of an empty 
     assert.equal(focusForModuleView(mode, { id: 'standalone' }, children), null);
     assert.equal(focusForModuleView(mode, null, children), null);
   }
+});
+
+test('recent project eviction protects drafts and active analysis and matches workspace separators', () => {
+  const add = (id, extra = {}) => {
+    setFlowState(id, { graph: { nodes: [] }, ...extra });
+    rememberProject(id);
+  };
+  add('/pending', { busy: 'analyze' });
+  add('/draft', { requirement: 'keep' });
+  add('/parent', { parents: [{ prompt: 'keep' }] });
+  add('/old');
+  for (let i = 0; i < 9; i++) add('/repo' + i);
+  const hasGraph = path => PAGE_STATE.has(flowStateKey(path) + ':graph');
+  assert.equal(hasGraph('/old'), false);
+  for (const path of ['/pending', '/draft', '/parent', '/repo8']) assert.equal(hasGraph(path), true);
+  assert.ok(sameWorkspace('/shop/', '/shop'));
+  assert.ok(sameWorkspace('C:\\shop\\', 'C:/shop'));
+  assert.ok(!sameWorkspace('/shop-v2', '/shop'));
+});
+
+test('one module request survives project changes and keeps its target for the next panel', async () => {
+  const a = moduleStateKey('/job/a');
+  const b = moduleStateKey('/job/b');
+  const plan = { mapId: 'a', scope: 'confirmed' };
+  let resolveRequest;
+  let calls = 0;
+  const pending = runModuleJob(a, 'generate', { instruction: 'first' }, plan, (kind, body, signal) => {
+    calls++;
+    assert.equal(kind, 'generate');
+    assert.equal(body.confirmedScope, plan.scope);
+    assert.equal(signal.aborted, false);
+    return new Promise(resolve => { resolveRequest = resolve; });
+  });
+  await runModuleJob(a, 'generate', {}, plan, () => { calls++; });
+  await runModuleJob(b, 'update', {}, { mapId: 'b' }, async () => ({ status: 'completed' }));
+  rememberProject('/job/a');
+  for (let i = 0; i < 12; i++) rememberProject('/other/' + i);
+  assert.equal(calls, 1);
+  assert.equal(PAGE_STATE.get(a + ':job').controller.signal.aborted, false);
+  assert.equal(PAGE_STATE.get(b + ':result').resetExpansion, false);
+  resolveRequest({ status: 'completed' });
+  await pending;
+  assert.equal(PAGE_STATE.get(a + ':job'), null);
+  assert.equal(PAGE_STATE.get(a + ':result').mapId, 'a');
+  assert.equal(PAGE_STATE.get(a + ':result').resetExpansion, true);
+});
+
+test('cancelled and failed first builds preserve the requested map and instruction', async () => {
+  const key = moduleStateKey('/job/first');
+  const start = post => runModuleJob(key, 'generate', { instruction: 'keep' }, { mapId: 'target' }, post);
+  const pending = start((kind, body, signal) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  }));
+  PAGE_STATE.get(key + ':job').controller.abort();
+  await pending;
+  assert.deepEqual({ ...PAGE_STATE.get(key + ':result') }, { mapId: 'target', instruction: 'keep' });
+  await start(async () => { throw new Error('model timeout'); });
+  assert.deepEqual({ ...PAGE_STATE.get(key + ':result') }, {
+    mapId: 'target', instruction: 'keep', error: 'model timeout',
+  });
 });

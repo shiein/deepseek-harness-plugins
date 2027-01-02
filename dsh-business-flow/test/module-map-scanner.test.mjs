@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readFile, rename, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -506,4 +506,36 @@ test('skip fingerprinted dist outputs without false deletions while retaining so
   assert.ok(!report.discovery.entries.some(e => e.file.startsWith('web/preview-dist/')));
   const limited = await scanner.discover(root, { maxDepth: 12 });
   assert.ok(limited.uncovered.some(x => x.reason === 'max_depth_exceeded'));
+});
+
+test('byte cap selects the same sorted prefix for full scans and mixed quick reuse', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bf-scan-order-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const files = Array.from({ length: 12 }, (_, i) => String(i).padStart(2, '0') + '.ts');
+  for (const file of files) await writeFile(join(root, file), 'a'.repeat(4096));
+  const scanner = createModuleMapScanner({ execReadonly: async () => '' });
+  const previous = (await scanner.discover(root)).baseline.files;
+  delete previous[files[0]];
+  for (const quick of [true, false]) {
+    const result = await scanner.discover(root, { maxTotalBytes: 4 * 4096, quick, previous });
+    assert.deepEqual(Object.keys(result.baseline.files).sort(), files.slice(0, 4));
+    assert.equal(result.scanState, 'truncated');
+    assert.equal(result.uncovered.filter(x => x.reason === 'max_bytes_exceeded').length, 8);
+  }
+});
+
+test('route evidence links mixed imports and lazy comments within a route and detects app pages', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'bf-routes-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'src/app/feed'), { recursive: true });
+  await writeFile(join(root, 'src/app/feed/page.tsx'), 'export default function Feed(){return <em/>}');
+  await writeFile(join(root, 'src/router.ts'), `import home, { helper } from './Home.vue'
+    const routes = [{path:'/home', meta:{title:'Home'}, component:home},
+      {path:'/skip',redirect:'/home'}, {path:'/lazy',component:()=>import(/* webpackChunkName: 'C' */ './Lazy.vue')}]`);
+  for (const file of ['Lazy.vue', 'Home.vue']) await writeFile(join(root, 'src', file), '<template><p>app</p></template>');
+  const { entries } = await createModuleMapScanner({ execReadonly: async () => '' }).discover(root);
+  const pages = file => entries.find(item => item.file === file)?.uiEntries?.filter(x => x.kind === 'page') ?? [];
+  assert.deepEqual(pages('src/Home.vue').map(x => x.route), ['/home']);
+  assert.deepEqual(pages('src/Lazy.vue').map(x => x.route), ['/lazy']);
+  assert.equal(pages('src/app/feed/page.tsx').length, 1);
 });

@@ -9,7 +9,7 @@ import { createModuleMapStore } from '../host/module-map-store.js';
 import { createModuleMapScanner } from '../host/module-map-scanner.js';
 import { instructionHash, MODULE_MAP_RULES_VERSION, toCompactTree, validateMapSnapshot } from '../host/module-map-schema.js';
 
-async function project(t, maxBatches) {
+async function project(t, maxBatches, requestTimeoutMs) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), 'bf-engine-')));
   t.after(() => rm(dir, { force: true, recursive: true }));
   const root = join(dir, 'app');
@@ -72,7 +72,7 @@ async function project(t, maxBatches) {
   } });
   const scanner = createModuleMapScanner({ execReadonly: async () => { throw new Error('no cli'); } });
   const engine = createModuleMapEngine({
-    ctx: { get: name => services[name] }, store, scanner,
+    ctx: { get: name => services[name] }, store, scanner, requestTimeoutMs,
     ...(maxBatches === undefined ? {} : { maxBatches }),
   });
   const id = instructionHash('');
@@ -958,4 +958,36 @@ test('persist only actual last-run counters, never an incomplete token total', a
   assert.equal(first.audit.totalTokens, undefined);
   assert.deepEqual(toCompactTree(snapshot).lastRun, { requests: 2, inputChars: first.audit.inputChars });
   assert.equal(toCompactTree({ ...snapshot, lastRun: { ...snapshot.lastRun, totalTokens: 100 } }).lastRun.totalTokens, 100);
+});
+
+test('provider errors, unsupported auxiliary calls and request deadlines remain distinct', async t => {
+  const f = await project(t);
+  for (const [part, code, status] of [
+    [{ type: 'error', error: { message: 'private upstream detail' } }, 'model_error', 502],
+    [{ type: 'error', error: { code: 'ACP_AUXILIARY_CALL' } }, 'model_incompatible', 422],
+    [{ type: 'tool-call' }, 'model_incompatible', 422],
+  ]) {
+    f.services.llm.prepareCall = async () => ({ async *stream() { yield part; } });
+    await assert.rejects(f.build(), error => {
+      assert.equal(error.code, code);
+      assert.equal(error.status, status);
+      assert.doesNotMatch(error.message, /private upstream/);
+      return true;
+    });
+  }
+  f.services.llm.prepareCall = async () => { throw new Error('private upstream detail'); };
+  await assert.rejects(f.build(), { code: 'model_error', status: 502 });
+  assert.equal(f.engine.isBusy(f.root), false);
+  assert.equal(await f.read(), null);
+  const slow = await project(t, undefined, 5);
+  slow.services.llm.prepareCall = (_, signal) => new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('missing cancellation')), 1000);
+    signal.addEventListener('abort', () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    }, { once: true });
+  });
+  await assert.rejects(slow.build(), { code: 'model_timeout', status: 504 });
+  assert.equal(slow.engine.isBusy(slow.root), false);
+  assert.equal(await slow.read(), null);
 });

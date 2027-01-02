@@ -8,17 +8,17 @@
  */
 
 import { spawn } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { statSync } from 'node:fs';
 import { mkdir, readFile, readdir, realpath, rename, stat, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { setImmediate as yieldToEventLoop } from 'node:timers/promises';
 
 import { isLoopbackRequest } from './host/loopback.js';
 import { createModuleMapRoutes } from './host/module-map-router.js';
-import { isSecretFile, MODULE_MAP_RULES_VERSION } from './host/module-map-schema.js';
-import { createModuleMapScanner } from './host/module-map-scanner.js';
+import { isSecretFile, MODULE_MAP_RULES_VERSION, redactSecrets } from './host/module-map-schema.js';
+import { createModuleMapScanner, hashFileCapture } from './host/module-map-scanner.js';
 import { shortlist } from './host/module-map-chat.js';
 import { createModuleMapStore } from './host/module-map-store.js';
 
@@ -172,14 +172,21 @@ const BUSINESS_TERMS = [
 ];
 
 /** Read a text file with a size fence, or `undefined` when it is not usable. */
-async function safeRead(fullPath, maxBytes) {
+async function safeRead(fullPath, maxBytes, signal) {
+  signal?.throwIfAborted();
   try {
     const info = await stat(fullPath);
     if (!info.isFile() || info.size > maxBytes) return undefined;
-    return await readFile(fullPath, 'utf8');
+    return await readFile(fullPath, { encoding: 'utf8', signal });
   } catch {
+    signal?.throwIfAborted();
     return undefined;
   }
+}
+
+function insideProject(root, file) {
+  const path = relative(root, file);
+  return path !== '' && path !== '..' && !path.startsWith('..' + sep) && !isAbsolute(path);
 }
 
 /**
@@ -189,14 +196,14 @@ async function safeRead(fullPath, maxBytes) {
  */
 async function resolveProjectFile(absoluteRoot, realRoot, rel) {
   const full = resolve(absoluteRoot, rel);
-  if (!full.startsWith(`${absoluteRoot}${sep}`)) return undefined;
+  if (!insideProject(absoluteRoot, full)) return undefined;
   let real;
   try {
     real = await realpath(full);
   } catch {
     return undefined;
   }
-  if (!real.startsWith(`${realRoot}${sep}`)) return undefined;
+  if (!insideProject(realRoot, real)) return undefined;
   return real;
 }
 
@@ -209,32 +216,7 @@ async function realRootOf(absoluteRoot) {
   }
 }
 
-const CONFIG_EXT = new Set(['.yml', '.yaml', '.properties', '.toml', '.xml']);
-const SECRET_KEY = '(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)';
-/** Any value of a secret-looking key: config files carry literal values on these lines. */
-const CONFIG_SECRET_RE = new RegExp(`^(\\s*-?\\s*["']?[\\w.-]{0,60}${SECRET_KEY}[\\w.-]{0,40}["']?\\s*[:=]\\s*)\\S.*$`, 'gim');
-const XML_SECRET_RE = new RegExp(`(<[\\w.-]{0,60}${SECRET_KEY}[\\w.-]{0,40}>)[^<]*`, 'gi');
-/** Source code: only quoted literals, so `token = getToken()` stays readable. */
-const QUOTED_SECRET_RE = new RegExp(`(${SECRET_KEY}[\\w.-]{0,40}["']?\\s*[:=]\\s*)(["'\`])[^"'\`\\n]{4,}\\2`, 'gi');
-const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
-const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,})\b/g;
-const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const LONG_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
 const EXCERPT_LINE_CHARS = 400;
-
-/** Blank out what looks like a credential before file text reaches the model. */
-function redactSecrets(text, ext) {
-  let out = text
-    .replace(PRIVATE_KEY_RE, value => value.replace(/[^\r\n]+/g, '***'))
-    .replace(BEARER_RE, 'Bearer ***')
-    .replace(LONG_LITERAL_RE, '$1***$1')
-    .replace(URL_PASSWORD_RE, '$1***@')
-    .replace(TOKEN_SHAPE_RE, '***')
-    .replace(QUOTED_SECRET_RE, '$1"***"');
-  if (CONFIG_EXT.has(ext)) out = out.replace(CONFIG_SECRET_RE, '$1***').replace(XML_SECRET_RE, '$1***');
-  return out;
-}
 
 /** Lines to send for a file with keyword hits: its head plus the code around each hit, in file order. */
 function linesAroundHits(lines, keywords, maxLines) {
@@ -261,7 +243,7 @@ function linesAroundHits(lines, keywords, maxLines) {
  */
 function excerptOf(rel, text, maxLines, keywords = []) {
   if (isSecretFile(rel)) return '';
-  const lines = redactSecrets(text, extname(rel).toLowerCase()).split('\n')
+  const lines = redactSecrets(text).split('\n')
     .map((line) => (line.length > EXCERPT_LINE_CHARS ? `${line.slice(0, EXCERPT_LINE_CHARS)}…` : line));
   const hit = keywords.length > 0 && lines.some((line) => {
     const lower = line.toLowerCase();
@@ -271,10 +253,11 @@ function excerptOf(rel, text, maxLines, keywords = []) {
 }
 
 /** Every regular file under `root`, skipping build/dependency directories; breadth first, so a large directory cannot use up the limit. */
-async function listProjectFiles(root) {
+async function listProjectFiles(root, signal) {
   const files = [];
   const queue = [{ dir: root, depth: 0 }];
   for (let next = 0; next < queue.length && files.length < MAX_PROJECT_FILES; next += 1) {
+    signal?.throwIfAborted();
     const { dir, depth } = queue[next];
     let entries;
     try {
@@ -285,6 +268,7 @@ async function listProjectFiles(root) {
     for (const entry of entries) {
       if (files.length >= MAX_PROJECT_FILES) break;
       const full = join(dir, entry.name);
+      if (isSecretFile(relative(root, full))) continue;
       if (entry.isDirectory()) {
         if (depth < 7 && !entry.name.startsWith('.') && !SKIP_DIRS.has(entry.name)) queue.push({ dir: full, depth: depth + 1 });
       } else if (entry.isFile()) {
@@ -332,9 +316,9 @@ function keywordScore(rel, text, keywords) {
  * exploring: a file index plus excerpts. Files that mention the business come first and are excerpted
  * around those lines; general entry/service/data/permission files fill what remains.
  */
-async function buildProjectDigest(root, business) {
+async function buildProjectDigest(root, business, signal) {
   const absoluteRoot = resolve(root);
-  const absolute = await listProjectFiles(absoluteRoot);
+  const absolute = await listProjectFiles(absoluteRoot, signal);
   const keywords = businessKeywords(business);
   const searchTests = /(?:测试|用例|\b(?:tests?|spec|e2e)\b)/i.test(business);
   const noise = /(?:^|\/)(?:__tests__|tests?|fixtures?|__mocks__|e2e)\/|(?:\.test|\.spec|_test)\.\w+$/i;
@@ -355,25 +339,38 @@ async function buildProjectDigest(root, business) {
     .sort((a, b) => b.score - a.score);
   const texts = new Map();
   let scannedBytes = 0;
-  for (const item of ranked.slice(0, MAX_SCANNED_FILES)) {
-    if (scannedBytes >= MAX_SCANNED_BYTES) break;
-    if (isSecretFile(item.rel)) continue;
-    const text = await safeRead(join(absoluteRoot, item.rel), 200_000);
-    if (text === undefined) continue;
-    scannedBytes += text.length;
-    texts.set(item.rel, text);
-    item.match = keywordScore(item.rel, text, keywords);
+  // Read a bounded batch at a time. Apply the byte budget in ranking order.
+  const batchSize = 8;
+  const limit = Math.min(ranked.length, MAX_SCANNED_FILES);
+  for (let start = 0; start < limit && scannedBytes < MAX_SCANNED_BYTES; start += batchSize) {
+    signal?.throwIfAborted();
+    const batch = ranked.slice(start, Math.min(limit, start + batchSize));
+    const values = await Promise.all(batch.map(({ rel }) => safeRead(join(absoluteRoot, rel), 200_000, signal)));
+    for (const [i, item] of batch.entries()) {
+      const text = values[i];
+      if (text === undefined || text.includes('\0')) continue;
+      scannedBytes += Buffer.byteLength(text);
+      if (scannedBytes > MAX_SCANNED_BYTES) break;
+      texts.set(item.rel, text);
+      item.match = keywordScore(item.rel, text, keywords);
+    }
   }
   // Resolve one explicit local import hop from each high-ranking hit. Only
   // existing project files can be promoted; never evaluate import paths.
   const byPath = new Map(ranked.map(item => [item.rel, item]));
   const top = ranked.filter(item => item.match).sort((a, b) => b.match - a.match).slice(0, 12);
   for (const source of top) {
-    const imports = /(?:\bfrom\s*|\b(?:import|require)\s*\(?\s*)['"](\.{1,2}\/[^'"]{1,220})['"]/g;
+    const imports = /(?:\bfrom\s*|\b(?:import|require)\s*\(?\s*)['"]((?:\.{1,2}|@)\/[^'"]{1,220})['"]/g;
     for (const m of texts.get(source.rel).matchAll(imports)) {
-      const stem = join(dirname(source.rel), m[1]).split(sep).join('/');
-      for (const suffix of ['', '.ts', '.tsx', '.js', '.jsx', '.vue', '/index.ts', '/index.js']) {
-        const dependency = byPath.get(stem + suffix);
+      const parts = source.rel.split('/');
+      const src = parts.lastIndexOf('src');
+      const alias = m[1].startsWith('@/');
+      if (alias && (src < 0 || m[1].split('/').includes('..'))) continue;
+      const base = alias ? parts.slice(0, src + 1).join('/') + '/' + m[1].slice(2)
+        : join(dirname(source.rel), m[1]).split(sep).join('/');
+      const stem = base.replace(/\.jsx?$/, '');
+      for (const path of [base, ...['.ts', '.tsx', '.js', '.jsx', '.vue', '/index.ts', '/index.js'].map(s => stem + s)]) {
+        const dependency = byPath.get(path);
         if (!dependency) continue;
         dependency.related = true;
         break;
@@ -387,8 +384,10 @@ async function buildProjectDigest(root, business) {
   let total = 0;
   for (const item of ordered) {
     if (parts.length >= 24 || total >= MAX_DIGEST_CHARS) break;
-    const text = texts.get(item.rel) ?? await safeRead(join(absoluteRoot, item.rel), 200_000);
-    if (text === undefined) continue;
+    signal?.throwIfAborted();
+    // An explicitly imported module may lie beyond the ranked sample.
+    const text = texts.get(item.rel) ?? (item.related ? await safeRead(join(absoluteRoot, item.rel), 200_000, signal) : undefined);
+    if (!text || text.includes('\0')) continue;
     const excerpt = clip(excerptOf(item.rel, text, 80, keywords), MAX_EXCERPT_CHARS);
     if (excerpt === '') continue;
     const block = `--- ${item.rel} ---\n${excerpt}`;
@@ -401,22 +400,23 @@ async function buildProjectDigest(root, business) {
 }
 
 /** Excerpts of the files the graph associates with one node (fenced to the root). */
-async function buildNodeDigest(root, files) {
+async function buildNodeDigest(root, files, signal) {
   const absoluteRoot = resolve(root);
   const realRoot = await realRootOf(absoluteRoot);
   const parts = [];
   let total = 0;
   const list = Array.isArray(files) ? [...new Set(files)].slice(0, 10) : [];
   for (const rel of list) {
-    if (typeof rel !== 'string' || rel === '') continue;
+    signal?.throwIfAborted();
+    if (typeof rel !== 'string' || !rel || isAbsolute(rel) || rel.split(/[\\/]/).includes('..') || isSecretFile(rel)) continue;
     const requested = relative(absoluteRoot, resolve(absoluteRoot, rel));
-    if (isSecretFile(requested)) continue;
+    if (isSecretFile(requested) || !TEXT_EXT.has(extname(requested).toLowerCase())) continue;
     const real = await resolveProjectFile(absoluteRoot, realRoot, rel);
     if (real === undefined) continue;
     const actual = relative(realRoot, real);
-    if (isSecretFile(actual)) continue;
-    const text = await safeRead(real, 200_000);
-    if (text === undefined) continue;
+    if (isSecretFile(actual) || !TEXT_EXT.has(extname(actual).toLowerCase())) continue;
+    const text = await safeRead(real, 200_000, signal);
+    if (!text || text.includes('\0')) continue;
     const excerpt = excerptOf(actual, text, 160);
     if (excerpt === '') continue;
     const block = `--- ${rel} ---\n${excerpt}`;
@@ -905,29 +905,58 @@ function tableOperations(text) {
   return hits;
 }
 
-async function attachTableEvidence(graph, rootPath) {
-  const root = resolve(rootPath);
+// One per analysis. Share text across both checks, keeping their independent
+// limits so many table lookups cannot starve symbol verification.
+async function evidenceReader(root, signal) {
   const realRoot = await realRootOf(root);
+  const cache = new Map();
+  return async rel => {
+    signal?.throwIfAborted();
+    if (cache.has(rel)) return cache.get(rel);
+    const file = !isSecretFile(rel) && await resolveProjectFile(root, realRoot, rel);
+    const text = file && !isSecretFile(relative(realRoot, file))
+      ? await safeRead(file, TABLE_EVIDENCE_FILE_BYTES, signal) : undefined;
+    cache.set(rel, text);
+    return text;
+  };
+}
+
+async function attachTableEvidence(graph, read, signal) {
   const cache = new Map();
   const operations = async rel => {
     if (cache.has(rel)) return cache.get(rel);
     if (cache.size >= TABLE_EVIDENCE_FILE_LIMIT || isSecretFile(rel)) return undefined;
-    const file = await resolveProjectFile(root, realRoot, rel);
-    const text = file && !isSecretFile(file) ? await safeRead(file, TABLE_EVIDENCE_FILE_BYTES) : undefined;
+    const text = await read(rel);
     const index = text === undefined ? undefined : tableOperations(text);
     cache.set(rel, index);
     return index;
   };
   for (const node of graph.nodes) {
+    if (!node.tables.length) continue;
     const paths = new Set(node.files);
     if (node.evidence) paths.add(node.evidence.file);
+    const indexes = new Map();
+    const qualified = new Map();
+    for (const file of paths) {
+      signal?.throwIfAborted();
+      const index = await operations(file);
+      indexes.set(file, index);
+      // A short name cannot combine operations from two different schemas.
+      for (const name of index?.keys() ?? []) {
+        if (!name.includes('.')) continue;
+        const short = name.slice(name.lastIndexOf('.') + 1);
+        if (!qualified.has(short)) qualified.set(short, name);
+        else if (qualified.get(short) !== name) qualified.set(short, null);
+      }
+    }
     for (const table of node.tables) {
+      signal?.throwIfAborted();
       const hits = {};
+      const name = table.name.toLowerCase();
       let unchecked = !paths.size;
-      for (const file of paths) {
-        const index = await operations(file);
+      for (const [file, index] of indexes) {
         if (!index) { unchecked = true; continue; }
-        const match = index.get(table.name.toLowerCase());
+        const match = index.get(name) ?? index.get(qualified.get(name));
         if (match?.read) hits.read ??= { file, line: match.read };
         if (match?.write) hits.write ??= { file, line: match.write };
         if (hits.read && hits.write) break;
@@ -962,16 +991,15 @@ function reference(raw) {
   return { file, symbol, line: raw.line };
 }
 
-async function checkReferences(graph, root) {
-  const realRoot = await realRootOf(root);
+async function checkReferences(graph, read, signal) {
   const cache = new Map();
   for (const item of [...graph.nodes, ...graph.edges]) {
+    signal?.throwIfAborted();
     const ref = item.evidence;
     item.confidence = 'unchecked';
     if (!ref) continue;
     if (!cache.has(ref.file) && cache.size < TABLE_EVIDENCE_FILE_LIMIT) {
-      const real = await resolveProjectFile(root, realRoot, ref.file);
-      const text = real && !isSecretFile(real) ? await safeRead(real, TABLE_EVIDENCE_FILE_BYTES) : undefined;
+      const text = await read(ref.file);
       cache.set(ref.file, text?.split('\n'));
     }
     const lines = cache.get(ref.file);
@@ -992,23 +1020,46 @@ function attachGraphChecks(graph) {
   const nodes = graph.nodes ?? [];
   const edges = graph.edges ?? [];
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
-  const incoming = new Map(nodes.map((node) => [node.id, 0]));
+  const incomingFlow = new Map(nodes.map((node) => [node.id, 0]));
   const outgoing = new Map(nodes.map((node) => [node.id, []]));
+  const validEdges = [];
   for (const edge of edges) {
     if (!nodeById.has(edge.from) || !nodeById.has(edge.to)) continue;
-    incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+    validEdges.push(edge);
     outgoing.get(edge.from).push(edge);
+    if (edge.kind === 'flow') {
+      incomingFlow.set(edge.to, (incomingFlow.get(edge.to) ?? 0) + 1);
+    }
   }
   const entryNodes = nodes.filter((node) => node.kind === 'entry');
   if (entryNodes.length === 0) warnings.push({ code: 'entry_missing', count: 1 });
-  const starts = entryNodes.length > 0 ? entryNodes : nodes.filter((node) => (incoming.get(node.id) ?? 0) === 0);
+  const mainKind = kind => kind === 'entry' || kind === 'process' || kind === 'decision' || kind === 'end';
+  const auxiliaryKind = kind => kind === 'data' || kind === 'permission' || kind === 'external';
+  const starts = entryNodes.length > 0 ? entryNodes
+    : nodes.filter((node) => mainKind(node.kind) && (incomingFlow.get(node.id) ?? 0) === 0);
   const reachable = new Set();
   const queue = starts.map((node) => node.id);
   while (queue.length > 0) {
     const id = queue.shift();
     if (reachable.has(id)) continue;
     reachable.add(id);
-    queue.push(...(outgoing.get(id) ?? []).map((edge) => edge.to));
+    for (const edge of outgoing.get(id) ?? []) if (edge.kind === 'flow') queue.push(edge.to);
+  }
+  // Auth/data edges often point from the resource towards the process using it. They make an
+  // auxiliary node reachable in either direction, but they must never promote another backbone
+  // node: otherwise an isolated process could become reachable merely by touching a data table.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const edge of validEdges) {
+      if (edge.kind === 'flow') continue;
+      for (const [id, other] of [[edge.from, edge.to], [edge.to, edge.from]]) {
+        const node = nodeById.get(id);
+        if (!node || !auxiliaryKind(node.kind) || reachable.has(id) || !reachable.has(other)) continue;
+        reachable.add(id);
+        grew = true;
+      }
+    }
   }
   const unreachable = nodes.filter((node) => !reachable.has(node.id));
   for (const node of unreachable) node.reachable = false;
@@ -1116,7 +1167,7 @@ const FLOW_FORMAT = [
   '每个节点和判断分支尽量带 evidence，file 是项目相对路径，line 是从 1 开始的原文件行号（摘录行号在 | 前），symbol 是该行真实函数名、字段或条件片段，不含敏感值。',
   '{"business":"业务名","nodes":[{"id":"n1","name":"业务动作","kind":"entry|process|decision|end|data|permission|external","actor":"操作角色","before":"前置状态","after":"完成状态","summary":"说明","files":["相对路径"],"tables":[{"name":"原始表名","access":"read|write|readwrite"}],"evidence":{"file":"相对路径","line":1,"symbol":"标识符"}}],',
   '"edges":[{"from":"n1","to":"n2","kind":"flow|data|auth","label":"动作","condition":"分支条件","state":"目标状态","evidence":{"file":"相对路径","line":1,"symbol":"标识符"}}]}',
-  '业务顺序和回退用 flow。每条判断出口都写具体条件。只列该节点直接读写且源码可查的表，否则 tables 为空数组。主图最多 40 节点、80 条边。',
+  '业务顺序和回退用 flow。每条判断出口都写具体条件。数据、权限和外部系统的关联用 data/auth，方向从使用它们的主干节点指向辅助节点。只列该节点直接读写且源码可查的表，否则 tables 为空数组。主图最多 40 节点、80 条边。',
 ].join('\n');
 
 const TABLE_ACCESS_LABEL = { read: '读', write: '写', readwrite: '读写' };
@@ -1139,7 +1190,6 @@ const DRAFT_PROMPT = ({ business, node, neighbors, requirement, filesDigest }) =
   `选中节点：${node.name} [${typeof node.kind === 'string' ? node.kind : 'process'}]`,
   typeof node.summary === 'string' && node.summary !== '' ? `节点说明：${node.summary}` : '',
   neighbors === '' ? '' : `业务相邻关系：\n${neighbors}`,
-  Array.isArray(node.files) && node.files.length > 0 ? `节点关联文件：${node.files.join(', ')}` : '',
   [node.actor, node.before, node.after].filter(Boolean).join(' → '),
   tablesLine(node.tables),
   '',
@@ -1162,10 +1212,10 @@ const DRAFT_PROMPT = ({ business, node, neighbors, requirement, filesDigest }) =
 async function flowDigest(project, business, body, store, signal) {
   const full = async reason => {
     signal?.throwIfAborted();
-    return { ...await buildProjectDigest(project, business), source: 'project', reason };
+    return { ...await buildProjectDigest(project, business, signal), source: 'project', reason };
   };
   if (body.focus?.name) {
-    const excerpts = await buildNodeDigest(project, body.focus.files);
+    const excerpts = await buildNodeDigest(project, body.focus.files, signal);
     if (excerpts) return { source: 'focus', tree: '', excerpts };
     return full('missing_focus');
   }
@@ -1202,11 +1252,17 @@ async function flowDigest(project, business, body, store, signal) {
     if (pending.has(file)) return full('stale_evidence');
     if (isSecretFile(file) || !TEXT_EXT.has(extname(file).toLowerCase())) continue;
     const actual = await resolveProjectFile(root, root, file);
-    if (!actual || actual !== resolve(root, file) || isSecretFile(actual)) return full('stale_evidence');
-    const text = await safeRead(actual, 200_000);
-    if (!text || createHash('sha256').update(text).digest('hex') !== map.baseline.files[file]?.sha256) {
+    if (!actual || actual !== resolve(root, file)) return full('stale_evidence');
+    let capture;
+    try {
+      capture = await hashFileCapture(actual, 200_000, undefined, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!error?.code) throw error;
       return full('stale_evidence');
     }
+    const text = capture.sample;
+    if (!text || text.includes('\0') || capture.sha256 !== map.baseline.files[file]?.sha256) return full('stale_evidence');
     const excerpt = clip(excerptOf(file, text, 80, symbol ? [symbol.toLowerCase(), ...keywords] : keywords), MAX_EXCERPT_CHARS);
     const block = `--- ${file} ---\n${excerpt}`;
     if (!excerpt || total + block.length > MAX_DIGEST_CHARS) continue;
@@ -1252,8 +1308,9 @@ async function handleAnalyze(ctx, liveSessions, body, signal, moduleStore) {
     disposeAnalysisSession(liveSessions, entry);
     throw bizError('agent returned no usable graph', 502);
   }
-  const graph = await attachTableEvidence(normalizeGraph(parsed, projectPath), projectPath);
-  await checkReferences(graph, projectPath);
+  const read = await evidenceReader(projectPath, signal);
+  const graph = await attachTableEvidence(normalizeGraph(parsed, projectPath), read, signal);
+  await checkReferences(graph, read, signal);
   attachGraphChecks(graph);
   return { graph, sessionId: entry.sessionId, retrieval };
 }
@@ -1278,7 +1335,8 @@ async function handleDraft(ctx, liveSessions, body, signal) {
     if (related.length > 0) neighbors = related.slice(0, 12).join('\n');
   }
 
-  const filesDigest = await buildNodeDigest(projectPath, node.files);
+  const filesDigest = await buildNodeDigest(projectPath, node.files, signal);
+  signal?.throwIfAborted();
   // Only a Session this plugin started for this project, so it is known to be read-only.
   const known = liveSessions.get(body.sessionId);
   const entry = known?.cwd === projectPath && !known.failed
@@ -1292,10 +1350,24 @@ async function handleDraft(ctx, liveSessions, body, signal) {
   return { prompt: clip(trimmed, 12000), sessionId: entry.sessionId };
 }
 
+// Project menus, history and the directory picker must agree on the same root.
+// Keep the original record on disk when presenting legacy symlink aliases.
+async function historyView(entries, roots = new Map()) {
+  for (const { projectPath } of entries) {
+    if (!isAbsolute(projectPath) || roots.has(projectPath)) continue;
+    const info = await existingRealDirectory(projectPath);
+    roots.set(projectPath, info.exists ? info.path : projectPath);
+  }
+  return entries.map(entry => {
+    const path = roots.get(entry.projectPath);
+    return path && path !== entry.projectPath ? { ...entry, projectPath: path } : entry;
+  });
+}
+
 function handleHistoryGet() {
   return withHistory(async () => {
     const { entries } = await readHistoryState();
-    return { entries: entries.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0)) };
+    return { entries: await historyView(entries.sort((a, b) => (Number(b.at) || 0) - (Number(a.at) || 0))) };
   });
 }
 
@@ -1313,7 +1385,7 @@ function handleHistoryMerge(body) {
       const existing = byId.get(entry.id);
       if (existing === undefined || (Number(entry.at) || 0) >= (Number(existing.at) || 0)) byId.set(entry.id, entry);
     }
-    return { entries: await writeHistoryFile([...byId.values()], state.unreadable) };
+    return { entries: await historyView(await writeHistoryFile([...byId.values()], state.unreadable)) };
   });
 }
 
@@ -1321,11 +1393,14 @@ function handleHistoryMerge(body) {
 function handleHistoryUpsert(body) {
   const entry = body.entry;
   if (!isHistoryEntry(entry)) throw bizError('history upsert requires a valid entry');
-  const sameRun = (other) => other.projectPath === entry.projectPath && (other.business ?? '') === (entry.business ?? '');
   return withHistory(async () => {
     const state = await readHistoryState();
-    const rest = state.entries.filter((other) => other.id !== entry.id && !(body.replaceSameRun === true && sameRun(other)));
-    return { entries: await writeHistoryFile([{ ...entry, at: Number(entry.at) || Date.now() }, ...rest], state.unreadable) };
+    const roots = new Map();
+    const [current, ...others] = await historyView(body.replaceSameRun === true ? [entry, ...state.entries] : [entry], roots);
+    const rest = state.entries.filter((other, i) => other.id !== entry.id && !(body.replaceSameRun === true
+      && others[i].projectPath === current.projectPath && (other.business ?? '') === (entry.business ?? '')));
+    const saved = await writeHistoryFile([{ ...current, at: Number(entry.at) || Date.now() }, ...rest], state.unreadable);
+    return { entries: await historyView(saved, roots) };
   });
 }
 
@@ -1339,9 +1414,11 @@ function handleHistoryDelete(body) {
   return withHistory(async () => {
     if (body.all === true) return { entries: await writeHistoryFile([], []) };
     const state = await readHistoryState();
-    const kept = state.entries.filter((entry) => !(
-      (ids !== null && ids.has(entry.id)) || (project !== null && entry.projectPath === project)));
-    return { entries: await writeHistoryFile(kept, state.unreadable) };
+    const roots = new Map();
+    const [target, ...rows] = project === null ? [] : await historyView([{ projectPath: project }, ...state.entries], roots);
+    const kept = state.entries.filter((entry, i) => !(
+      (ids !== null && ids.has(entry.id)) || (project !== null && rows[i].projectPath === target.projectPath)));
+    return { entries: await historyView(await writeHistoryFile(kept, state.unreadable), roots) };
   });
 }
 
@@ -1365,7 +1442,7 @@ async function handleOpenFile(body) {
   const rel = typeof body.file === 'string' ? body.file.trim() : '';
   if (rel === '') throw bizError('open-file requires a file');
   const full = resolve(projectPath, rel);
-  if (!full.startsWith(`${projectPath}${sep}`)) throw bizError('file is outside the project', 403);
+  if (!insideProject(projectPath, full)) throw bizError('file is outside the project', 403);
   let info;
   try {
     info = await stat(full);
@@ -1375,7 +1452,7 @@ async function handleOpenFile(body) {
   if (!info.isFile()) throw bizError(`not a file: ${rel}`);
   // A symlink inside the project must not open a file outside it.
   const [realRoot, realFile] = await Promise.all([realpath(projectPath), realpath(full)]);
-  if (!realFile.startsWith(`${realRoot}${sep}`)) throw bizError('file is outside the project', 403);
+  if (!insideProject(realRoot, realFile)) throw bizError('file is outside the project', 403);
   const { command, args } = revealCommand(realFile);
   await new Promise((resolvePromise, reject) => {
     const child = spawn(command, args, { stdio: 'ignore', detached: true, windowsHide: true });
@@ -1550,6 +1627,7 @@ export function apply(ctx, options = {}) {
   const ROUTES = [
     ['/ping', ['GET'], async () => handlePing(ctx)],
     ['/projects', ['GET'], async () => handleProjectsGet(moduleStore)],
+    ['/resolve-project', ['POST'], async body => ({ projectPath: await realpath(resolveProjectPath(body.projectPath)) })],
     ['/analyze', ['POST'], async (body, signal) => handleAnalyze(ctx, liveSessions, body, signal, moduleStore)],
     ['/draft', ['POST'], async (body, signal) => handleDraft(ctx, liveSessions, body, signal)],
     ['/history', ['GET'], async () => handleHistoryGet()],

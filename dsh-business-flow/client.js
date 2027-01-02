@@ -283,6 +283,8 @@ window.__ModuleLoader__.load({
       mmPreviewSessionBusy: 'The preview session is running a task. Retry when it finishes.',
       mmPreviewPanel: 'The Page Preview sidebar did not connect. Check that the plugin is running.',
       mmPreviewRoot: 'The preview session belongs to another project. Reopen this project from Recent projects.',
+      mmPreviewConfig: 'Configure this project in Page Preview before launching it.',
+      mmPreviewUnsupported: 'Page Preview does not support this page or project yet.',
       mmPreviewChoice: 'Page Preview needs a specific app, route or route parameters. Select these in Page Preview.',
       mmPageLocation: 'Page / source', mmPageOwner: 'Owner / route', mmPreviewStatus: 'Preview', mmPageActions: 'Actions',
       mmNotConnected: 'Offline', mmLayoutOnly: 'Layout', mmRouteChoices: 'Select route',
@@ -558,6 +560,8 @@ window.__ModuleLoader__.load({
       mmPreviewSessionBusy: '预览会话正在执行任务，请在任务结束后重试。',
       mmPreviewPanel: '页面预览侧栏未连接，请检查 Page Preview 是否正在运行。',
       mmPreviewRoot: '预览会话与当前项目不一致，请从「最近项目」重新打开此项目。',
+      mmPreviewConfig: '请先在 Page Preview 中完成该项目的预览配置。',
+      mmPreviewUnsupported: 'Page Preview 暂不支持预览该页面或项目。',
       mmPreviewChoice: '需要在 Page Preview 中指定应用、路由或路由参数。',
       mmPageLocation: '页面 / 代码位置', mmPageOwner: '所属功能 / 路由', mmPreviewStatus: '预览状态', mmPageActions: '操作',
       mmNotConnected: '未连接', mmLayoutOnly: '布局页', mmRouteChoices: '需选路由',
@@ -856,13 +860,14 @@ window.__ModuleLoader__.load({
       .bf-files { display: flex; flex-direction: column; gap: 3px; padding-top: 8px;
         border-top: 1px solid var(--dsw-alias-border-l1, rgba(0,0,0,.08)); max-height: 150px; overflow-y: auto; }
       .bf-file { width: 100%; text-align: left; border: 0; background: transparent; padding: 0 4px; margin: 0 -4px;
-        border-radius: 5px; cursor: pointer; }
-      .bf-file:hover { color: var(--bf-accent); background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
-      .bf-file:focus-visible { outline: 2px solid var(--bf-accent); outline-offset: 0; }
-      .bf-file { display: block; font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+        border-radius: 5px; cursor: pointer;
+        display: block; font-family: var(--ds-font-family-code, ui-monospace, SFMono-Regular, Menlo, monospace);
         font-size: 11px; line-height: 1.6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         color: var(--dsw-alias-label-secondary, #57606a); }
-      .bf-icon-btn { border: 0; background: transparent; cursor: pointer; width: 22px; height: 22px; border-radius: 6px;
+      .bf-file:hover { color: var(--bf-accent); background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
+      .bf-file:focus-visible { outline: 2px solid var(--bf-accent); outline-offset: 0; }
+      .bf-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none;
+        border: 0; background: transparent; cursor: pointer; width: 22px; height: 22px; border-radius: 6px;
         color: var(--dsw-alias-label-secondary, #57606a); font-size: 15px; line-height: 1; }
       .bf-icon-btn:hover { color: var(--dsw-alias-label-primary, #1f2328); background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.05)); }
       .bf-error { flex: none; margin: 0 16px 8px; padding: 8px 11px; border-radius: 8px;
@@ -917,7 +922,6 @@ window.__ModuleLoader__.load({
       .bf-btn-danger { background: var(--dsw-alias-state-error-primary, #cf222e); border-color: transparent; color: #fff; }
       .bf-btn-danger:hover:not(:disabled) { filter: brightness(1.06); background: var(--dsw-alias-state-error-primary, #cf222e); }
       .bf-text-danger { color: var(--dsw-alias-state-error-primary, #cf222e); }
-      .bf-icon-btn { display: inline-flex; align-items: center; justify-content: center; flex: none; }
       .bf-icon-danger:hover { color: var(--dsw-alias-state-error-primary, #cf222e);
         background: color-mix(in srgb, var(--dsw-alias-state-error-primary, #cf222e) 10%, transparent); }
       .bf-flow-warnings { flex: none; font-size: 12px; line-height: 1.7; max-height: 128px; overflow: auto;
@@ -1179,6 +1183,8 @@ window.__ModuleLoader__.load({
       .bf-mm-row { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; border: 0; border-radius: 8px;
         padding: 5px 10px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
         transition: background .12s var(--bf-ease); }
+      .bf-mm-row-main { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; min-height: 28px;
+        border: 0; background: transparent; color: inherit; cursor: pointer; text-align: left; font: inherit; padding: 0; }
       .bf-mm-row:hover { background: var(--dsw-alias-interactive-bg-hover, rgba(0,0,0,.04)); }
       .bf-mm-row.is-selected { background: color-mix(in srgb, var(--bf-accent) 10%, transparent); font-weight: 600; }
       .bf-mm-row-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; }
@@ -1896,10 +1902,15 @@ window.__ModuleLoader__.load({
       // A probe inside the page turns var() / color-mix() into the plain rgb() other viewers understand.
       const probe = document.createElement('span');
       page.appendChild(probe);
-      const plain = (value) => {
-        probe.style.color = '';
-        probe.style.color = resolveCssColor(value, style);
-        return probe.style.color === '' ? resolveCssColor(value, style) : window.getComputedStyle(probe).color;
+      const colors = new Map();
+      const plain = value => {
+        if (!colors.has(value)) {
+          const resolved = resolveCssColor(value, style);
+          probe.style.color = '';
+          probe.style.color = resolved;
+          colors.set(value, probe.style.color ? window.getComputedStyle(probe).color : resolved);
+        }
+        return colors.get(value);
       };
       for (const element of [clone, ...clone.querySelectorAll('*')]) {
         for (const attribute of ['fill', 'stroke']) {
@@ -2446,19 +2457,32 @@ window.__ModuleLoader__.load({
         }));
     }
 
-    function ConfirmDialog({ title, body, confirmLabel, cancelLabel, busy, exiting, onConfirm, onCancel, primary }) {
+    function ConfirmDialog({ title, body, confirmLabel, cancelLabel, busy, exiting, onConfirm, onCancel, primary, returnFocus }) {
       const cancelRef = useRef(null);
+      const confirmRef = useRef(null);
+      const close = useRef(null);
+      close.current = !busy && !exiting ? onCancel : null;
       useEffect(() => {
-        cancelRef.current?.focus?.();
-        const onKey = (event) => {
+        const previous = returnFocus ?? document.activeElement;
+        cancelRef.current?.focus();
+        const onKey = event => {
           if (event.key === 'Escape') {
             event.stopPropagation();
-            onCancel();
+            close.current?.();
+          } else if (event.key === 'Tab') {
+            event.preventDefault();
+            const [first, last] = [cancelRef.current, confirmRef.current];
+            if (document.activeElement === first) last?.focus();
+            else if (document.activeElement === last || !event.shiftKey) first?.focus();
+            else last?.focus();
           }
         };
         window.addEventListener('keydown', onKey, true);
-        return () => window.removeEventListener('keydown', onKey, true);
-      }, [onCancel]);
+        return () => {
+          window.removeEventListener('keydown', onKey, true);
+          if (previous?.isConnected) previous.focus?.();
+        };
+      }, []);
       return h('div', {
         className: `bf-overlay${exiting ? ' dshp-exit-fade' : ''}`,
         onClick: (event) => event.stopPropagation(),
@@ -2469,7 +2493,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'bf-dialog-body' }, body),
           h('div', { className: 'bf-dialog-foot' },
             h('button', { className: 'bf-btn', ref: cancelRef, onClick: onCancel, disabled: busy }, cancelLabel),
-            h('button', { className: primary ? 'bf-btn bf-btn-primary' : 'bf-btn bf-btn-danger', onClick: onConfirm, disabled: busy }, confirmLabel))));
+            h('button', { className: primary ? 'bf-btn bf-btn-primary' : 'bf-btn bf-btn-danger', ref: confirmRef, onClick: onConfirm, disabled: busy }, confirmLabel))));
     }
 
     function HistoryDrawer({ entries, loading, error, currentId, currentProject, onPick, onAskDelete, onClose, onCompare, comparable, exiting, t }) {
@@ -2536,7 +2560,11 @@ window.__ModuleLoader__.load({
                   className: `bf-hist-row${entry.id === currentId ? ' is-active' : ''}`,
                   role: 'button', tabIndex: 0,
                   onClick: () => onPick(entry),
-                  onKeyDown: (event) => { if (event.key === 'Enter') onPick(entry); },
+                  onKeyDown: event => {
+                    if (event.target !== event.currentTarget || !['Enter', ' '].includes(event.key)) return;
+                    event.preventDefault();
+                    onPick(entry);
+                  },
                 },
                   h('div', { className: 'bf-hist-main' },
                     h('div', { className: 'bf-hist-title' }, entry.business || entry.graph.business || folderName(entry.projectPath)),
@@ -2580,6 +2608,34 @@ window.__ModuleLoader__.load({
       return 'flow:' + JSON.stringify(projectPath || '');
     }
 
+    const recentProjects = new Set();
+    const PROJECT_CACHE_LIMIT = 8;
+
+    // Trim reconstructible state only. A live request or unsaved draft is
+    // pinned even if that temporarily exceeds the cache target.
+    function rememberProject(path) {
+      if (!path) return;
+      recentProjects.delete(path);
+      recentProjects.add(path);
+      for (const old of recentProjects) {
+        if (recentProjects.size <= PROJECT_CACHE_LIMIT) break;
+        if (old === path) continue;
+        const flow = flowStateKey(old) + ':';
+        const map = moduleStateKey(old);
+        const read = key => PAGE_STATE.get(flow + key);
+        if (read('busy') || read('requirement') || read('prompt') || read('error')
+          || read('parents')?.some(p => p.requirement || p.prompt)
+          || PAGE_STATE.get(map + ':job') || PAGE_STATE.get(map + ':result')?.error) continue;
+        for (const key of PAGE_STATE.keys()) {
+          if (!key.startsWith(flow) && key !== map && !key.startsWith(map + ':')) continue;
+          if (PAGE_LISTENERS.has(key) || (key === flow + 'business' && read('business'))) continue;
+          PAGE_STATE.delete(key);
+        }
+        previewBridge.sessions.delete(old);
+        recentProjects.delete(old);
+      }
+    }
+
     function setFlowState(projectPath, values) {
       const prefix = flowStateKey(projectPath) + ':';
       for (const [key, value] of Object.entries(values)) setPageState(prefix + key, value);
@@ -2589,6 +2645,33 @@ window.__ModuleLoader__.load({
       const key = flowStateKey(projectPath) + ':ref:' + name;
       if (!PAGE_STATE.has(key)) PAGE_STATE.set(key, { current: initial });
       return PAGE_STATE.get(key);
+    }
+
+    function moduleStateKey(projectPath) {
+      return 'mm:' + JSON.stringify(projectPath || '');
+    }
+
+    // The request belongs to the project. Only the mounted panel may load the
+    // published map, once the host has also finished any pending draft save.
+    async function runModuleJob(cacheKey, kind, args, { mapId, scope }, post) {
+      if (PAGE_STATE.get(cacheKey + ':job')) return;
+      const controller = new AbortController();
+      setPageState(cacheKey + ':job', { action: kind, mapId, startedAt: Date.now(), controller });
+      const result = { mapId };
+      try {
+        const response = await post(kind, { ...args, confirmedScope: scope }, controller.signal);
+        if (response.status === 'completed') {
+          setPageState(cacheKey + ':' + mapId + ':settings', false);
+          result.resetExpansion = kind === 'generate';
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) result.error = error.message;
+        if (kind === 'generate') result.instruction = args.instruction;
+      } finally {
+        setPageState(cacheKey + ':result', result);
+        setPageState(cacheKey + ':job', null);
+        markProjectsChanged();
+      }
     }
 
     function markProjectsChanged() {
@@ -2667,6 +2750,27 @@ window.__ModuleLoader__.load({
       return Object.assign(new Error(t(key)), { previewReason: key });
     }
 
+    function sameWorkspace(cwd, project) {
+      if (typeof cwd !== 'string' || !cwd || typeof project !== 'string' || !project) return false;
+      const trim = value => /^[a-z]:[\\/]|^\\\\/i.test(value)
+        ? value.replaceAll('\\', '/').replace(/\/+$/, '') : value.replace(/\/+$/, '');
+      return trim(cwd) === trim(project);
+    }
+
+    async function previewSessionMatches(cwd, project, signal) {
+      if (sameWorkspace(cwd, project)) return true;
+      if (typeof cwd !== 'string' || !cwd) return false;
+      // Only resolve the previous session of this project. Its symlink may
+      // have changed since the last click, so never cache an alias as proof.
+      try {
+        const root = await api('/resolve-project', { method: 'POST', body: { projectPath: cwd }, signal });
+        return sameWorkspace(root.projectPath, project);
+      } catch (error) {
+        if (error.status === 400) return false; // The previous directory no longer exists.
+        throw error;
+      }
+    }
+
     const previewBridge = {
       scope: null,
       active: null,
@@ -2678,7 +2782,7 @@ window.__ModuleLoader__.load({
         if (typeof scope?.remote.pagePreview.catalog !== 'function') return null;
         if (!session) {
           const rows = scope.get?.('sessions')?.list?.getSnapshot()?.byId ?? {};
-          session = Object.keys(rows).find(id => rows[id]?.cwd === project);
+          session = Object.keys(rows).find(id => sameWorkspace(rows[id]?.cwd, project));
         }
         if (!session) return null;
         const last = this.lastCatalog;
@@ -2717,7 +2821,9 @@ window.__ModuleLoader__.load({
           // bridge opened, while it still belongs to this exact project.
           const saved = this.sessions.get(project);
           const row = saved && scope.get?.('sessions')?.list?.getSnapshot()?.byId?.[saved];
-          session = row?.cwd === project ? saved : await scope.uiWorkspace.connectWorkspace(id);
+          const reuse = saved && await previewSessionMatches(row?.cwd, project, signal);
+          if (!alive() || signal.aborted) return;
+          session = reuse ? saved : await scope.uiWorkspace.connectWorkspace(id);
           if (!alive() || signal.aborted) return;
           if (!session) throw new Error(t('mmPanelTimeout'));
           this.sessions.set(project, session);
@@ -2759,6 +2865,7 @@ window.__ModuleLoader__.load({
             const reason = new Map([
               ['busy', 'mmPreviewBusy'], ['not_found', 'mmPreviewMissing'], ['stale_page', 'mmPreviewReasonChanged'],
               ['session_busy', 'mmPreviewSessionBusy'], ['panel_unavailable', 'mmPreviewPanel'],
+              ['needs_configuration', 'mmPreviewConfig'], ['unsupported', 'mmPreviewUnsupported'],
               ['root_mismatch', 'mmPreviewRoot'], ['needs_selection', 'mmPreviewChoice'],
             ]).get(status);
             throw previewFailure(reason ?? 'mmPreviewFail', t);
@@ -3156,7 +3263,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'bf-mm-prog-title' }, progress?.message || t('mmGenerating')),
           h('span', { className: 'bf-spacer' }),
           progress?.filteredFiles > 0 ? h('span', { className: 'bf-mm-tag' }, t('mmProgressFiltered', { n: progress.filteredFiles })) : null,
-          h('button', { className: 'bf-btn bf-btn-sm', onClick: onCancel }, t('cancelRun'))),
+          onCancel ? h('button', { className: 'bf-btn bf-btn-sm', onClick: onCancel }, t('cancelRun')) : null),
         h('div', { className: 'bf-mm-prog-track' },
           h('div', {
             className: `bf-mm-prog-fill${isIndet ? ' is-indet' : ''}`,
@@ -3242,7 +3349,7 @@ window.__ModuleLoader__.load({
     }
 
     function ModuleMapWorkspace({ ctx, projectPath, t, projectList = null }) {
-      const cacheKey = 'mm:' + JSON.stringify(projectPath);
+      const cacheKey = moduleStateKey(projectPath);
       const [activeMapId, setActiveMapId] = usePersisted(cacheKey, '');
       const mapStateKey = `${cacheKey}:${activeMapId || 'none'}`;
       const [instruction, setInstruction] = useState('');
@@ -3260,10 +3367,12 @@ window.__ModuleLoader__.load({
       };
       const [checkResult, setCheckResult] = useState(null);
       const [nodeFiles, setNodeFiles] = useState(null);
-      const [mmBusy, setMmBusy] = useState('');
-      const [mmBusySince, setMmBusySince] = useState(0);
+      const [pending, setPending] = useState('load');
+      const [job] = usePersisted(cacheKey + ':job', null);
       const [now, setNow] = useState(Date.now());
       const [liveProgress, setLiveProgress] = useState(null);
+      const mmBusy = job?.action || liveProgress?.action || pending;
+      const mmBusySince = job?.startedAt ?? liveProgress?.startedAt ?? 0;
       const lastAudit = snapshot?.lastRun;
       const [settingsOpen, setSettingsOpen] = usePersisted(mapStateKey + ':settings', false);
       const [mmError, setMmError] = useState('');
@@ -3306,25 +3415,11 @@ window.__ModuleLoader__.load({
       const elapsed = isLongJob && mmBusySince > 0 ? Math.max(0, Math.round((now - mmBusySince) / 1000)) : 0;
 
       useEffect(() => {
-        if (!isLongJob || !projectPath) {
-          setLiveProgress(null);
-          return undefined;
-        }
-        let stopped = false;
+        if (!isLongJob) return;
+        setNow(Date.now());
         const tick = window.setInterval(() => setNow(Date.now()), 1000);
-        const poll = () => {
-          post('progress', {}).then((res) => {
-            if (!stopped && res?.progress) setLiveProgress(res.progress);
-          }).catch(() => {});
-        };
-        poll();
-        const timer = window.setInterval(poll, 450);
-        return () => {
-          stopped = true;
-          window.clearInterval(tick);
-          window.clearInterval(timer);
-        };
-      }, [isLongJob, projectPath]);
+        return () => window.clearInterval(tick);
+      }, [isLongJob]);
 
       useEffect(() => {
         if (notice === '') return undefined;
@@ -3363,36 +3458,26 @@ window.__ModuleLoader__.load({
       }, [dialog, exportOpen, moreOpen, fullscreen, selectedNodeId]);
 
       async function run(key, task) {
-        if (!projectPath || action.current) return;
+        if (!projectPath || action.current || PAGE_STATE.get(cacheKey + ':job')) return;
         checking.current?.abort();
         const controller = new AbortController();
         action.current = controller;
-        setMmBusy(key);
-        setMmBusySince(Date.now());
-        setNow(Date.now());
+        setPending(key);
         clearError();
         try { await task(controller.signal); }
         catch (error) {
           if (!controller.signal.aborted && error.code === 'no_changes') {
             window.setTimeout(() => { if (alive.current) handleCheckUpdates('full'); }, 0);
           } else if (!controller.signal.aborted) showError(error);
-          else if (key === 'generate' || key === 'update') {
-            window.setTimeout(() => {
-              if (alive.current && !action.current) run('load', (sig) => load(sig, activeMapId));
-            }, 220);
-          }
-        }
-        finally {
-          if (key === 'generate' || key === 'update') markProjectsChanged();
+        } finally {
           if (action.current === controller) {
-            setMmBusy('');
-            setLiveProgress(null);
+            setPending('');
             action.current = null;
           }
         }
       }
 
-      async function load(signal, preferred, { resetExpansion = false } = {}) {
+      async function load(signal, preferred, { resetExpansion = false, instruction: retryInstruction } = {}) {
         const listed = await post('list', {}, signal);
         signal.throwIfAborted();
         const mapId = listed.maps.find(m => m.mapId === preferred)?.mapId ?? listed.lastUsedMapId ?? '';
@@ -3404,7 +3489,7 @@ window.__ModuleLoader__.load({
         setNodeFiles(null);
         setDraftAction('');
         setInstruction((current) => {
-          const next = info?.instruction ?? '';
+          const next = retryInstruction ?? info?.instruction ?? '';
           return current !== '' && normalizeClientInstruction(current) === normalizeClientInstruction(next) ? current : next;
         });
         if (!mapId) { setPageState(cacheKey + ':reference', null); return; }
@@ -3428,9 +3513,6 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         alive.current = true;
-        const lastError = PAGE_STATE.get(mapStateKey + ':previewError');
-        run('load', signal => load(signal, activeMapId));
-        if (lastError) setPreviewError(lastError);
         return () => {
           alive.current = false;
           action.current?.abort();
@@ -3440,8 +3522,46 @@ window.__ModuleLoader__.load({
         };
       }, []);
 
+      useEffect(() => {
+        if (!projectPath) { setPending(''); return; }
+        const controller = new AbortController();
+        const { signal } = controller;
+        const result = PAGE_STATE.get(cacheKey + ':result');
+        let preferred = job?.mapId ?? result?.mapId ?? activeMapId;
+        let timer;
+        const poll = async () => {
+          let progress;
+          try {
+            ({ progress } = await post('progress', {}, signal));
+          } catch (error) {
+            if (signal.aborted) return;
+            showError(error);
+          }
+          if (signal.aborted) return;
+          setLiveProgress(progress ?? null);
+          if (job || progress) {
+            preferred = progress?.mapId ?? preferred;
+            timer = window.setTimeout(poll, 900);
+            return;
+          }
+          try {
+            await load(signal, preferred, preferred === result?.mapId ? result : undefined);
+            signal.throwIfAborted();
+            if (result?.error) setMmError(result.error);
+            if (result === PAGE_STATE.get(cacheKey + ':result')) PAGE_STATE.delete(cacheKey + ':result');
+          } catch (error) {
+            if (!signal.aborted) showError(error);
+          } finally {
+            if (!signal.aborted) setPending('');
+          }
+        };
+        if (!job) setPending('load');
+        poll();
+        return () => { controller.abort(); window.clearTimeout(timer); };
+      }, [job, projectPath]);
+
       function handleCheckUpdates(mode = 'quick') {
-        if (!snapshot || action.current || dialog) return;
+        if (!snapshot || action.current || dialog || PAGE_STATE.get(cacheKey + ':job')) return;
         if (checking.current && !checking.current.signal.aborted && (mode === 'quick' || checking.current.mode === 'full')) return;
         const controller = new AbortController();
         controller.mode = mode;
@@ -3471,13 +3591,14 @@ window.__ModuleLoader__.load({
         };
       }, [snapshot]);
 
-      const plan = kind => run('plan', async signal => {
+      const plan = (kind, returnFocus = document.activeElement) => run('plan', async signal => {
         const args = kind === 'update' ? { mapId: activeMapId, expectedVersion: snapshot.version } : { instruction };
         const payload = await post('plan', { action: kind, ...args }, signal);
         signal.throwIfAborted();
         const p = payload.plan;
         const filterDetail = formatFilterStats(p.filteredStats, t);
         setDialog({
+          returnFocus,
           title: t(p.resume ? 'mmContinue' : kind === 'update' ? 'mmUpdate' : p.version ? 'mmRebuild' : 'mmGenerate'),
           body: h(React.Fragment, null,
             h('div', null, p.model ? t('mmEstimate', {
@@ -3488,13 +3609,12 @@ window.__ModuleLoader__.load({
             p.affected.length ? h('div', null, t('mmImpact', { list: p.affected.join('、') })) : null,
             p.scanState !== 'complete' ? h('div', null, t('mmPartial')) : null,
             h('div', { className: 'bf-mm-paths' }, [...p.local, ...p.files].slice(0, 120).join('\n'))),
-          confirm: () => run(kind, async request => {
-            const result = await post(kind, { ...args, confirmedScope: p.scope }, request);
-            request.throwIfAborted();
-            await load(request, p.mapId, { resetExpansion: kind === 'generate' });
-            if (result.status === 'paused_budget') setDraftAction(kind);
-            if (result.status === 'completed') setPageState(cacheKey + ':' + p.mapId + ':settings', false);
-          }),
+          confirm: () => {
+            if (action.current) return;
+            checking.current?.abort();
+            clearError();
+            return runModuleJob(cacheKey, kind, args, p, post);
+          },
         });
       });
 
@@ -3826,7 +3946,7 @@ window.__ModuleLoader__.load({
         const availW = Math.max(240, canvasSize.width - 28);
         const availH = Math.max(200, canvasSize.height - 28);
         const raw = Math.min(1, availW / graphLayout.width, availH / graphLayout.height);
-        const floor = mode === 'all' ? 0.3 : 1;
+        const floor = mode === 'all' ? 0.3 : 0.8;
         const next = Math.max(floor, Math.round(raw * 100) / 100);
         setZoom((cur) => (cur === next ? cur : next));
         if (mode === 'all' && canvasRef.current) canvasRef.current.scrollTo?.({ left: 0, top: 0 });
@@ -3951,26 +4071,29 @@ window.__ModuleLoader__.load({
           const isExpanded = query !== '' || expandedSet.has(node.id);
           const vkind = moduleVisualKind(node);
           const fCount = typeof node.fileCount === 'number' ? node.fileCount : node.evidenceCount;
-          rows.push(h('button', {
+          rows.push(h('div', {
             key: node.id,
-            type: 'button',
             className: `bf-mm-row${selectedNodeId === node.id ? ' is-selected' : ''}`,
             style: { paddingLeft: `${10 + depth * 18}px` },
-            onClick: () => handleSelectNode(node.id),
-            onDoubleClick: () => { if (children.length > 0) { setViewMode('graph'); handleFocusNode(node.id); } },
           },
             children.length > 0
-              ? h('span', {
-                onClick: (event) => { event.stopPropagation(); toggleExpand(node.id); },
-                style: { width: 14, textAlign: 'center', flex: 'none' },
+              ? h('button', {
+                type: 'button', className: 'bf-icon-btn', 'aria-expanded': isExpanded, disabled: !!query,
+                'aria-label': (isExpanded ? t('mmCollapseChildren') : t('mmExpandChildren')) + ' ' + nodeLabel(node),
+                onClick: () => toggleExpand(node.id),
               }, isExpanded ? '▾' : '▸')
-              : h('span', { style: { width: 14, flex: 'none' } }),
+              : h('span', { style: { width: 22, flex: 'none' } }),
+            h('button', {
+              type: 'button', className: 'bf-mm-row-main',
+              onClick: () => handleSelectNode(node.id),
+              onDoubleClick: () => { if (children.length > 0) { setViewMode('graph'); handleFocusNode(node.id); } },
+            },
             h('i', { className: 'bf-dot', style: { background: MM_COLOR[vkind] } }),
             h('span', { className: 'bf-mm-row-name', title: node.summary || nodeLabel(node) }, nodeLabel(node)),
             node.ui?.pageCount ? h('span', { className: 'bf-mm-tag is-ok' }, t('mmFrontPages', { n: node.ui.pageCount })) : null,
             fCount > 0 ? h('span', { className: 'bf-mm-row-count' }, t('mmFileCount', { n: fCount })) : null,
             node.needsVerification ? h('span', { className: 'bf-mm-tag is-warn' }, t('mmNeedsVerification')) : null,
-            h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(node, t))));
+            h('span', { className: 'bf-mm-tag' }, moduleNodeKindLabel(node, t)))));
           if (isExpanded && childRows.length > 0) rows.push(...childRows);
         }
         return rows;
@@ -4282,7 +4405,7 @@ window.__ModuleLoader__.load({
 
       return h('div', { className: 'bf-mm-wrap' },
         dialog ? h(ConfirmDialog, {
-          title: dialog.title, body: dialog.body, cancelLabel: t('cancel'), confirmLabel: t('mmConfirm'),
+          title: dialog.title, body: dialog.body, returnFocus: dialog.returnFocus, cancelLabel: t('cancel'), confirmLabel: t('mmConfirm'),
           primary: !dialog.destructive, onConfirm: () => { setDialog(null); dialog.confirm(); },
           onCancel: () => setDialog(null),
         }) : null,
@@ -4312,7 +4435,7 @@ window.__ModuleLoader__.load({
               ? 'mmOpenCached'
               : cacheAction.action === 'resume' ? 'mmContinue' : cacheAction.action === 'update' ? 'mmUpdate' : 'mmGenerate'))) : null,
         isLongJob ? h(ModuleProgressCard, {
-          progress: liveProgress, elapsed, onCancel: () => action.current?.abort(), t,
+          progress: liveProgress, elapsed, onCancel: job ? () => job.controller.abort() : null, t,
         }) : null,
         h('div', { className: 'bf-mm-bar' + (snapshot ? ' is-saved' : '') },
           h('select', {
@@ -4351,7 +4474,7 @@ window.__ModuleLoader__.load({
             disabled: mmBusy !== '',
             onClick: () => handleDelete('undo'),
           }, h(Icon, { d: ICON.undo, size: 12 }), t('mmUndo')) : null,
-          mmBusy && !isLongJob ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
+          mmBusy && !isLongJob && action.current ? h('button', { className: 'bf-btn bf-btn-sm', onClick: () => action.current?.abort() },
             t('mmBusy') + ' · ' + t('cancel')) : null,
           (activeMapId || maps.length > 0) ? h('span', { className: 'bf-mm-more' },
             h('button', {
@@ -4391,7 +4514,7 @@ window.__ModuleLoader__.load({
           h('span', { className: 'bf-spacer' }),
           h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy, onClick: () => plan('generate') },
             t('mmUpgradeNow'))) : null,
-        draftAction && !isLongJob && instruction.trim() === maps.find(m => m.mapId === activeMapId)?.instruction
+        draftAction && !isLongJob && normalizedInstruction === normalizeClientInstruction(maps.find(m => m.mapId === activeMapId)?.instruction)
           ? h('div', { className: 'bf-mm-banner' }, t('mmDraft'),
             h('button', { className: 'bf-btn bf-btn-sm bf-btn-primary', disabled: !!mmBusy, onClick: () => plan(draftAction) },
               t('mmContinue'))) : null,
@@ -4594,6 +4717,7 @@ window.__ModuleLoader__.load({
       return function BusinessFlowPage() {
         const [mmEnabled, setMmEnabled] = usePersisted('mmEnabled', false);
         const [projectPath, setProjectPath] = usePersisted('projectPath', '');
+        useEffect(() => { rememberProject(projectPath); }, [projectPath]);
         const flowKey = flowStateKey(projectPath);
         const [business, setBusiness] = usePersisted(flowKey + ':business', '');
         const [graph, setGraph] = usePersisted(flowKey + ':graph', null);
@@ -4609,7 +4733,7 @@ window.__ModuleLoader__.load({
         const [error] = usePersisted(flowKey + ':error', '');
         /** Host text behind a translated error, and how to retry the failed action (if it can be). */
         const [errorDetail, setErrorDetail] = usePersisted(flowKey + ':errorDetail', '');
-        const [errorRetry, setErrorRetry] = usePersisted(flowKey + ':errorRetry', null);
+        const [errorRetry] = usePersisted(flowKey + ':errorRetry', null);
         const setError = useCallback((message) => {
           setFlowState(projectPath, { error: message, errorDetail: '', errorRetry: null });
         }, [projectPath]);
@@ -4620,11 +4744,13 @@ window.__ModuleLoader__.load({
           setFlowState(targetProject, {
             error: friendly,
             errorDetail: failure?.name === 'AbortError' || original === friendly ? '' : original,
-            errorRetry: failure?.name === 'AbortError' || !retry ? null : () => retry,
+            errorRetry: failure?.name === 'AbortError' ? null : retry,
           });
         }, [projectPath, t]);
         /** Model check: `ok` with the provider/model, `nomodel`, `fail`, or '' while unknown. */
-        const [status, setStatus] = useState({ state: '', text: '' });
+        const [modelStatus, setStatus] = useState({ state: '', text: '' });
+        const status = { ...modelStatus, text: modelStatus.state === 'nomodel' ? t('pingNoModel')
+          : modelStatus.state === 'fail' ? t('pingFail') + ': ' + modelStatus.text : modelStatus.text };
         const [copied, setCopied] = useState(false);
         const [history, setHistory] = useState([]);
         const [historyLoading, setHistoryLoading] = useState(true);
@@ -4714,19 +4840,21 @@ window.__ModuleLoader__.load({
 
         // A different node starts a fresh requirement. Compared with the previous selection (not run on
         // mount), so returning to the panel keeps what was typed for the selected node.
-        const lastSelected = useRef(selectedId);
+        const lastSelected = useRef({ projectPath, selectedId });
         useEffect(() => {
-          if (lastSelected.current === selectedId) return;
-          lastSelected.current = selectedId;
+          const previous = lastSelected.current;
+          lastSelected.current = { projectPath, selectedId };
+          if (previous.projectPath !== projectPath || previous.selectedId === selectedId) return;
           setRequirement('');
           setPrompt('');
           setPromptShown(false);
           setFocusTable(null);
-        }, [selectedId]);
+        }, [projectPath, selectedId]);
 
         useEffect(() => { setFocusTable(null); }, [graph]);
 
         useEffect(() => {
+          if (mmEnabled) return;
           const onKey = (event) => {
             if (event.key !== 'Escape' || confirm !== null) return;
             if (historyOpen) setHistoryOpen(false);
@@ -4736,7 +4864,7 @@ window.__ModuleLoader__.load({
           };
           window.addEventListener('keydown', onKey);
           return () => window.removeEventListener('keydown', onKey);
-        }, [selectedId, historyOpen, fullscreen, confirm, focusTable, projectPath]);
+        }, [selectedId, historyOpen, fullscreen, confirm, focusTable, projectPath, mmEnabled]);
 
         const loadHistory = useCallback(async () => {
           setHistoryLoading(true);
@@ -4771,17 +4899,24 @@ window.__ModuleLoader__.load({
         }, []);
 
         useEffect(() => {
-          let alive = true;
-          api('/ping')
-            .then((value) => {
-              if (!alive) return;
-              setStatus(value && value.configured
+          let controller;
+          const refresh = async () => {
+            controller?.abort();
+            controller = new AbortController();
+            const { signal } = controller;
+            try {
+              const value = await api('/ping', { signal });
+              if (!signal.aborted) setStatus(value.configured
                 ? { state: 'ok', text: `${value.provider}/${value.model}` }
-                : { state: 'nomodel', text: t('pingNoModel') });
-            })
-            .catch((e) => { if (alive) setStatus({ state: 'fail', text: `${t('pingFail')}: ${e.message}` }); });
-          return () => { alive = false; };
-        }, []);
+                : { state: 'nomodel' });
+            } catch (e) {
+              if (!signal.aborted) setStatus({ state: 'fail', text: e.message });
+            }
+          };
+          refresh();
+          window.addEventListener('focus', refresh);
+          return () => { controller.abort(); window.removeEventListener('focus', refresh); };
+        }, [mmEnabled, projectPath]);
 
         useEffect(() => {
           if (!historyOpen) return undefined;
@@ -4972,8 +5107,11 @@ window.__ModuleLoader__.load({
           const ui = ctx.get('uiWorkspace');
           if (ui === undefined) { setError('uiWorkspace service unavailable'); return; }
           try {
+            const seq = ++projectOpenSeq.current;
             const path = await ui.pickDirectory();
-            if (path) selectProject(path);
+            if (!path || seq !== projectOpenSeq.current) return;
+            const value = await api('/resolve-project', { method: 'POST', body: { projectPath: path } });
+            if (seq === projectOpenSeq.current) selectProject(value.projectPath);
           } catch (e) { setError(e.message); }
         }, [selectProject, setError]);
 
@@ -4996,7 +5134,7 @@ window.__ModuleLoader__.load({
           const targetProject = entry.projectPath;
           selectProject(targetProject);
           flowRef(targetProject, 'analysisSession', '').current = '';
-          lastSelected.current = null;
+          lastSelected.current = { projectPath: targetProject, selectedId: null };
           setFlowState(targetProject, {
             business: entry.business || entry.graph.business || '', parents: [], view: 'flow',
             graph: entry.graph, graphProject: targetProject, currentId: entry.id, compareId: null,
@@ -5027,7 +5165,7 @@ window.__ModuleLoader__.load({
             if (nextGraph === null) {
               if (!focus && !keepId) {
                 setFlowState(path, {
-                  graph: null, selectedId: null, currentId: null, parents: [], prompt: '', promptShown: false,
+                  graph: null, selectedId: null, currentId: null, parents: [], requirement: '', prompt: '', promptShown: false,
                 });
               }
               setFlowState(path, {
@@ -5037,7 +5175,7 @@ window.__ModuleLoader__.load({
             }
             const updates = {
               view: 'flow', compareId: null, graph: nextGraph, graphProject: path,
-              selectedId: null, prompt: '', promptShown: false,
+              selectedId: null, requirement: '', prompt: '', promptShown: false,
             };
             if (focus) {
               updates.parents = [...read('parents', []), {
@@ -5053,7 +5191,7 @@ window.__ModuleLoader__.load({
             setZoomTouched(false);
             await remember({ id, at: Date.now(), projectPath: path, business: text, graph: nextGraph }, path);
           } catch (e) {
-            if (flowRunCurrent(path, token)) failWith(e, () => runAnalysis(path, text, keepId, focus), path);
+            if (flowRunCurrent(path, token)) failWith(e, { kind: 'analysis', text, keepId, focus }, path);
           } finally {
             finishFlowRun(path, token, controller);
           }
@@ -5104,7 +5242,7 @@ window.__ModuleLoader__.load({
             if (read('selectedId', null) !== nodeId || read('graph', null) !== graphAtRequest) return;
             setFlowState(targetProject, { prompt: value.prompt, promptShown: true });
           } catch (e) {
-            if (flowRunCurrent(targetProject, token)) failWith(e, () => draft(), targetProject);
+            if (flowRunCurrent(targetProject, token)) failWith(e, { kind: 'draft', nodeId }, targetProject);
           } finally {
             finishFlowRun(targetProject, token, controller);
           }
@@ -5190,7 +5328,9 @@ window.__ModuleLoader__.load({
           }
           if (flowEntry) {
             setMmEnabled(false);
-            loadRecord(flowEntry);
+            const key = flowStateKey(project.path);
+            if (PAGE_STATE.get(key + ':busy') || PAGE_STATE.get(key + ':graph')) selectProject(project.path);
+            else loadRecord(flowEntry);
             return;
           }
           if (hasMap) {
@@ -5431,9 +5571,13 @@ window.__ModuleLoader__.load({
               error !== '' ? h('div', { className: 'bf-error', role: 'alert' },
                 h('div', { className: 'bf-error-main' },
                   h('span', { className: 'bf-error-text' }, error),
-                  errorRetry ? h('button', {
+                  errorRetry && (errorRetry.kind === 'analysis' || errorRetry.nodeId === selected?.id) ? h('button', {
                     className: 'bf-btn bf-btn-sm', disabled: busy !== '',
-                    onClick: () => { const retry = errorRetry; setError(''); retry(); },
+                    onClick: () => {
+                      setError('');
+                      if (errorRetry.kind === 'analysis') runAnalysis(projectPath, errorRetry.text, errorRetry.keepId, errorRetry.focus);
+                      else if (errorRetry.nodeId === selected?.id) draft();
+                    },
                   }, t('retry')) : null,
                   h('button', { className: 'bf-icon-btn', title: t('close'), 'aria-label': t('close'), onClick: () => setError('') }, '×')),
                 errorDetail ? h('div', { className: 'bf-error-detail' }, errorDetail) : null) : null,
@@ -5465,7 +5609,7 @@ window.__ModuleLoader__.load({
                     setParents(parents.slice(0, -1)); setGraph(prev.graph); setGraphProject(prev.graphProject);
                     setCurrentId(prev.currentId); setSelectedId(prev.selectedId); setView(prev.view);
                     analysisSession.current = prev.session;
-                    lastSelected.current = prev.selectedId;
+                    lastSelected.current = { projectPath, selectedId: prev.selectedId };
                     setCompareId(null); setZoomTouched(false); setError('');
                     setPrompt(prev.prompt); setRequirement(prev.requirement); setPromptShown(prev.promptShown);
                   } }, '← ' + t('back')) : null,

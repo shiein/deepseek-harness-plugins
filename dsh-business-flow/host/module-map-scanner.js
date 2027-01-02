@@ -11,12 +11,13 @@ import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { lstat, readdir, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
 import {
   baselineFingerprint,
   checkInstructionSafety,
   isSecretFile as defaultSecretPath,
+  redactSecrets as defaultRedact,
   DEFAULT_NODE_FILES_LIMIT,
   MAX_API_ENDPOINTS_PER_FILE,
   MAX_NODE_FILES_LIMIT,
@@ -98,27 +99,8 @@ function filteredSummary(stats) {
 }
 
 const SOURCEish_RE = /\.(?:tsx?|jsx?|mjs|cjs|vue|svelte|java|kt|kts|go|py|rb|php|cs|rs|c|cc|cpp|cxx|h|hh|hpp|proto|thrift|sql|ya?ml|toml|xml|json|conf|ini|properties|sh|bat|ps1|html?|dart|swift|razor|jsp|aspx?)$/i;
-const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
-const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,})\b/g;
-const QUOTED_SECRET_RE = /((?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)(["'`])[^"'`\n]{4,}\2/gi;
-const CONFIG_SECRET_RE = /^(\s*-?\s*["']?[\w.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)\S.*$/gim;
-const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
-const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const LONG_STRING_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
-
 function throwIfAborted(signal) {
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
-}
-
-function defaultRedact(text) {
-  return String(text)
-    .replace(PRIVATE_KEY_RE, value => value.replace(/[^\r\n]+/g, '***'))
-    .replace(BEARER_TOKEN_RE, 'Bearer ***')
-    .replace(LONG_STRING_LITERAL_RE, '$1***$1')
-    .replace(URL_PASSWORD_RE, '$1***@')
-    .replace(TOKEN_SHAPE_RE, '***')
-    .replace(QUOTED_SECRET_RE, '$1"***"')
-    .replace(CONFIG_SECRET_RE, '$1***');
 }
 
 function posixPath(path) {
@@ -156,8 +138,10 @@ async function mapLimit(items, limit, worker) {
   return output;
 }
 
-async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileBytes = MAX_SINGLE_FILE_BYTES) {
-  const before = await stat(path);
+export async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileBytes = MAX_SINGLE_FILE_BYTES, signal) {
+  throwIfAborted(signal);
+  if (await realpath(path) !== path) throw Object.assign(new Error('File changed'), { code: 'ESTALE' });
+  const before = await lstat(path);
   if (!before.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
   if (before.size > maxFileBytes) {
     const error = new Error(`file exceeds ${maxFileBytes} bytes`);
@@ -170,7 +154,7 @@ async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileB
   let capturedBytes = 0;
   let size = 0;
   await new Promise((resolvePromise, rejectPromise) => {
-    const stream = createReadStream(path);
+    const stream = createReadStream(path, { signal, end: maxFileBytes });
     stream.on('error', rejectPromise);
     stream.on('data', (chunk) => {
       size += chunk.length;
@@ -183,8 +167,8 @@ async function hashFileCapture(path, captureBytes = HASH_CAPTURE_BYTES, maxFileB
     });
     stream.on('end', resolvePromise);
   });
-  const after = await stat(path);
-  if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || size !== before.size) {
+  const after = await lstat(path);
+  if (after.ino !== before.ino || after.dev !== before.dev || after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ctimeMs !== before.ctimeMs || size !== before.size) {
     const error = new Error('file changed while it was being fingerprinted');
     error.code = 'ESTALE';
     throw error;
@@ -212,15 +196,18 @@ function safeRelative(root, file) {
   if (typeof file !== 'string' || file.trim() === '') return undefined;
   if (isAbsolute(file) || /^[A-Za-z]:/.test(file) || file.includes('\\') || file.split('/').includes('..')) return undefined;
   const full = resolve(root, file);
-  if (full !== root && !full.startsWith(`${root}${sep}`)) return undefined;
+  if (!insideRoot(root, full)) return undefined;
   return full;
 }
 
 function insideRoot(root, path) {
-  return path === root || path.startsWith(`${root}${sep}`);
+  const rel = relative(root, path);
+  return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
 }
 
+const APP_PAGE = /(?:^|\/)app\/(?:[^/]+\/)*page\.[jt]sx?$/;
 function classifyRole(rel, sample = '') {
+  if (APP_PAGE.test(rel)) return 'page_entry';
   const path = rel.toLowerCase();
   const name = basename(path);
   const text = sample.slice(0, 24000).toLowerCase();
@@ -295,9 +282,8 @@ function lineOfMatch(text, index) {
 
 // Only fingerprints survive a scan. Prioritize changed groups on a long menu or
 // router where the first screenful often stays identical for months.
-function excerptFor(sample, role, redact, metadata, previous) {
-  const lines = defaultRedact(redact(String(sample)))
-    .replace(/\bBearer\s+[\w.~+/=-]+/gi, 'Bearer ***').split('\n');
+function excerptFor(sample, role, metadata, previous) {
+  const lines = sample.split('\n');
   const groups = [];
   const width = 10;
   for (let i = 0; i < lines.length && groups.length < 512; i += width) {
@@ -461,7 +447,7 @@ function linkPageMounts(records, redact) {
   const byFile = new Map();
   for (const { rel, sample } of records) {
     if (!/\.(?:[cm]?[jt]sx?|vue)$/i.test(rel) || !/(?:<\w|component\s*:)/.test(sample)) continue;
-    const text = defaultRedact(redact(sample, extname(rel).toLowerCase()));
+    const text = redact(sample, extname(rel).toLowerCase());
     const imports = new Map();
     const bind = (name, path, lazy, symbol) => {
       if (!name) return;
@@ -480,7 +466,7 @@ function linkPageMounts(records, redact) {
         .map(suffix => stem + suffix)].find(file => paths.has(file));
       if (target) imports.set(name, { target, lazy, symbol });
     };
-    for (const m of text.matchAll(/\bimport\s+([A-Z][\w$]*|\{[^}]{1,1800}\})\s+from\s*['"]([^'"]+)['"]/g)) {
+    for (const m of text.matchAll(/\bimport\s+([a-zA-Z_$][\w$]*(?:\s*,\s*\{[^}]{1,1800}\})?|\{[^}]{1,1800}\})\s+from\s*['"]([^'"]+)['"]/g)) {
       for (const pair of m[1].replace(/[{}]/g, '').split(',')) {
         const [original, alias] = pair.trim().split(/\s+as\s+/);
         bind(alias || original, m[2], false, original);
@@ -502,7 +488,7 @@ function linkPageMounts(records, redact) {
       if (list.length < 64 && !list.some(x => x.name === entry.name && x.route === route)) list.push(entry);
       mounted.add(name);
     };
-    for (const m of text.matchAll(/\bpath\s*:\s*['"]([^'"]+)['"][^{}]{0,260}?\bcomponent\s*:\s*(?:\(\)\s*=>\s*import\(\s*['"]([^'"]+)['"]\)|([A-Za-z_$][\w$]*))/g)) {
+    for (const m of text.matchAll(/\bpath\s*:\s*['"]([^'"]+)['"][^{}]{0,260}?(?:\bmeta\s*:\s*\{[^{}]{0,480}\}[^{}]{0,260}?)?\bcomponent\s*:\s*(?:\(\)\s*=>\s*import\(\s*(?:\/\*[^*]{0,300}\*\/\s*)?['"]([^'"]+)['"]\s*\)|([A-Za-z_$][\w$]*))/g)) {
       const name = m[3] || importName(m[2]);
       if (m[2]) bind(name, m[2], true, name);
       mount(name, m[1], false);
@@ -536,7 +522,8 @@ function extractUiEntries(file, sample, mounts, embedded) {
       ...(info.conditional === true ? { conditional: true } : {}),
       ...(info.embedded === true ? { embedded: true } : {}),
       ...(info.realEntry === true ? { realEntry: true } : {}),
-      ...(route && routeParams(route).length ? { dynamicParams: routeParams(route) } : {}),
+      ...(info.params?.length ? { dynamicParams: info.params }
+        : route && routeParams(route).length ? { dynamicParams: routeParams(route) } : {}),
       evidence: 'static',
     });
   };
@@ -552,13 +539,18 @@ function extractUiEntries(file, sample, mounts, embedded) {
         if (!declarations.has(m[1])) declarations.set(m[1], lineOfMatch(text, m.index));
       }
     }
+    if (!mounts.length && APP_PAGE.test(file)) {
+      const name = /\bexport\s+default\s+(?:async\s+)?function\s+([A-Z][\w$]*)/.exec(text)?.[1] ?? 'Page';
+      const params = [...file.matchAll(/\[+(?:\.\.\.)?([^\[\]/]+)\]+/g)].map(m => m[1]);
+      add('page', { name, line: declarations.get(name) ?? 1, realEntry: true, params });
+    }
     for (const mount of mounts) {
       add('page', { ...mount, line: declarations.get(mount.name) ?? 1, realEntry: true });
     }
     for (const [name, line] of declarations) {
       const kind = uiKindForName(name);
       if (kind === 'page') {
-        if (!mounts.length && !/\blazy\s*\(/.test(text.split('\n')[line - 1] ?? '')) {
+        if (!mounts.length && !APP_PAGE.test(file) && !/\blazy\s*\(/.test(text.split('\n')[line - 1] ?? '')) {
           add(kind, { name, line, realEntry: true });
         }
       } else if (['panel', 'dialog'].includes(kind) || name === importName(basename(file)) || text.includes('<' + name)) {
@@ -676,8 +668,7 @@ function compactClue(parts) {
   return clue ? clue.slice(0, 160).trim() : undefined;
 }
 
-function clueFields(file, role, sample, redact) {
-  const safe = defaultRedact(redact(String(sample)));
+function clueFields(file, role, safe) {
   const title = extractTitle(safe);
   const route = extractRoute(safe);
   const exports = extractExports(safe);
@@ -710,28 +701,28 @@ function makeEntry(file, appRoot, role, sample, redact, metadata, previous, moun
     ]);
     return { file, appRoot, role, excerpt: keys.join(' '), ...(shortClue ? { shortClue } : {}) };
   }
-  const clues = clueFields(file, role, sample, redact);
-  const rawRoute = extractRoute(sample);
+  const safeSample = redact(sample, extname(file).toLowerCase());
+  const clues = clueFields(file, role, safeSample);
+  const rawRoute = extractRoute(safeSample);
   const route = rawRoute === undefined ? undefined : cleanInlineText(rawRoute, 240);
-  const registered = extractRegistered(sample);
-  const safeSample = defaultRedact(redact(String(sample)));
+  const registered = extractRegistered(safeSample);
   const uiEntries = extractUiEntries(file, safeSample, mounts, embedded);
   const apiEndpoints = extractApiEndpoints(file, safeSample);
   const serviceImplementation = hasServiceImplementation(file, safeSample, apiEndpoints);
   let line;
   if (registered) {
-    const at = sample.indexOf(registered);
-    line = lineOfMatch(sample, at);
+    const at = safeSample.indexOf(registered);
+    line = lineOfMatch(safeSample, at);
   }
   if (line === undefined && rawRoute) {
-    const at = sample.indexOf(rawRoute);
-    line = lineOfMatch(sample, at);
+    const at = safeSample.indexOf(rawRoute);
+    line = lineOfMatch(safeSample, at);
   }
   return {
     file,
     appRoot,
     role,
-    excerpt: excerptFor(sample, role, redact, metadata, previous),
+    excerpt: excerptFor(safeSample, role, metadata, previous),
     ...(line === undefined ? {} : { line }),
     ...(registered === undefined ? {} : { symbol: registered }),
     ...(route === undefined ? {} : { route }),
@@ -984,17 +975,17 @@ function directoriesOf(paths) {
  * @param {() => number} [deps.now] Clock function.
  */
 export function createModuleMapScanner(deps = {}) {
-  const isSecretFile = file => defaultSecretPath(file) || deps.isSecretFile?.(file)
-    || /(?:^|\/)(?:secrets?|credentials?|\.ssh|\.aws|\.npmrc|\.netrc|id_rsa|id_ed25519)(?:\/|\.|$)|\.(?:pem|key|p12|jks|pfx|keystore)$|[-_.](?:prod|production)\./i.test(file);
-  const redactSecrets = deps.redactSecrets ?? ((text) => defaultRedact(text));
+  const isSecretFile = file => defaultSecretPath(file) || deps.isSecretFile?.(file);
+  const redactSecrets = deps.redactSecrets
+    ? (text, ext) => defaultRedact(deps.redactSecrets(text, ext)) : defaultRedact;
   const now = deps.now ?? (() => Date.now());
 
-  async function hashStable(path, maxFileBytes) {
+  async function hashStable(path, maxFileBytes, signal) {
     try {
-      return await hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes);
+      return await hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes, signal);
     } catch (error) {
       if (error?.code !== 'ESTALE') throw error;
-      return hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes);
+      return hashFileCapture(path, HASH_CAPTURE_BYTES, maxFileBytes, signal);
     }
   }
 
@@ -1017,62 +1008,83 @@ export function createModuleMapScanner(deps = {}) {
     const uncovered = [...enumerated.uncovered];
     let scanState = enumerated.scanState;
     let totalBytes = 0;
-    let byteCapHit = false;
     const skippedForSecret = [];
     const filteredStats = emptyFilteredStats();
     const generated = generatedDirectories(enumerated.files);
+    const candidates = [];
 
-    const records = await mapLimit(enumerated.files, SCAN_CONCURRENCY, async (item) => {
-      throwIfAborted(signal);
+    for (const item of enumerated.files) {
       if (isSecretFile(item.rel) || defaultRedact(item.rel) !== item.rel) {
         skippedForSecret.push(item.rel);
-        return null;
+        continue;
       }
       const noiseCategory = generated.some(dir => item.rel.startsWith(dir)) ? 'generated' : noiseCategoryFor(item.rel);
       if (noiseCategory && noiseCategory !== 'manifests') {
         filteredStats[noiseCategory] = (filteredStats[noiseCategory] ?? 0) + 1;
         filteredStats.total += 1;
-        return null;
+        continue;
       }
       if (noiseCategory === 'manifests') {
         filteredStats.manifests += 1;
         filteredStats.total += 1;
       }
-      if (byteCapHit) {
-        uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
-        scanState = 'truncated';
-        return null;
-      }
+      candidates.push({ item, noiseCategory });
+    }
+
+    const statRows = await mapLimit(candidates, SCAN_CONCURRENCY, async ({ item }) => {
+      throwIfAborted(signal);
       try {
-        if (await realpath(item.full) !== item.full) throw new Error('File changed');
+        const info = await lstat(item.full);
+        if (!info.isFile()) throw Object.assign(new Error('not a regular file'), { code: 'ENOTFILE' });
+        return { info };
+      } catch (error) {
+        return { error };
+      }
+    });
+
+    // Reserve bytes in traversal order before workers start reading. A later
+    // file change may invalidate a reservation, but cannot grow its quota.
+    const admitted = [];
+    for (const [index, row] of statRows.entries()) {
+      const rel = candidates[index].item.rel;
+      if (row.error) {
+        uncovered.push({ path: rel, reason: `file_unreadable:${row.error?.code ?? 'unknown'}` });
+        scanState = compareScanState(scanState, 'skipped');
+        continue;
+      }
+      if (row.info.size > limits.maxSingleFileBytes) {
+        uncovered.push({ path: rel, reason: 'file_oversized' });
+        scanState = 'truncated';
+        continue;
+      }
+      if (totalBytes + row.info.size > limits.maxTotalBytes) {
+        uncovered.push({ path: rel, reason: 'max_bytes_exceeded' });
+        scanState = 'truncated';
+        continue;
+      }
+      totalBytes += row.info.size;
+      admitted.push({ ...candidates[index], info: row.info });
+    }
+
+    const records = await mapLimit(admitted, SCAN_CONCURRENCY, async ({ item, noiseCategory, info }) => {
+      throwIfAborted(signal);
+      try {
         // Focus checks are advisory. Never reuse metadata for planning or publishing.
         const prior = options.quick && options.previous?.[item.rel];
-        if (prior?.ctimeMs && !prior.hasEmbed && noiseCategory !== 'manifests') {
-          const info = await lstat(item.full);
-          if (info.isFile() && prior.ctimeMs === info.ctimeMs && prior.mtimeMs === info.mtimeMs
-            && prior.size === info.size && info.size <= limits.maxSingleFileBytes) {
-            totalBytes += info.size;
-            if (totalBytes <= limits.maxTotalBytes) return { ...item, ...prior, sample: '', reused: true };
-            byteCapHit = true;
-            scanState = 'truncated';
-            uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
-            return null;
-          }
+        if (prior?.ctimeMs && !prior.hasEmbed && noiseCategory !== 'manifests'
+          && prior.ctimeMs === info.ctimeMs && prior.mtimeMs === info.mtimeMs && prior.size === info.size) {
+          if (await realpath(item.full) !== item.full) throw new Error('File changed');
+          return { ...item, ...prior, sample: '', reused: true };
         }
-        const fingerprint = await hashStable(item.full, limits.maxSingleFileBytes);
+        const fingerprint = await hashStable(item.full, info.size, signal);
+        if (fingerprint.size !== info.size) throw Object.assign(new Error('File changed'), { code: 'ESTALE' });
         if (fingerprint.sample.includes('\0')) {
           uncovered.push({ path: item.rel, reason: 'binary_file' });
           return null;
         }
-        totalBytes += fingerprint.size;
-        if (totalBytes > limits.maxTotalBytes) {
-          byteCapHit = true;
-          uncovered.push({ path: item.rel, reason: 'max_bytes_exceeded' });
-          scanState = 'truncated';
-          return null;
-        }
         return { ...item, ...fingerprint };
       } catch (error) {
+        throwIfAborted(signal);
         if (error?.code === 'ETOOLARGE') {
           uncovered.push({ path: item.rel, reason: 'file_oversized' });
           scanState = 'truncated';
@@ -1094,7 +1106,7 @@ export function createModuleMapScanner(deps = {}) {
       for (const m of item.sample.matchAll(/^[ \t]*\/\/go:embed[ \t]+(?:all:)?(dist|build|out)(?:\/(?:\*|index\.html))?[ \t]*$/gm)) {
         const rel = posixPath(join(dirname(item.rel), m[1], 'index.html'));
         if (presentPaths.has(rel) || isSecretFile(rel)) continue;
-        if (presentPaths.size >= limits.maxFiles || rel.split('/').length - 1 > limits.maxDepth || byteCapHit) {
+        if (presentPaths.size >= limits.maxFiles || rel.split('/').length - 1 > limits.maxDepth) {
           scanState = 'truncated';
           continue;
         }
@@ -1103,19 +1115,19 @@ export function createModuleMapScanner(deps = {}) {
         throwIfAborted(signal);
         try {
           if ((await lstat(dirname(full))).isSymbolicLink() || !(await lstat(full)).isFile() || await realpath(full) !== full) continue;
-          const fingerprint = await hashStable(full, limits.maxSingleFileBytes);
+          const fingerprint = await hashStable(full, limits.maxSingleFileBytes, signal);
           if (fingerprint.sample.includes('\0') || !/<(?:!doctype\s+html|html[\s>])/i.test(fingerprint.sample)) continue;
-          totalBytes += fingerprint.size;
-          if (totalBytes > limits.maxTotalBytes) {
-            byteCapHit = true;
+          if (totalBytes + fingerprint.size > limits.maxTotalBytes) {
             scanState = 'truncated';
             uncovered.push({ path: rel, reason: 'max_bytes_exceeded' });
             continue;
           }
+          totalBytes += fingerprint.size;
           if (!htmlSources.has(fingerprint.sha256)) records.push({ full, rel, ...fingerprint });
           presentPaths.add(rel);
           embedOwners.set(item.rel, rel);
         } catch (error) {
+          throwIfAborted(signal);
           if (error.code === 'ENOENT') continue;
           uncovered.push({ path: rel, reason: 'embedded_index_unreadable' });
           scanState = compareScanState(scanState, 'skipped');
@@ -1160,8 +1172,7 @@ export function createModuleMapScanner(deps = {}) {
         continue;
       }
       if (noiseCategoryFor(item.rel) === 'manifests') continue;
-      const redact = text => redactSecrets(text, extname(item.rel).toLowerCase());
-      entries.push(makeEntry(item.rel, appRoot, role, item.sample, redact, files[item.rel], previous, mounts, embedded));
+      entries.push(makeEntry(item.rel, appRoot, role, item.sample, redactSecrets, files[item.rel], previous, mounts, embedded));
     }
     entries.sort((a, b) => (rolePriority.get(a.role) ?? 9) - (rolePriority.get(b.role) ?? 9)
       || a.file.split('/').length - b.file.split('/').length || a.file.localeCompare(b.file));

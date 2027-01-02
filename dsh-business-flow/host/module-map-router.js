@@ -261,6 +261,7 @@ export function createModuleMapRoutes(ctx, deps = {}) {
     // Undo the most recent update (restores map + baseline together).
     ['/modules/undo', ['POST'], async (body) => {
       const realRoot = await resolveRealRoot(body);
+      if (engine.isBusy?.(realRoot)) throw moduleMapError('lock_busy', '请先取消生成任务。', 409);
       const { mapId } = resolveMapLookup(realRoot, body);
       const expectedVersion = body.expectedVersion === undefined
         ? undefined

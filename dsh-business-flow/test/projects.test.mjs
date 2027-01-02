@@ -28,14 +28,14 @@ apply({
   logger: { warn() {} },
 });
 
-async function invoke(path, method = 'GET') {
+async function invoke(path, method = 'GET', body) {
   const handler = routes.get(path);
   assert.ok(handler, `route should be registered: ${path}`);
   const request = new EventEmitter();
   request.method = method;
   request.socket = { remoteAddress: '127.0.0.1' };
   request.headers = { host: '127.0.0.1:3080' };
-  request[Symbol.asyncIterator] = async function* chunks() {};
+  request[Symbol.asyncIterator] = async function* chunks() { if (body) yield Buffer.from(JSON.stringify(body)); };
   let status = 0;
   let text = '';
   const response = new EventEmitter();
@@ -135,4 +135,24 @@ test('unreadable history is reported while stored module projects remain readabl
   assert.equal(result.status, 200);
   assert.ok(result.body.errors.some(item => item.source === 'history' && item.code === 'unreadable'));
   assert.ok(result.body.projects.some(item => item.mapCount > 0));
+});
+
+test('history and directory selection use real roots without rewriting legacy aliases on read', async t => {
+  const actual = join(home, 'history-root');
+  const alias = join(home, 'history-alias');
+  mkdirSync(actual);
+  try { symlinkSync(actual, alias, 'dir'); } catch (error) {
+    if (error.code === 'EPERM') return t.skip('symlinks unavailable');
+    throw error;
+  }
+  const { readFileSync } = await import('node:fs');
+  const file = join(process.env.DSH_HOME, 'business-flow', 'history.json');
+  mkdirSync(join(process.env.DSH_HOME, 'business-flow'), { recursive: true });
+  writeFileSync(file, JSON.stringify([{ id: 'legacy', projectPath: alias, graph: { nodes: [] } }]));
+  const root = realpathSync(actual);
+  assert.equal((await invoke('/api/dsh-business-flow/resolve-project', 'POST', { projectPath: alias })).body.projectPath, root);
+  assert.equal((await invoke('/api/dsh-business-flow/history')).body.entries[0].projectPath, root);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].projectPath, alias);
+  const deleted = await invoke('/api/dsh-business-flow/history/delete', 'POST', { projectPath: root });
+  assert.deepEqual(deleted.body.entries, []);
 });

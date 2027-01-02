@@ -126,14 +126,15 @@ export function baselineFingerprint(baseline) {
  * addition to secret-looking key/value pairs. This is a conservative pre-persistence fence,
  * not a substitute for file-content redaction.
  */
-const INSTRUCTION_SECRET_RE = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{36,}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,})\b|(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret)\s*[:=]\s*\S{4,})/i;
+const TOKEN_SHAPE_RE = /\b(?:sk-[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{30,}|glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|npm_[A-Za-z0-9]{36,}|AIza[0-9A-Za-z_-]{35}|ya29\.[0-9A-Za-z_-]{20,})\b/i;
+const INSTRUCTION_SECRET_RE = /(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:password|passwd|secret|api[_-]?key|access[_-]?token|refresh[_-]?token|private[_-]?key|client[_-]?secret)\s*[:=]\s*\S{4,})/i;
 
 export function checkInstructionSafety(rawInstruction) {
   const normalized = normalizeInstruction(rawInstruction);
   if (normalized.length > 4000) {
     return { ok: false, code: 'invalid_instruction', message: 'instruction exceeds 4000 characters', normalized };
   }
-  if (INSTRUCTION_SECRET_RE.test(normalized) || /\bBearer\s+\S+|:\/\/[^\s/]+@|(?:token|password|secret|api[_-]?key)['"]?\s*[:=]\s*\S+/i.test(normalized)) {
+  if (TOKEN_SHAPE_RE.test(normalized) || INSTRUCTION_SECRET_RE.test(normalized) || /\bBearer\s+\S+|:\/\/[^\s/]+@|(?:token|password|secret|api[_-]?key)['"]?\s*[:=]\s*\S+/i.test(normalized)) {
     return {
       ok: false,
       code: 'instruction_contains_secret',
@@ -353,10 +354,43 @@ const SEARCH_TERM_MAX_COUNT = 24;
 const SEARCH_TERM_MAX_CHARS = 120;
 const SEARCH_TERM_TOTAL_CHARS = 720;
 const SEARCH_CONTROL_RE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
-const SECRET_FILE_RE = /(^|\/)(\.env[^/]*|secrets?(\.[^/]*)?|credentials?(\.[^/]*)?)$|[-_.](prod|production)\.(ya?ml|properties|toml|xml)$/i;
+const SECRET_FILE_RE = new RegExp([
+  String.raw`(^|/)\.env[^/]*(?:/|$)`,
+  String.raw`(^|/)(?:secrets?|credentials?|\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|id_(?:rsa|dsa|ecdsa|ed25519))(?:[./]|$)`,
+  String.raw`\.(?:pem|key|p12|jks|pfx|keystore)$`,
+  String.raw`(?:^|/)(?:prod|production)\.[^/]+$`,
+  String.raw`[-_.](?:prod|production)\.`,
+].join('|'), 'i');
 
 export function isSecretFile(path) {
-  return SECRET_FILE_RE.test(path.replaceAll('\\', '/'));
+  return TOKEN_SHAPE_RE.test(path) || SECRET_FILE_RE.test(String(path ?? '').replaceAll('\\', '/'));
+}
+
+const PRIVATE_KEY_RE = /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g;
+const TOKEN_VALUES_RE = new RegExp(TOKEN_SHAPE_RE, 'gi');
+// An escaped quote is part of the value. A captured prefix may end mid-literal.
+const QUOTED_SECRET_RE = /((?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)(["'`])(?:\\[^\r\n]|(?!\2)[^\\\r\n])*(?:\2|\\?$)/gim;
+const CONFIG_SECRET_RE = /^(\s*-?\s*["']?[\w.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}["']?\s*[:=]\s*)\S.*$/gim;
+const XML_SECRET_RE = /(<[\w.-]{0,60}(?:passw(?:or)?d|passphrase|secret|token|api[-_.]?key|access[-_.]?key|private[-_.]?key|credential)[\w.-]{0,40}>)[^<]*/gi;
+const URL_PASSWORD_RE = /([a-z][a-z0-9+.-]*:\/\/[^\s:/@'"]+:)[^\s@/'"]+@/gi;
+const BEARER_TOKEN_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
+const LONG_STRING_LITERAL_RE = /(["'`])([^"'`\n]{160,})\1/g;
+
+/**
+ * Blank credential-shaped values before project text is shown to a model or persisted in
+ * diagnostic context. This single implementation is shared by flow excerpts and module-map
+ * scanning/chat so a file cannot leak through one path merely because it uses another caller.
+ */
+export function redactSecrets(text) {
+  return String(text)
+    .replace(PRIVATE_KEY_RE, value => value.replace(/[^\r\n]+/g, '***'))
+    .replace(QUOTED_SECRET_RE, '$1"***"')
+    .replace(BEARER_TOKEN_RE, 'Bearer ***')
+    .replace(LONG_STRING_LITERAL_RE, '$1***$1')
+    .replace(URL_PASSWORD_RE, '$1***@')
+    .replace(TOKEN_VALUES_RE, '***')
+    .replace(CONFIG_SECRET_RE, '$1***')
+    .replace(XML_SECRET_RE, '$1***');
 }
 
 function cleanSearchTerm(value) {
@@ -580,13 +614,7 @@ function aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children,
   return { ui, api, fileCount: new Set(evidence.map(item => item.file)).size };
 }
 
-/**
- * Project a full on-disk snapshot into the compact wire payload returned to the Client.
- * Omits baseline file fingerprints and full evidence lists so responses stay small;
- * node file details are fetched on demand via `/modules/node-files`.
- */
-export function toCompactTree(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object') return null;
+function mapIndexes(snapshot) {
   const choices = previewFiles(snapshot);
   const evidenceById = new Map((Array.isArray(snapshot.evidence) ? snapshot.evidence : [])
     .map((item) => [item.id, item]));
@@ -598,6 +626,23 @@ export function toCompactTree(snapshot) {
     if (!children.has(parent)) children.set(parent, []);
     children.get(parent).push(node.id);
   }
+  return { nodeById, evidenceById, children, choices };
+}
+
+// Use the exact same page ordering as the client, projecting only the selected branch.
+export function nodeUi(snapshot, node) {
+  const { nodeById, evidenceById, children, choices } = mapIndexes(snapshot);
+  return aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices).ui;
+}
+
+/**
+ * Project a full on-disk snapshot into the compact wire payload returned to the Client.
+ * Omits baseline file fingerprints and full evidence lists so responses stay small;
+ * node file details are fetched on demand via `/modules/node-files`.
+ */
+export function toCompactTree(snapshot) {
+  if (!snapshot || typeof snapshot !== 'object') return null;
+  const { nodeById, evidenceById, children, choices } = mapIndexes(snapshot);
   const nodes = Array.isArray(snapshot.nodes)
     ? snapshot.nodes.map((node) => {
       const insights = aggregateNodeInsights(snapshot, node, nodeById, evidenceById, children, choices);

@@ -16,7 +16,7 @@
 
 ## 按模块梳理整个系统
 
-勾选后先读本地地图。首次生成时可以写「按业务能力划分，实时预览、录像回放、设备管理分开，视频网关单列」。确认范围后，模型会按模块归纳主要页面、功能和中间件，将有实现证据的后端 API 合并展示。选中节点可查看相关文件，已核实的页面可用 Page Preview 打开。
+切换到模块地图后先读本地记录。首次生成时可以写「按业务能力划分，实时预览、录像回放、设备管理分开，视频网关单列」。确认范围后，模型会按模块归纳主要页面、功能和中间件，将有实现证据的后端 API 合并展示。选中节点可查看相关文件，已核实的页面可用 Page Preview 打开。
 
 地图按项目和指令分开保存。打开、回到窗口或手动检查时，会提示本地 Git、SVN 更新和未跟踪文件的变化。确认增量更新才提交变化线索。可以撤销上次更新，或单独清除地图。详见[检查范围、调用费用与预览条件](docs/module-map-contract.md)。
 
@@ -35,7 +35,7 @@
   按住 Ctrl / ⌘ 滚动滚轮或在触控板上双指捏合，以指针位置为中心缩放；在空白处拖拽可平移画布。
   节点可以用 Tab 聚焦，Enter / 空格选中或取消。
 - **涉及的表**：分析时模型会为每个节点列出它直接读写的数据库表，标注读、写或读写；Host 会在节点
-  关联文件和图中其他节点的文件里核对表名。核查完整但找不到的标为「推断」，有文件未能读取的标为「未核查」。节点卡片右下角显示表数量；点击
+  自己的关联文件和证据文件里核对 SQL 和常见 ORM 读写语句。核查完整但找不到的标为「推断」，有文件未能读取的标为「未核查」。节点卡片右下角显示表数量；点击
   节点可以看到表清单，点表旁边的「+N 个节点」会在图中高亮所有用到这张表的节点。生成 prompt 时，
   节点涉及的表也会一起交给模型。
 - **细化节点 → 精准 prompt**：结合业务名、节点说明、相邻节点关系和关联文件摘录，生成包含目标、
@@ -93,8 +93,11 @@
 |---|---|---|
 | POST | `/modules/*` | [模块地图的读取、检查、生成与清理](docs/module-map-contract.md#host-路由) |
 | GET | `/ping` | 默认模型是否已配置，以及 provider / model |
-| POST | `/analyze` | `{projectPath, business, sessionId?}` → 拓扑图 |
-| POST | `/draft` | `{projectPath, business, node, graph, requirement, sessionId?}` → `{prompt}` |
+| GET | `/projects` | 合并流程历史与模块地图的最近项目元数据 |
+| POST | `/resolve-project` | 校验所选目录，将 `projectPath` 转为真实路径 |
+| POST | `/open-file` | 核对 `{projectPath, file}`，用文本编辑器打开或在文件管理器中定位 |
+| POST | `/analyze` | `{projectPath, business, focus?, mapId?, expectedVersion?}` → `{graph, sessionId?, retrieval}`，未命中时返回 `status: "not_found"` |
+| POST | `/draft` | `{projectPath, business, node, graph, requirement, sessionId?}` → `{prompt, sessionId}` |
 | GET | `/history` | 读取历史 |
 | POST | `/history/save` | 按 id 合并整份历史（只增改，不删除） |
 | POST | `/history/upsert` | 新增或更新一条 |
@@ -115,17 +118,18 @@
 package.json        # bundle 清单：dsh.bundle.patch + dsh.client
 cordis.patch.yml    # 插入 Host 行 business-flow
 index.js            # Host：项目预扫描、Agent 会话、图校验、历史存储、HTTP 路由
+host/               # 模块地图扫描、模型分析、快照存储、路由、对话上下文与回环校验
+docs/               # 模块地图契约和开发说明
 client.js           # Client：左侧栏入口、拓扑图画布、节点细化、历史面板
 locale/zh.json, en.json
 icon.svg
-test/               # node --test：Session 轮次关联（合成事件流）
+test/               # npm test 检查共享代码并运行 Host、Client 和临时项目回归
 ```
 
 ## 已知限制
 
 - 拓扑图质量取决于所配置模型的能力和项目摘录的覆盖面；超大项目只会摘录其中一部分文件。
 - 分析结果是模型的归纳，不是静态分析结论，节点和文件对应关系需要人工核对。
-- 表名核对只检查表名是否作为完整标识符出现在关联文件里（每次最多读 60 个文件、单个文件不超过
-  400 KB，只读项目目录内的文件），不解析 SQL 或 ORM。「已找到」只说明代码里出现过这个名字，
-  不代表读写方式一定准确；标为「推断」的表需要人工确认。
+- 表读写核查使用静态规则，识别常见 SQL、查询构造器和 ORM 调用。表核查和符号定位各限 60 个文件，单文件最多 400 KB，两者复用同一次分析读到的内容。省略 schema 时只匹配无歧义的限定名。动态 SQL、别名和运行时映射仍需人工核对。
+- 本地摘录会排除常见敏感目录和密钥文件，并对凭据格式脱敏。自定义格式仍有漏检风险。模型工具的权限由 Harness 控制。
 - 加入表识别之前保存的历史记录没有表信息，节点详情里会提示点「更新」重新分析。

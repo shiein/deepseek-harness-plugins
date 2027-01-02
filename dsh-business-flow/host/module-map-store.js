@@ -117,22 +117,117 @@ export function createModuleMapStore(deps = {}) {
 
   // Project deletes and map publications use the same short critical section.
   // Scanning and LLM calls always happen outside this lock.
+  const pidIsAlive = deps.pidAlive ?? ((pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error?.code !== 'ESRCH';
+    }
+  });
+
+  function parseLockPayload(text) {
+    let value;
+    try {
+      value = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    // Legacy locks contain only a PID. Never signal a process group or an
+    // invalid PID, even when the file is truncated or malformed.
+    const pid = typeof value === 'number' ? value : value?.pid;
+    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) return null;
+    return { pid, token: value?.token };
+  }
+
+  async function inspectLockFile(path) {
+    try {
+      const info = await fs.lstat(path);
+      if (!info.isFile() || info.size > 1024) return 'foreign';
+      const payload = parseLockPayload(await fs.readFile(path, 'utf8'));
+      if (!payload) return 'foreign';
+      return pidIsAlive(payload.pid) ? 'active' : 'stale';
+    } catch (error) {
+      if (error.code === 'ENOENT') return 'missing';
+      throw error;
+    }
+  }
+
+  async function releaseOwnedFile(path, token) {
+    try {
+      const info = await fs.lstat(path);
+      if (!info.isFile() || info.size > 1024) return undefined;
+      const payload = parseLockPayload(await fs.readFile(path, 'utf8'));
+      if (payload?.token === token) await fs.unlink(path);
+      return undefined;
+    } catch (error) {
+      return error?.code === 'ENOENT' ? undefined : error;
+    }
+  }
+
+  async function recoverStaleLockFile(path, depth = 0) {
+    if (depth >= 3) return false;
+    const guard = path + '.repair';
+    const token = randomUUID();
+    try {
+      await fs.writeFile(guard, JSON.stringify({ pid: process.pid, token, createdAt: new Date(now()).toISOString() }), {
+        encoding: 'utf8', flag: 'wx', mode: 0o600,
+      });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (!await recoverStaleLockFile(guard, depth + 1)) return false;
+      return recoverStaleLockFile(path, depth + 1);
+    }
+    try {
+      const state = await inspectLockFile(path);
+      if (state === 'missing') return true;
+      if (state !== 'stale') return false;
+      await fs.unlink(path);
+      return true;
+    } finally {
+      const error = await releaseOwnedFile(guard, token);
+      if (error) throw error;
+    }
+  }
+
+  async function acquireLock(lock) {
+    const token = randomUUID();
+    const payload = JSON.stringify({ pid: process.pid, token, createdAt: new Date(now()).toISOString() });
+    const busy = () => moduleMapError('lock_busy', 'Map storage is busy. Check the owner of ' + lock + ' if this persists.', 409);
+    try {
+      await fs.writeFile(lock, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      return token;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    const state = await inspectLockFile(lock);
+    if (state !== 'missing' && (state !== 'stale' || !await recoverStaleLockFile(lock))) throw busy();
+    try {
+      await fs.writeFile(lock, payload, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+      return token;
+    } catch (error) {
+      if (error.code === 'EEXIST') throw busy();
+      throw error;
+    }
+  }
+
   async function locked(root, callback) {
     const projectDir = resolveProjectDir(root);
     await fs.mkdir(projectDir, { recursive: true, mode: 0o700 });
     await checkEntry(projectDir, true);
     const lock = join(projectDir, '.lock');
+    const token = await acquireLock(lock);
+    let result;
+    let callbackError;
     try {
-      await fs.writeFile(lock, String(process.pid), { flag: 'wx', mode: 0o600 });
+      result = await callback(projectDir);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
-      throw moduleMapError('lock_busy', 'Map storage is busy. Check the owner of ' + lock + ' if this persists.', 409);
+      callbackError = error;
     }
-    try {
-      return await callback(projectDir);
-    } finally {
-      await fs.unlink(lock);
-    }
+    const releaseError = await releaseOwnedFile(lock, token);
+    if (callbackError) throw callbackError;
+    if (releaseError) throw releaseError;
+    return result;
   }
 
   // The project picker and map menu share only validated metadata. Never use
@@ -235,8 +330,10 @@ export function createModuleMapStore(deps = {}) {
             entry = await menuEntry(rootEntry.name, mapEntry.name);
           } catch (error) {
             if (error.code !== 'corrupt_snapshot') throw error;
+            corruptCount++;
+            continue;
           }
-          if (!entry) { corruptCount++; continue; }
+          if (!entry) continue;
           const { realRoot, map, draftAt } = entry;
           const row = projects.get(realRoot) ?? { realRoot, mapCount: 0, draftCount: 0, updatedAt: '' };
           if (map.version) row.mapCount++;

@@ -191,8 +191,20 @@ function mergeUsageStats(stats, usage) {
   if (!stats.incompleteUsage && total !== undefined) stats.totalTokens = (stats.totalTokens ?? 0) + total;
 }
 
+function throwIfModelAborted(cancel, signal) {
+  if (!cancel.aborted) return;
+  signal.throwIfAborted();
+  throw moduleMapError('model_timeout', '模型请求超时，请稍后重试。原地图已保留。', 504);
+}
+
+function modelFailure(error) {
+  const causes = [error, error?.failure, error?.error, error?.error?.failure];
+  if (causes.some(e => e?.code === 'ACP_AUXILIARY_CALL')) return incompatible();
+  return moduleMapError('model_error', '模型请求失败，请检查服务或稍后重试。原地图已保留。', 502);
+}
+
 async function requestModel(ctx, model, prompt, signal, opts = {}) {
-  const cancel = AbortSignal.any([signal, AbortSignal.timeout(120000)]);
+  const cancel = AbortSignal.any([signal, AbortSignal.timeout(opts.timeoutMs)]);
   const requestedMaxTokens = opts.maxTokens ?? DEFAULT_MAX_TOKENS;
   let text = '';
   let finishReason = null;
@@ -215,10 +227,11 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
         return next;
       },
     );
-  } catch {
-    cancel.throwIfAborted();
-    throw incompatible();
+  } catch (error) {
+    throwIfModelAborted(cancel, signal);
+    throw modelFailure(error);
   }
+  throwIfModelAborted(cancel, signal);
   if (typeof prepared?.stream !== 'function') throw incompatible();
   try {
     const messages = [{ role: 'user', content: [{ type: 'text', text: prompt }] }];
@@ -226,7 +239,7 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
     for await (const part of prepared.stream({
       ...prepared.config, purpose: 'business-module-map', messages, tools: [], signal: cancel,
     })) {
-      cancel.throwIfAborted();
+      throwIfModelAborted(cancel, signal);
       if (part.type === 'text-delta') text += part.text;
       else if (part.type === 'block-end' && text === '' && part.block?.type === 'text' && typeof part.block.text === 'string') {
         text = part.block.text;
@@ -236,21 +249,19 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
         finishReason = part.reason?.kind ?? 'unknown';
         usage = part.usage ?? part.reason?.usage ?? part.metrics ?? usage;
       }
-      if (part.type === 'error' || part.type.startsWith('tool')) throw incompatible();
+      if (part.type === 'error') throw modelFailure(part);
+      if (finishReason === 'error') throw modelFailure(part.reason);
+      if (typeof part.type === 'string' && part.type.startsWith('tool')) throw incompatible();
       if (text.length > 64000) throw invalid('响应超过 64 KiB 上限');
     }
   } catch (error) {
-    cancel.throwIfAborted();
-    if (error.code === 'invalid_patch' || error.code === 'model_incompatible') throw error;
-    if (error.code === 'ACP_AUXILIARY_CALL' || error.failure?.code === 'ACP_AUXILIARY_CALL') throw incompatible();
-    throw moduleMapError('model_error', '无工具请求失败，请检查模型兼容性和连接。原地图已保留。', 502);
+    throwIfModelAborted(cancel, signal);
+    if (error?.code === 'invalid_patch' || error?.code === 'model_incompatible') throw error;
+    throw modelFailure(error);
   } finally {
     mergeUsageStats(opts.stats, usage);
   }
-  cancel.throwIfAborted();
-  if (finishReason === 'error') {
-    throw moduleMapError('model_error', '模型流返回错误终止，请重试或检查模型服务。原地图已保留。', 502);
-  }
+  throwIfModelAborted(cancel, signal);
   if (finishReason !== 'stop') {
     const truncated = finishReason === 'max-tokens' || finishReason === 'length';
     const err = invalid(truncated ? '输出达到长度上限被截断' : `响应未正常结束：${finishReason ?? 'no-finish'}`);
@@ -260,8 +271,8 @@ async function requestModel(ctx, model, prompt, signal, opts = {}) {
   return text;
 }
 
-async function classify(ctx, model, prompt, signal, stats) {
-  return extractResultsJson(await requestModel(ctx, model, prompt, signal, { stats }));
+async function classify(ctx, model, prompt, signal, stats, timeoutMs) {
+  return extractResultsJson(await requestModel(ctx, model, prompt, signal, { stats, timeoutMs }));
 }
 
 function coercePositiveInt(value) {
@@ -1345,7 +1356,7 @@ function progressStageIndex(stage) {
   return 4;
 }
 
-export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infinity }) {
+export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infinity, requestTimeoutMs = 120000 }) {
   const batchLimit = maxBatches === Infinity ? Infinity : Math.max(0, Number.isInteger(maxBatches) ? maxBatches : Infinity);
 
   function setProgress(root, patch) {
@@ -1518,7 +1529,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
           const prompt = SKELETON_FORMAT + note + payload;
           try {
             audit.inputChars += prompt.length;
-            const raw = extractSkeletonJson(await requestModel(ctx, plan.model, prompt, signal, { stats: audit }));
+            const raw = extractSkeletonJson(await requestModel(ctx, plan.model, prompt, signal, { stats: audit, timeoutMs: requestTimeoutMs }));
             skeleton = normalizeSkeleton(raw, { backendAvailable: task.backendAvailable });
             audit.batches++;
             skeletonCompleted = true;
@@ -1543,7 +1554,7 @@ export function createModuleMapEngine({ ctx, store, scanner, maxBatches = Infini
           const prompt = format + note + payload;
           try {
             audit.inputChars += prompt.length;
-            const rawResults = await classify(ctx, plan.model, prompt, signal, audit);
+            const rawResults = await classify(ctx, plan.model, prompt, signal, audit, requestTimeoutMs);
             const validated = validateResults(restore(rawResults), batch, {
               skeleton: currentSkeleton,
               allowMissingAsUnresolved: attempt > 0,
